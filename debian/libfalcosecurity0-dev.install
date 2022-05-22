@@ -1,0 +1,7 @@
+#!/usr/bin/dh-exec
+
+/usr/lib/*/*.so
+/usr/include
+
+../../userspace/libscap/examples  => usr/share/doc/libfalcosecurity0-dev/examples-libscap
+../../userspace/libsinsp/examples => usr/share/doc/libfalcosecurity0-dev/examples-libsinsp

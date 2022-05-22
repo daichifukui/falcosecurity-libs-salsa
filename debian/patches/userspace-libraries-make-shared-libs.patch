@@ -1,0 +1,38 @@
+Index: falcosecurity-libs/userspace/libscap/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/CMakeLists.txt
+@@ -99,8 +99,13 @@ if(CYGWIN OR WIN32)
+ 		windows_hal.c)
+ endif()
+ 
+-add_library(scap STATIC
++add_library(scap SHARED
+ 	${targetfiles})
++set_target_properties(scap PROPERTIES
++    VERSION ${FALCOSECURITY_LIBS_VERSION}
++    SOVERSION ${FALCOSECURITY_LIBS_VERSION}
++)
++install (TARGETS scap LIBRARY)
+ 
+ if(USE_BUNDLED_ZLIB AND NOT MINIMAL_BUILD)
+ 	add_dependencies(scap zlib)
+Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
++++ falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
+@@ -171,7 +171,13 @@ if(NOT MINIMAL_BUILD)
+ 	endif()
+ endif()
+ 
+-add_library(sinsp STATIC ${SINSP_SOURCES})
++add_library(sinsp SHARED ${SINSP_SOURCES})
++set_target_properties(sinsp PROPERTIES
++    VERSION ${FALCOSECURITY_LIBS_VERSION}
++    SOVERSION ${FALCOSECURITY_LIBS_VERSION}
++)
++install (TARGETS sinsp LIBRARY)
++
+ 
+ set(SINSP_LIBRARIES
+ 	scap
