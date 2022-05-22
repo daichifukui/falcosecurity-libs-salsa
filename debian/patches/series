@@ -1,0 +1,3 @@
+use-system-valijson.patch
+specify-curl-library-correctly.patch
+userspace-libraries-make-shared-libs-and-ship-headers.patch
