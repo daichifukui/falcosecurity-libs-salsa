@@ -3,6 +3,7 @@ Section: libdevel
 Priority: optional
 Maintainer: Dima Kogan <dkogan@debian.org>
 Build-Depends: cmake,
+               rsync,
                debhelper-compat (= 13),
                libvalijson-dev (>= 0.6),
                libb64-dev,

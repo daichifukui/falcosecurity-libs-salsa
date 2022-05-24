@@ -2,7 +2,7 @@ Index: falcosecurity-libs/userspace/libscap/CMakeLists.txt
 ===================================================================
 --- falcosecurity-libs.orig/userspace/libscap/CMakeLists.txt
 +++ falcosecurity-libs/userspace/libscap/CMakeLists.txt
-@@ -99,8 +99,19 @@ if(CYGWIN OR WIN32)
+@@ -99,8 +99,13 @@ if(CYGWIN OR WIN32)
  		windows_hal.c)
  endif()
  
@@ -13,12 +13,6 @@ Index: falcosecurity-libs/userspace/libscap/CMakeLists.txt
 +    VERSION ${FALCOSECURITY_LIBS_VERSION}
 +    SOVERSION ${FALCOSECURITY_LIBS_VERSION}
 +)
-+
-+install (DIRECTORY
-+  .
-+  DESTINATION /usr/include/libscap
-+  FILES_MATCHING
-+    PATTERN "*.h")
 +install (TARGETS scap LIBRARY)
  
  if(USE_BUNDLED_ZLIB AND NOT MINIMAL_BUILD)
@@ -27,7 +21,7 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
 ===================================================================
 --- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
 +++ falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
-@@ -171,7 +171,20 @@ if(NOT MINIMAL_BUILD)
+@@ -171,7 +171,13 @@ if(NOT MINIMAL_BUILD)
  	endif()
  endif()
  
@@ -37,13 +31,6 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
 +    VERSION ${FALCOSECURITY_LIBS_VERSION}
 +    SOVERSION ${FALCOSECURITY_LIBS_VERSION}
 +)
-+
-+
-+install (DIRECTORY
-+  .
-+  DESTINATION /usr/include/libsinsp
-+  FILES_MATCHING
-+    PATTERN "*.h")
 +install (TARGETS sinsp LIBRARY)
 +
  

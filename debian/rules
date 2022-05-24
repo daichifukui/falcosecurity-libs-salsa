@@ -23,6 +23,18 @@ override_dh_auto_configure:
 		-DCREATE_TEST_TARGETS=ON \
 		-DWITH_CHISEL=ON
 
+# I install the headers. Doing this here is way faster and easier than doing it
+# with CMake.
+override_dh_auto_install-arch:
+	dh_auto_install -a
+
+	Din=.; \
+	Dout=debian/tmp/usr/include/falcosecurity-libs; \
+	mkdir -p $$Dout && \
+	rsync -am --include '*.h' --exclude debian --exclude obj-$(DEB_HOST_MULTIARCH) --include '*/' --exclude '*' $$Din/ $$Dout && \
+        cp obj-$(DEB_HOST_MULTIARCH)/libsinsp/cri.* $$Dout/userspace/libsinsp && \
+        cp obj-$(DEB_HOST_MULTIARCH)/driver/src/driver_config.h $$Dout/driver
+
 override_dh_auto_install-indep:
 	dh_auto_install -i
 	dh_dkms -i -pfalcosecurity-scap-dkms -- debian/tmp/usr/src/scap-$(DEB_VERSION_UPSTREAM)/dkms.conf
