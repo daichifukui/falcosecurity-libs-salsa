@@ -43,3 +43,9 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 override_dh_auto_test:
 	cd obj-$(DEB_HOST_MULTIARCH)/libsinsp/test && ./unit-test-libsinsp
 endif
+
+# Everything is small. Compressing creates extra work for little benefit, so I
+# don't do it
+override_dh_compress:
+	dh_compress -X.c -X.h -XCMakeLists.txt -XREADME
+
