@@ -4,6 +4,7 @@ Priority: optional
 Maintainer: Dima Kogan <dkogan@debian.org>
 Build-Depends: cmake,
                rsync,
+               dh-exec,
                debhelper-compat (= 13),
                libvalijson-dev (>= 0.6),
                libb64-dev,
