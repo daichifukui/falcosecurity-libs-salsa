@@ -43,7 +43,7 @@ Description: Core libraries for Falco and Sysdig
  This package contains the run-time libraries to read the events from the
  driver.
 
-Package: libfalcosecurity-dev
+Package: libfalcosecurity0-dev
 Section: libdevel
 Architecture: any
 Multi-Arch: same
