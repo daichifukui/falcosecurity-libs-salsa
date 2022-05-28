@@ -20,7 +20,11 @@ Build-Depends: cmake,
                libtbb-dev,
                zlib1g-dev,
                libjsoncpp-dev,
-               protobuf-compiler, libprotobuf-dev
+               protobuf-compiler,
+               protobuf-compiler-grpc,
+               libprotobuf-dev,
+               libluajit-5.1-dev [i386 amd64 kfreebsd-i386 armel armhf powerpc powerpcspe mips mipsel] | liblua5.1-0-dev,
+               libelf-dev
 Build-Depends-Indep: dkms
 Standards-Version: 4.6.0
 Homepage: https://github.com/falcosecurity/libs
