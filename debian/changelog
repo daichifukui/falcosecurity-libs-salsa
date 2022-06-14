@@ -1,3 +1,10 @@
+falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-3) unstable; urgency=medium
+
+  * More complete fix for the FTBFS on riscv64
+  * Fix FTBFS on i386
+
+ -- Dima Kogan <dkogan@debian.org>  Tue, 14 Jun 2022 10:52:39 -0700
+
 falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-2) unstable; urgency=medium
 
   * Fix FTBFS on riscv64 (Closes: #991115)

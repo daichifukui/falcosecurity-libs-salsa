@@ -1,9 +1,19 @@
 Description: only add syscall to table if available
-Index: sysdig-0.27.1/driver/syscall_table.c
-===================================================================
---- sysdig-0.27.1.orig/driver/syscall_table.c	2021-07-14 09:27:39.000000000 +0200
-+++ sysdig-0.27.1/driver/syscall_table.c	2021-07-14 10:42:50.329609547 +0200
-@@ -654,7 +654,9 @@
+diff --git a/driver/syscall_table.c b/driver/syscall_table.c
+index 324d2e7..6d6feec 100644
+--- a/driver/syscall_table.c
++++ b/driver/syscall_table.c
+@@ -245,7 +245,9 @@ const struct syscall_evt_pair g_syscall_table[SYSCALL_TABLE_SIZE] = {
+ #ifdef __NR_rename
+ 	[__NR_rename - SYSCALL_TABLE_ID0] =                     {UF_USED, PPME_SYSCALL_RENAME_E, PPME_SYSCALL_RENAME_X},
+ #endif
++#ifdef __NR_renameat
+ 	[__NR_renameat - SYSCALL_TABLE_ID0] =                   {UF_USED, PPME_SYSCALL_RENAMEAT_E, PPME_SYSCALL_RENAMEAT_X},
++#endif
+ #ifdef __NR_symlink
+ 	[__NR_symlink - SYSCALL_TABLE_ID0] =                    {UF_USED, PPME_SYSCALL_SYMLINK_E, PPME_SYSCALL_SYMLINK_X},
+ #endif
+@@ -677,7 +679,9 @@ const enum ppm_syscall_code g_syscall_code_routing_table[SYSCALL_TABLE_SIZE] = {
  	[__NR_futimesat - SYSCALL_TABLE_ID0] = PPM_SC_FUTIMESAT,
  #endif
  	[__NR_unlinkat - SYSCALL_TABLE_ID0] = PPM_SC_UNLINKAT,
