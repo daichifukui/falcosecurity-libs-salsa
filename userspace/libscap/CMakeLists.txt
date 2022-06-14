@@ -99,8 +99,13 @@ if(CYGWIN OR WIN32)
 		windows_hal.c)
 endif()
 
-add_library(scap STATIC
+add_library(scap SHARED
 	${targetfiles})
+set_target_properties(scap PROPERTIES
+    VERSION ${FALCOSECURITY_LIBS_VERSION}
+    SOVERSION ${FALCOSECURITY_LIBS_VERSION}
+)
+install (TARGETS scap LIBRARY)
 
 if(USE_BUNDLED_ZLIB AND NOT MINIMAL_BUILD)
 	add_dependencies(scap zlib)
