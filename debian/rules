@@ -31,9 +31,9 @@ override_dh_auto_install-arch:
 	Din=.; \
 	Dout=debian/tmp/usr/include/falcosecurity-libs; \
 	mkdir -p $$Dout && \
-	rsync -am --include '*.h' --exclude debian --exclude obj-$(DEB_HOST_MULTIARCH) --include '*/' --exclude '*' $$Din/ $$Dout && \
-        cp obj-$(DEB_HOST_MULTIARCH)/libsinsp/cri.* $$Dout/userspace/libsinsp && \
-        cp obj-$(DEB_HOST_MULTIARCH)/driver/src/driver_config.h $$Dout/driver
+	rsync -am --include '*.h' --exclude debian --exclude obj-$(DEB_HOST_GNU_TYPE) --include '*/' --exclude '*' $$Din/ $$Dout && \
+        cp obj-$(DEB_HOST_GNU_TYPE)/libsinsp/cri.* $$Dout/userspace/libsinsp && \
+        cp obj-$(DEB_HOST_GNU_TYPE)/driver/src/driver_config.h $$Dout/driver
 
 override_dh_auto_install-indep:
 	dh_auto_install -i
@@ -41,7 +41,7 @@ override_dh_auto_install-indep:
 
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 override_dh_auto_test:
-	cd obj-$(DEB_HOST_MULTIARCH)/libsinsp/test && ./unit-test-libsinsp
+	cd obj-$(DEB_HOST_GNU_TYPE)/libsinsp/test && ./unit-test-libsinsp
 endif
 
 # Everything is small. Compressing creates extra work for little benefit, so I
