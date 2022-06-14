@@ -1,0 +1,15 @@
+Description: only add syscall to table if available
+Index: sysdig-0.27.1/driver/syscall_table.c
+===================================================================
+--- sysdig-0.27.1.orig/driver/syscall_table.c	2021-07-14 09:27:39.000000000 +0200
++++ sysdig-0.27.1/driver/syscall_table.c	2021-07-14 10:42:50.329609547 +0200
+@@ -654,7 +654,9 @@
+ 	[__NR_futimesat - SYSCALL_TABLE_ID0] = PPM_SC_FUTIMESAT,
+ #endif
+ 	[__NR_unlinkat - SYSCALL_TABLE_ID0] = PPM_SC_UNLINKAT,
++#ifdef __NR_renameat
+ 	[__NR_renameat - SYSCALL_TABLE_ID0] = PPM_SC_RENAMEAT,
++#endif
+ 	[__NR_linkat - SYSCALL_TABLE_ID0] = PPM_SC_LINKAT,
+ 	[__NR_symlinkat - SYSCALL_TABLE_ID0] = PPM_SC_SYMLINKAT,
+ 	[__NR_readlinkat - SYSCALL_TABLE_ID0] = PPM_SC_READLINKAT,
