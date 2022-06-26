@@ -1,3 +1,9 @@
+falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-4) unstable; urgency=medium
+
+  * Imported patch to build with linux kernels >= 5.18
+
+ -- Dima Kogan <dkogan@debian.org>  Sun, 26 Jun 2022 16:40:49 -0700
+
 falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-3) unstable; urgency=medium
 
   * More complete fix for the FTBFS on riscv64
