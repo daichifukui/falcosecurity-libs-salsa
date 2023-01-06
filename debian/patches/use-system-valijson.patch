@@ -1,13 +1,12 @@
 diff --git a/userspace/libsinsp/CMakeLists.txt b/userspace/libsinsp/CMakeLists.txt
-index a668a61..420854d 100644
+index 8d5fe3a..a3c22b8 100644
 --- a/userspace/libsinsp/CMakeLists.txt
 +++ b/userspace/libsinsp/CMakeLists.txt
-@@ -179,8 +179,6 @@ set(SINSP_LIBRARIES
- 	"${JSONCPP_LIB}"
- 	"${CARES_LIB}")
+@@ -204,7 +204,6 @@ set(SINSP_LIBRARIES
+ 	"${CARES_LIB}"
+ 	"${RE2_LIB}")
  
 -add_dependencies(sinsp valijson)
--
+ add_dependencies(sinsp re2)
+ 
  if(WITH_CHISEL AND USE_BUNDLED_LUAJIT)
- 	add_dependencies(sinsp luajit)
- endif()

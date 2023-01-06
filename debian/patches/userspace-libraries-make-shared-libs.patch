@@ -2,9 +2,9 @@ Index: falcosecurity-libs/userspace/libscap/CMakeLists.txt
 ===================================================================
 --- falcosecurity-libs.orig/userspace/libscap/CMakeLists.txt
 +++ falcosecurity-libs/userspace/libscap/CMakeLists.txt
-@@ -99,8 +99,13 @@ if(CYGWIN OR WIN32)
- 		windows_hal.c)
- endif()
+@@ -83,8 +83,13 @@ endif()
+ 
+ include_directories(${CMAKE_CURRENT_SOURCE_DIR})
  
 -add_library(scap STATIC
 +add_library(scap SHARED
@@ -21,7 +21,7 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
 ===================================================================
 --- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
 +++ falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
-@@ -171,7 +171,13 @@ if(NOT MINIMAL_BUILD)
+@@ -195,7 +195,13 @@ if(NOT MINIMAL_BUILD)
  	endif()
  endif()
  
