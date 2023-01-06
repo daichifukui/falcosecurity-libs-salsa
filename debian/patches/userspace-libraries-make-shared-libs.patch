@@ -17,6 +17,31 @@ Index: falcosecurity-libs/userspace/libscap/CMakeLists.txt
  
  if(USE_BUNDLED_ZLIB AND NOT MINIMAL_BUILD)
  	add_dependencies(scap zlib)
+@@ -141,7 +146,7 @@ elseif(APPLE)
+ 	include_directories(macos)
+ endif()
+ 
+-add_library(scap_event_schema
++add_library(scap_event_schema SHARED
+ 		scap_event.c
+ 		syscall_info_table.c
+ 		../../driver/dynamic_params_table.c
+@@ -151,13 +156,13 @@ add_library(scap_event_schema
+ target_link_libraries(scap scap_event_schema)
+ 
+ if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+-	add_library(driver_event_schema
++	add_library(driver_event_schema SHARED
+ 		../../driver/syscall_table.c
+ 		../../driver/fillers_table.c)
+ 	target_link_libraries(scap_event_schema driver_event_schema)
+ endif()
+ 
+-add_library(scap_engine_util
++add_library(scap_engine_util SHARED
+ 	scap_engine_util.c
+ 	ringbuffer/devset.c
+ 	ringbuffer/ringbuffer.c)
 Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
 ===================================================================
 --- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
@@ -36,3 +61,16 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
  
  set(SINSP_LIBRARIES
  	scap
+diff --git a/userspace/libscap/engine/gvisor/CMakeLists.txt b/userspace/libscap/engine/gvisor/CMakeLists.txt
+index 8314ed2..e748770 100644
+--- a/userspace/libscap/engine/gvisor/CMakeLists.txt
++++ b/userspace/libscap/engine/gvisor/CMakeLists.txt
+@@ -3,7 +3,7 @@ include(jsoncpp)
+ 
+ include_directories(${LIBSCAP_INCLUDE_DIRS} ${CMAKE_CURRENT_BINARY_DIR} ${JSONCPP_INCLUDE})
+ 
+-add_library(scap_engine_gvisor STATIC
++add_library(scap_engine_gvisor SHARED
+     pkg/sentry/seccheck/points/syscall.pb.cc
+     pkg/sentry/seccheck/points/common.pb.cc
+     pkg/sentry/seccheck/points/container.pb.cc
