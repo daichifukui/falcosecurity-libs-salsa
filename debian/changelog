@@ -1,3 +1,10 @@
+falcosecurity-libs (0.9.1-1) unstable; urgency=medium
+
+  * New upstream release
+  * Updated Build-Depends, Testsuite for dkms (Closes: #1027872)
+
+ -- Dima Kogan <dkogan@debian.org>  Thu, 05 Jan 2023 23:49:50 -0800
+
 falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-4) unstable; urgency=medium
 
   * Imported patch to build with linux kernels >= 5.18
