@@ -16,7 +16,6 @@ limitations under the License.
 */
 
 #ifndef _WIN32
-#define __STDC_FORMAT_MACROS
 #include <inttypes.h>
 #include <algorithm>
 #endif
@@ -86,6 +85,12 @@ template<> char sinsp_fdinfo_t::get_typechar()
 		return CHAR_FD_TIMERFD;
 	case SCAP_FD_NETLINK:
 		return CHAR_FD_NETLINK;
+	case SCAP_FD_BPF:
+		return CHAR_FD_BPF;
+	case SCAP_FD_USERFAULTFD:
+		return CHAR_FD_USERFAULTFD;
+	case SCAP_FD_IOURING:
+		return CHAR_FD_IO_URING;
 	default:
 //		ASSERT(false);
 		return '?';
@@ -123,6 +128,12 @@ template<> char* sinsp_fdinfo_t::get_typestring()
 		return (char*)"timerfd";
 	case SCAP_FD_NETLINK:
 		return (char*)"netlink";
+	case SCAP_FD_BPF:
+		return (char*)"bpf";
+	case SCAP_FD_USERFAULTFD:
+		return (char*)"userfaultfd";
+	case SCAP_FD_IOURING:
+		return (char*)"io_uring";
 	default:
 		return (char*)"<NA>";
 	}
@@ -134,6 +145,11 @@ template<> string sinsp_fdinfo_t::tostring_clean()
 	sanitize_string(m_tstr);
 
 	return m_tstr;
+}
+
+template<> void sinsp_fdinfo_t::add_filename_raw(const char* rawpath)
+{
+	m_name_raw = rawpath;
 }
 
 template<> void sinsp_fdinfo_t::add_filename(const char* fullpath)
@@ -426,7 +442,7 @@ void sinsp_fdtable::reset_cache()
 void sinsp_fdtable::lookup_device(sinsp_fdinfo_t* fdi, uint64_t fd)
 {
 #ifdef HAS_CAPTURE
-#ifndef WIN32
+#ifndef _WIN32
 	if(m_inspector->is_capture())
 	{
 		return;
@@ -439,6 +455,6 @@ void sinsp_fdtable::lookup_device(sinsp_fdinfo_t* fdi, uint64_t fd)
 		fdi->m_dev = scap_get_device_by_mount_id(m_inspector->m_h, procdir, fdi->m_mount_id);
 		fdi->m_mount_id = 0; // don't try again
 	}
-#endif // WIN32
+#endif // _WIN32
 #endif // HAS_CAPTURE
 }

@@ -23,8 +23,6 @@ along with Falco.  If not, see <http://www.gnu.org/licenses/>.
 #include "sinsp.h"
 #include "sinsp_int.h"
 
-std::set<uint16_t> gen_event_filter_check::s_default_evttypes{1};
-
 gen_event::gen_event()
 {
 }
@@ -33,44 +31,12 @@ gen_event::~gen_event()
 {
 }
 
-void gen_event::set_check_id(int32_t id)
-{
-	if (id) {
-		m_check_id = id;
-	}
-}
-
-int32_t gen_event::get_check_id() const
-{
-	return m_check_id;
-}
-
 gen_event_filter_check::gen_event_filter_check()
 {
 }
 
 gen_event_filter_check::~gen_event_filter_check()
 {
-}
-
-void gen_event_filter_check::set_check_id(int32_t id)
-{
-	m_check_id = id;
-}
-
-int32_t gen_event_filter_check::get_check_id()
-{
-	return m_check_id;
-}
-
-const std::set<uint16_t> &gen_event_filter_check::evttypes()
-{
-	return s_default_evttypes;
-}
-
-const std::set<uint16_t> &gen_event_filter_check::possible_evttypes()
-{
-	return s_default_evttypes;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -96,14 +62,61 @@ void gen_event_filter_expression::add_check(gen_event_filter_check* chk)
 	m_checks.push_back(chk);
 }
 
+std::string std::to_string(boolop b)
+{
+	switch (b)
+	{
+	case BO_NONE:
+		return "NONE";
+	case BO_NOT:
+		return "NOT";
+	case BO_OR:
+		return "OR";
+	case BO_AND:
+		return "AND";
+	case BO_ORNOT:
+		return "OR_NOT";
+	case BO_ANDNOT:
+		return "AND_NOT";
+	};
+	return "<unset>";
+}
+
+std::string std::to_string(cmpop c)
+{
+	switch (c)
+	{
+	case CO_NONE: return "NONE";
+	case CO_EQ: return "EQ";
+	case CO_NE: return "NE";
+	case CO_LT: return "LT";
+	case CO_LE: return "LE";
+	case CO_GT: return "GT";
+	case CO_GE: return "GE";
+	case CO_CONTAINS: return "CONTAINS";
+	case CO_IN: return "IN";
+	case CO_EXISTS: return "EXISTS";
+	case CO_ICONTAINS: return "ICONTAINS";
+	case CO_STARTSWITH: return "STARTSWITH";
+	case CO_GLOB: return "GLOB";
+	case CO_PMATCH: return "PMATCH";
+	case CO_ENDSWITH: return "ENDSWITH";
+	case CO_INTERSECTS: return "INTERSECTS";
+	case CO_BCONTAINS: return "BCONTAINS";
+	case CO_BSTARTSWITH: return "BSTARTSWITH";
+	}
+	return "<unset>";
+};
+
 bool gen_event_filter_expression::compare(gen_event *evt)
 {
-	uint32_t j;
-	uint32_t size = (uint32_t)m_checks.size();
 	bool res = true;
-	gen_event_filter_check* chk = NULL;
 
-	for(j = 0; j < size; j++)
+	gen_event_filter_check* chk = nullptr;
+	++m_hits;
+
+	auto size = m_checks.size();
+	for(size_t j = 0; j < size; j++)
 	{
 		chk = m_checks[j];
 		ASSERT(chk != NULL);
@@ -114,9 +127,6 @@ bool gen_event_filter_expression::compare(gen_event *evt)
 			{
 			case BO_NONE:
 				res = chk->compare(evt);
-				if (res) {
-					evt->set_check_id(chk->get_check_id());
-				}
 				break;
 			case BO_NOT:
 				res = !chk->compare(evt);
@@ -136,9 +146,6 @@ bool gen_event_filter_expression::compare(gen_event *evt)
 					goto done;
 				}
 				res = chk->compare(evt);
-				if (res) {
-					evt->set_check_id(chk->get_check_id());
-				}
 				break;
 			case BO_AND:
 				if(!res)
@@ -146,9 +153,6 @@ bool gen_event_filter_expression::compare(gen_event *evt)
 					goto done;
 				}
 				res = chk->compare(evt);
-				if (res) {
-					evt->set_check_id(chk->get_check_id());
-				}
 				break;
 			case BO_ORNOT:
 				if(res)
@@ -156,9 +160,6 @@ bool gen_event_filter_expression::compare(gen_event *evt)
 					goto done;
 				}
 				res = !chk->compare(evt);
-				if (res) {
-					evt->set_check_id(chk->get_check_id());
-				}
 				break;
 			case BO_ANDNOT:
 				if(!res)
@@ -166,9 +167,6 @@ bool gen_event_filter_expression::compare(gen_event *evt)
 					goto done;
 				}
 				res = !chk->compare(evt);
-				if (res) {
-					evt->set_check_id(chk->get_check_id());
-				}
 				break;
 			default:
 				ASSERT(false);
@@ -177,13 +175,16 @@ bool gen_event_filter_expression::compare(gen_event *evt)
 		}
 	}
  done:
-
+	if (res)
+	{
+		m_matched_true++;
+	}
 	return res;
 }
 
-uint8_t *gen_event_filter_expression::extract(gen_event *evt, uint32_t *len, bool sanitize_strings)
+bool gen_event_filter_expression::extract(gen_event *evt, vector<extract_value_t>& values, bool sanitize_strings)
 {
-	return NULL;
+	return false;
 }
 
 int32_t gen_event_filter_expression::get_expr_boolop()
@@ -214,100 +215,6 @@ int32_t gen_event_filter_expression::get_expr_boolop()
 	return b0;
 }
 
-std::set<uint16_t> gen_event_filter_expression::inverse(const std::set<uint16_t> &evttypes)
-{
-	std::set<uint16_t> ret;
-
-	// The inverse of "all events" is still "all events". This
-	// ensures that when no specific set of event types are named
-	// in the filter that the filter still runs for all event
-	// types.
-	if(evttypes == m_expr_possible_evttypes)
-	{
-		ret = evttypes;
-		return ret;
-	}
-
-	std::set_difference(m_expr_possible_evttypes.begin(), m_expr_possible_evttypes.end(),
-			    evttypes.begin(), evttypes.end(),
-			    std::inserter(ret, ret.begin()));
-
-	return ret;
-}
-
-void gen_event_filter_expression::combine_evttypes(boolop op,
-						   const std::set<uint16_t> &chk_evttypes)
-{
-	switch(op)
-	{
-	case BO_NONE:
-		// Overwrite with contents of set
-		// Should only occur for the first check in a list
-		m_expr_event_types = chk_evttypes;
-		break;
-	case BO_NOT:
-		m_expr_event_types = inverse(chk_evttypes);
-		break;
-	case BO_ORNOT:
-		combine_evttypes(BO_OR, inverse(chk_evttypes));
-		break;
-	case BO_ANDNOT:
-		combine_evttypes(BO_AND, inverse(chk_evttypes));
-		break;
-	case BO_OR:
-		// Merge the event types from the
-		// other set into this one.
-		m_expr_event_types.insert(chk_evttypes.begin(), chk_evttypes.end());
-		break;
-	case BO_AND:
-		// Set to the intersection of event types between this
-		// set and the provided set.
-
-		std::set<uint16_t> intersect;
-		std::set_intersection(m_expr_event_types.begin(), m_expr_event_types.end(),
-				      chk_evttypes.begin(), chk_evttypes.end(),
-				      std::inserter(intersect, intersect.begin()));
-		m_expr_event_types = intersect;
-		break;
-	}
-}
-
-const std::set<uint16_t> &gen_event_filter_expression::evttypes()
-{
-	m_expr_event_types.clear();
-
-	m_expr_possible_evttypes = possible_evttypes();
-
-	for(uint32_t i = 0; i < m_checks.size(); i++)
-	{
-		gen_event_filter_check *chk = m_checks[i];
-		ASSERT(chk != NULL);
-
-		const std::set<uint16_t> &chk_evttypes = m_checks[i]->evttypes();
-
-		combine_evttypes(chk->m_boolop, chk_evttypes);
-	}
-
-	return m_expr_event_types;
-}
-
-const std::set<uint16_t> &gen_event_filter_expression::possible_evttypes()
-{
-	// Return the set of possible event types from the first filtercheck.
-	if(m_checks.size() == 0)
-	{
-		// Shouldn't happen--every filter expression should have a
-		// real filtercheck somewhere below it.
-		ASSERT(false);
-		m_expr_possible_evttypes = s_default_evttypes;
-	}
-	else
-	{
-		m_expr_possible_evttypes = m_checks[0]->possible_evttypes();
-	}
-
-	return m_expr_possible_evttypes;
-}
 
 ///////////////////////////////////////////////////////////////////////////////
 // sinsp_filter implementation
@@ -357,11 +264,6 @@ bool gen_event_filter::run(gen_event *evt)
 void gen_event_filter::add_check(gen_event_filter_check* chk)
 {
 	m_curexpr->add_check((gen_event_filter_check *) chk);
-}
-
-std::set<uint16_t> gen_event_filter::evttypes()
-{
-	return m_filter->evttypes();
 }
 
 bool gen_event_filter_factory::filter_field_info::is_skippable()

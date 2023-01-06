@@ -133,7 +133,7 @@ bool sinsp_container_manager::resolve_container(sinsp_threadinfo* tinfo, bool qu
 
 	// Delayed so there's a chance to set alternate socket paths,
 	// timeouts, after creation but before inspector open.
-	if(m_container_engines.size() == 0)
+	if(m_container_engines.empty())
 	{
 		create_engines();
 	}
@@ -141,7 +141,6 @@ bool sinsp_container_manager::resolve_container(sinsp_threadinfo* tinfo, bool qu
 	for(auto &eng : m_container_engines)
 	{
 		matches = matches || eng->resolve(tinfo, query_os_for_missing_info);
-
 		if(matches)
 		{
 			break;
@@ -169,8 +168,9 @@ string sinsp_container_manager::container_to_json(const sinsp_container_info& co
 	container["imagedigest"] = container_info.m_imagedigest;
 	container["privileged"] = container_info.m_privileged;
 	container["is_pod_sandbox"] = container_info.m_is_pod_sandbox;
-	container["lookup_state"] = static_cast<int>(container_info.m_lookup_state);
+	container["lookup_state"] = static_cast<int>(container_info.get_lookup_status());
 	container["created_time"] = static_cast<Json::Value::Int64>(container_info.m_created_time);
+	container["lowerdir"] = container_info.m_overlayfs_root;
 
 	Json::Value mounts = Json::arrayValue;
 
@@ -188,6 +188,8 @@ string sinsp_container_manager::container_to_json(const sinsp_container_info& co
 	}
 
 	container["Mounts"] = mounts;
+
+	container["User"] = container_info.m_container_user;
 
 	sinsp_container_info::container_health_probe::add_health_probes(container_info.m_health_probes, container);
 
@@ -298,7 +300,8 @@ sinsp_container_manager::map_ptr_t sinsp_container_manager::get_containers() con
 
 void sinsp_container_manager::add_container(const sinsp_container_info::ptr_t& container_info, sinsp_threadinfo *thread)
 {
-	set_lookup_status(container_info->m_id, container_info->m_type, container_info->m_lookup_state);
+	set_lookup_status(container_info->m_id, container_info->m_type, container_info->get_lookup_status());
+
 	{
 		auto containers = m_containers.lock();
 		(*containers)[container_info->m_id] = container_info;
@@ -330,7 +333,15 @@ void sinsp_container_manager::notify_new_container(const sinsp_container_info& c
 		//
 		// Fallback at just storing the new container.
 		// NOTE: this must be kept in sync with what happens on container event parsing, in parsers.cpp.
-		add_container(std::make_shared<sinsp_container_info>(container_info), tinfo);
+		const auto container = m_inspector->m_container_manager.get_container(container_info.m_id);
+		if(container != nullptr && container->is_successful())
+		{
+			SINSP_DEBUG("Ignoring new container notification for already successful lookup of %s", container_info.m_id.c_str());
+		}
+		else
+		{
+			add_container(std::make_shared<sinsp_container_info>(container_info), tinfo);
+		}
 		return;
 	}
 
@@ -349,7 +360,7 @@ void sinsp_container_manager::notify_new_container(const sinsp_container_info& c
 
 		// Enqueue it onto the queue of pending container events for the inspector
 #ifndef _WIN32
-		m_inspector->m_pending_container_evts.push(cevt);
+		m_inspector->m_pending_state_evts.push(cevt);
 #endif
 	}
 	else
@@ -682,13 +693,6 @@ void sinsp_container_manager::set_cri_async(bool async)
 {
 #if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE)
 	libsinsp::container_engine::cri::set_async(async);
-#endif
-}
-
-void sinsp_container_manager::set_cri_delay(uint64_t delay_ms)
-{
-#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE)
-	libsinsp::container_engine::cri::set_cri_delay(delay_ms);
 #endif
 }
 

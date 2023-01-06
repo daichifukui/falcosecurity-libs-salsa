@@ -1,16 +1,14 @@
 approvers:
-  - fntlnz
-  - leodido
   - leogr
   - gnosek
-  - ldegio
   - mstemm
   - fededp
+  - andreagit97
+  - molter73
+  - lucaguerra
 reviewers:
+  - hbrueckner
+emeritus_approvers:
   - fntlnz
   - leodido
-  - leogr
-  - gnosek
   - ldegio
-  - mstemm
-  - fededp

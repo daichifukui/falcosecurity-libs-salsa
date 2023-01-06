@@ -10,33 +10,22 @@ or GPL2.txt for full copies of the license.
 #ifndef PPM_H_
 #define PPM_H_
 
-#ifndef UDIG
-#include <linux/version.h>
-#endif
 
 /*
  * Our Own ASSERT implementation, so we can easily switch among BUG_ON, WARN_ON and nothing
  */
 #ifndef UDIG
+
+#include <linux/time.h>
+
 #ifdef _DEBUG
 #define ASSERT(expr) WARN_ON(!(expr))
 #else
 #define ASSERT(expr)
-#endif
+#endif /* _DEBUG */
 
-#include <linux/time.h>
+#endif /* UDIG */
 
-/*
- * Global defines
- */
-#define CAPTURE_CONTEXT_SWITCHES
-#if (LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 32))
-#define CAPTURE_SIGNAL_DELIVERIES
-#endif
-#if (LINUX_VERSION_CODE > KERNEL_VERSION(3, 12, 0)) && defined(CONFIG_X86)
-#define CAPTURE_PAGE_FAULTS
-#endif
-#endif // UDIG
 #define RW_SNAPLEN_EVENT 4096
 #define DPI_LOOKAHEAD_SIZE 16
 #define PPM_NULL_RDEV MKDEV(1, 3)
@@ -87,6 +76,7 @@ struct ppm_consumer_t {
 	uint16_t fullcapture_port_range_start;
 	uint16_t fullcapture_port_range_end;
 	uint16_t statsd_port;
+	unsigned long buffer_bytes_dim; /* Every consumer will have its per-CPU buffer dim in bytes. */
 	DECLARE_BITMAP(events_mask, PPM_EVENT_MAX);
 };
 #endif // UDIG
@@ -131,11 +121,9 @@ long ppm_strncpy_from_user(char *to, const char __user *from, unsigned long n);
 
 extern const struct syscall_evt_pair g_syscall_table[];
 extern const struct ppm_event_info g_event_info[];
-extern const enum ppm_syscall_code g_syscall_code_routing_table[];
 
 #if defined(CONFIG_X86_64) && defined(CONFIG_IA32_EMULATION)
 extern const struct syscall_evt_pair g_syscall_ia32_table[];
-extern const enum ppm_syscall_code g_syscall_ia32_code_routing_table[];
 #endif
 
 #ifndef UDIG

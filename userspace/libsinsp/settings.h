@@ -29,12 +29,6 @@ limitations under the License.
 #define SP_EVT_BUF_SIZE 4096
 
 //
-// If defined, the filtering system is compiled
-//
-#define HAS_FILTERING
-#define HAS_CAPTURE_FILTERING
-
-//
 // Controls if assertions break execution or if they are just printed to the
 // log
 //
@@ -46,11 +40,6 @@ limitations under the License.
 #undef GATHER_INTERNAL_STATS
 
 //
-// Read timeout specified when doing scap_open
-//
-#define SCAP_TIMEOUT_MS 30
-
-//
 // Max size that the FD table of a process can reach
 //
 #define MAX_FD_TABLE_SIZE 4096
@@ -59,6 +48,11 @@ limitations under the License.
 // How often the container table is scanned for inactive containers
 //
 #define DEFAULT_INACTIVE_CONTAINER_SCAN_TIME_S 30
+
+//
+// How often the users/groups tables are scanned for deleted users/groups
+//
+#define DEFAULT_DELETED_USERS_GROUPS_SCAN_TIME_S 60
 
 //
 // Default snaplen

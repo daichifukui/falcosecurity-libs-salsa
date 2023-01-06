@@ -1,16 +1,24 @@
 option(BUILD_WARNINGS_AS_ERRORS "Enable building with -Wextra -Werror flags")
 
+option(ENABLE_PIC "Build position independent libraries and executables" OFF)
+if(ENABLE_PIC)
+	set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
+# NOTE: do not add `add_definition` in this file because consumers project won't import it.
+
 if(CMAKE_SYSTEM_NAME MATCHES "SunOS")
 	set(CMD_MAKE gmake)
 else()
 	set(CMD_MAKE make)
 endif()
 
-if(NOT WIN32)
+if(NOT MSVC)
 
 	set(FALCOSECURITY_LIBS_COMMON_FLAGS "-Wall -ggdb")
-	set(FALCOSECURITY_LIBS_DEBUG_FLAGS "-D_DEBUG")
+	set(FALCOSECURITY_LIBS_DEBUG_FLAGS "-Og -D_DEBUG")
 	set(FALCOSECURITY_LIBS_RELEASE_FLAGS "-O3 -fno-strict-aliasing -DNDEBUG")
+	set(FALCOSECURITY_LIBS_COVERAGE_FLAGS "-O0 -fprofile-arcs -ftest-coverage")
 
 	if(MINIMAL_BUILD)
 	  set(FALCOSECURITY_LIBS_COMMON_FLAGS "${FALCOSECURITY_LIBS_COMMON_FLAGS} -DMINIMAL_BUILD")
@@ -34,11 +42,16 @@ if(NOT WIN32)
 	set(CMAKE_C_FLAGS_RELEASE "${FALCOSECURITY_LIBS_RELEASE_FLAGS}")
 	set(CMAKE_CXX_FLAGS_RELEASE "${FALCOSECURITY_LIBS_RELEASE_FLAGS}")
 
+	set(CMAKE_C_FLAGS_COVERAGE "${FALCOSECURITY_LIBS_COVERAGE_FLAGS}")
+	set(CMAKE_CXX_FLAGS_COVERAGE "${FALCOSECURITY_LIBS_COVERAGE_FLAGS}")
+
 	if(CMAKE_SYSTEM_NAME MATCHES "Linux")
 		add_definitions(-DHAS_CAPTURE)
 	endif()
 
-else()
+	add_definitions(-D__STDC_FORMAT_MACROS)
+
+else() # MSVC
 	set(MINIMAL_BUILD ON)
 
 	set(FALCOSECURITY_LIBS_COMMON_FLAGS "-D_CRT_SECURE_NO_WARNINGS -DWIN32 -DMINIMAL_BUILD /EHsc /W3 /Zi")
@@ -57,9 +70,3 @@ else()
 	add_definitions(-DHAS_CAPTURE)
 
 endif()
-
-if(APPLE)
-	set(CMAKE_EXE_LINKER_FLAGS "-pagezero_size 10000 -image_base 100000000")
-endif()
-
-

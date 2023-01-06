@@ -65,6 +65,9 @@ or GPL2.txt for full copies of the license.
 #include <sys/file.h>
 #include <sys/quota.h>
 #include <sys/ptrace.h>
+#ifdef __NR_openat2
+#include <linux/openat2.h>
+#endif
 #else /* WDIG */
 #include "stdint.h"
 #include <winsock2.h>
@@ -116,7 +119,7 @@ int f_sys_generic(struct event_filler_arguments *args)
 {
 	int res;
 	long table_index = args->syscall_id - SYSCALL_TABLE_ID0;
-	const enum ppm_syscall_code *cur_g_syscall_code_routing_table = args->cur_g_syscall_code_routing_table;
+	const struct syscall_evt_pair *cur_g_syscall_table = args->cur_g_syscall_table;
 
 #ifdef _HAS_SOCKETCALL
 	if (unlikely(args->syscall_id == args->socketcall_syscall)) {
@@ -134,7 +137,7 @@ int f_sys_generic(struct event_filler_arguments *args)
 
 	if (likely(table_index >= 0 &&
 		   table_index <  SYSCALL_TABLE_SIZE)) {
-		enum ppm_syscall_code sc_code = cur_g_syscall_code_routing_table[table_index];
+		enum ppm_syscall_code sc_code = cur_g_syscall_table[table_index].ppm_sc;
 
 		/*
 		 * ID
@@ -192,24 +195,23 @@ int f_sys_single_x(struct event_filler_arguments *args)
 	return add_sentinel(args);
 }
 
-static inline uint32_t get_fd_dev(int64_t fd)
+static inline void get_fd_dev_ino(int64_t fd, uint32_t* dev, uint64_t* ino)
 {
 #ifdef UDIG
-	return 0;
+	return;
 #else
 	struct files_struct *files;
 	struct fdtable *fdt;
 	struct file *file;
 	struct inode *inode;
 	struct super_block *sb;
-	uint32_t dev = 0;
 
 	if (fd < 0)
-		return dev;
+		return;
 
 	files = current->files;
 	if (unlikely(!files))
-		return dev;
+		return;
 
 	spin_lock(&files->file_lock);
 	fdt = files_fdtable(files);
@@ -224,15 +226,17 @@ static inline uint32_t get_fd_dev(int64_t fd)
 	if (unlikely(!inode))
 		goto out_unlock;
 
+	*ino = inode->i_ino;
+
 	sb = inode->i_sb;
 	if (unlikely(!sb))
 		goto out_unlock;
 
-	dev = new_encode_dev(sb->s_dev);
+	*dev = new_encode_dev(sb->s_dev);
 
 out_unlock:
 	spin_unlock(&files->file_lock);
-	return dev;
+	return;
 #endif /* UDIG */
 }
 
@@ -282,6 +286,8 @@ int f_sys_open_x(struct event_filler_arguments *args)
 	syscall_arg_t val;
 	syscall_arg_t flags;
 	syscall_arg_t modes;
+	uint32_t dev = 0;
+	uint64_t ino = 0;
 	int res;
 	int64_t retval;
 
@@ -319,10 +325,19 @@ int f_sys_open_x(struct event_filler_arguments *args)
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
 
+	get_fd_dev_ino(retval, &dev, &ino);
+
 	/*
-	 * dev
+	 *  dev
 	 */
-	res = val_to_ring(args, get_fd_dev(retval), 0, false, 0);
+	res = val_to_ring(args, dev, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/*
+	 *  ino
+	 */
+	res = val_to_ring(args, ino, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
 
@@ -799,6 +814,7 @@ int f_proc_startupdate(struct event_filler_arguments *args)
 	long total_rss = 0;
 	long swap = 0;
 	int available = STR_STORAGE_SIZE;
+	const struct cred *cred;
 
 #ifdef __NR_clone3
 	struct clone_args cl_args;
@@ -1245,6 +1261,7 @@ cgroups_error:
 		exe_file = ppm_get_mm_exe_file(mm);
 
 		if (exe_file != NULL) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)
 			if (file_inode(exe_file) != NULL) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
 				exe_writable |= (inode_permission(current_user_ns(), file_inode(exe_file), MAY_WRITE) == 0);
@@ -1254,6 +1271,7 @@ cgroups_error:
 				exe_writable |= inode_owner_or_capable(file_inode(exe_file));
 #endif
 			}
+#endif
 			fput(exe_file);
 		}
 
@@ -1270,9 +1288,40 @@ cgroups_error:
 		res = val_to_ring(args, flags, 0, false, 0);
 		if (unlikely(res != PPM_SUCCESS))
 			return res;
+
+		/*
+		 * capabilities
+		 */
+		if(args->event_type == PPME_SYSCALL_EXECVE_19_X ||
+		   args->event_type == PPME_SYSCALL_EXECVEAT_X)
+		{
+			cred = get_current_cred();
+
+			val = ((uint64_t)cred->cap_inheritable.cap[1] << 32) | cred->cap_inheritable.cap[0];
+			res = val_to_ring(args, capabilities_to_scap(val), 0, false, 0);
+			if (unlikely(res != PPM_SUCCESS))
+				goto out;
+			
+			val = ((uint64_t)cred->cap_permitted.cap[1] << 32) | cred->cap_permitted.cap[0];
+			res = val_to_ring(args, capabilities_to_scap(val), 0, false, 0);
+			if (unlikely(res != PPM_SUCCESS))
+				goto out;
+			
+			val = ((uint64_t)cred->cap_effective.cap[1] << 32) | cred->cap_effective.cap[0];
+			res = val_to_ring(args, capabilities_to_scap(val), 0, false, 0);
+			if (unlikely(res != PPM_SUCCESS))
+				goto out;
+			
+			put_cred(cred);
+		}
 	}
 
 	return add_sentinel(args);
+
+out:
+	put_cred(cred);
+	return res;
+
 #endif /* UDIG */
 }
 
@@ -1286,11 +1335,10 @@ int f_sys_execve_e(struct event_filler_arguments *args)
 	 */
 	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
 	res = val_to_ring(args, val, 0, true, 0);
-	if (res == PPM_FAILURE_INVALID_USER_MEMORY)
-		res = val_to_ring(args, (unsigned long)"<NA>", 0, false, 0);
-
-	if (unlikely(res != PPM_SUCCESS))
+	if(unlikely(res != PPM_SUCCESS))
+	{
 		return res;
+	}
 
 	return add_sentinel(args);
 }
@@ -1321,12 +1369,7 @@ int f_sys_execveat_e(struct event_filler_arguments *args)
 	 * pathname
 	 */
 	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &val);
-	
 	res = val_to_ring(args, val, 0, true, 0);
-	if (unlikely(res == PPM_FAILURE_INVALID_USER_MEMORY))
-	{
-		res = val_to_ring(args, (unsigned long)"<NA>", 0, false, 0);
-	}
 	if (unlikely(res != PPM_SUCCESS))
 	{
 		return res;
@@ -2279,10 +2322,8 @@ int f_sys_recv_x_common(struct event_filler_arguments *args, int64_t *retval)
 
 	args->enforce_snaplen = true;
 	res = val_to_ring(args, val, bufsize, true, 0);
-	if (unlikely(res != PPM_SUCCESS))
-		return res;
 
-	return PPM_SUCCESS;
+	return res;
 }
 
 int f_sys_recv_x(struct event_filler_arguments *args)
@@ -2767,6 +2808,8 @@ int f_sys_creat_x(struct event_filler_arguments *args)
 {
 	unsigned long val;
 	unsigned long modes;
+	uint32_t dev = 0;
+	uint64_t ino = 0;
 	int res;
 	int64_t retval;
 
@@ -2794,10 +2837,19 @@ int f_sys_creat_x(struct event_filler_arguments *args)
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
 
+	get_fd_dev_ino(retval, &dev, &ino);
+
 	/*
-	 * dev
+	 *  dev
 	 */
-	res = val_to_ring(args, get_fd_dev(retval), 0, false, 0);
+	res = val_to_ring(args, dev, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/*
+	 *  ino
+	 */
+	res = val_to_ring(args, ino, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
 
@@ -2811,7 +2863,8 @@ int f_sys_pipe_x(struct event_filler_arguments *args)
 	int64_t retval;
 	unsigned long val;
 	int fds[2];
-	struct file *file;
+	uint32_t dev = 0;
+	uint64_t ino = 0;
 
 	/*
 	 * retval
@@ -2846,20 +2899,9 @@ int f_sys_pipe_x(struct event_filler_arguments *args)
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
 
-	val = 0;
-#ifndef UDIG
-	file = fget(fds[0]);
-	if (likely(file != NULL)) {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-		val = file->f_path.dentry->d_inode->i_ino;
-#else
-		val = file->f_dentry->d_inode->i_ino;
-#endif
-		fput(file);
-	}
-#endif
+	get_fd_dev_ino(fds[0], &dev, &ino);
 
-	res = val_to_ring(args, val, 0, false, 0);
+	res = val_to_ring(args, ino, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
 
@@ -3293,6 +3335,8 @@ int f_sys_openat_x(struct event_filler_arguments *args)
 	unsigned long val;
 	unsigned long flags;
 	unsigned long modes;
+	uint32_t dev = 0;
+	uint64_t ino = 0;
 	int res;
 	int64_t retval;
 
@@ -3338,10 +3382,19 @@ int f_sys_openat_x(struct event_filler_arguments *args)
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
 
+	get_fd_dev_ino(retval, &dev, &ino);
+
 	/*
-	 * dev
+	 *  dev
 	 */
-	res = val_to_ring(args, get_fd_dev(retval), 0, false, 0);
+	res = val_to_ring(args, dev, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/*
+	 *  ino
+	 */
+	res = val_to_ring(args, ino, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
 
@@ -3455,7 +3508,7 @@ int f_sys_linkat_x(struct event_filler_arguments *args)
 	return add_sentinel(args);
 }
 
-#ifndef _64BIT_ARGS_SINGLE_REGISTER
+#ifndef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
 int f_sys_pread64_e(struct event_filler_arguments *args)
 {
 	unsigned long val;
@@ -3502,19 +3555,15 @@ int f_sys_pread64_e(struct event_filler_arguments *args)
 
 	return add_sentinel(args);
 }
-#endif /* _64BIT_ARGS_SINGLE_REGISTER */
 
-#ifndef _64BIT_ARGS_SINGLE_REGISTER
 int f_sys_pwrite64_e(struct event_filler_arguments *args)
 {
 	unsigned long val;
 	unsigned long size;
 	int res;
-#ifndef _64BIT_ARGS_SINGLE_REGISTER
 	unsigned long pos0;
 	unsigned long pos1;
 	uint64_t pos64;
-#endif
 
 	/*
 	 * fd
@@ -3537,32 +3586,63 @@ int f_sys_pwrite64_e(struct event_filler_arguments *args)
 	 * NOTE: this is a 64bit value, which means that on 32bit systems it uses two
 	 * separate registers that we need to merge.
 	 */
-#ifdef _64BIT_ARGS_SINGLE_REGISTER
-	syscall_get_arguments_deprecated(current, args->regs, 3, 1, &val);
-	res = val_to_ring(args, val, 0, false, 0);
-	if (unlikely(res != PPM_SUCCESS))
-		return res;
-#else
- #if defined CONFIG_X86
+#if defined CONFIG_X86
 	syscall_get_arguments_deprecated(current, args->regs, 3, 1, &pos0);
 	syscall_get_arguments_deprecated(current, args->regs, 4, 1, &pos1);
- #elif defined CONFIG_ARM && CONFIG_AEABI
+#elif defined CONFIG_ARM && CONFIG_AEABI
 	syscall_get_arguments_deprecated(current, args->regs, 4, 1, &pos0);
 	syscall_get_arguments_deprecated(current, args->regs, 5, 1, &pos1);
- #else
+#else
   #error This architecture/abi not yet supported
- #endif
+#endif
 
 	pos64 = merge_64(pos1, pos0);
 
 	res = val_to_ring(args, pos64, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
-#endif
 
 	return add_sentinel(args);
 }
-#endif
+
+int f_sys_preadv64_e(struct event_filler_arguments *args)
+{
+	unsigned long val;
+	int res;
+	unsigned long pos0;
+	unsigned long pos1;
+	uint64_t pos64;
+
+	/*
+	 * fd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/*
+	 * pos
+	 */
+
+	/*
+	 * Note that in preadv and pwritev have NO 64-bit arguments in the
+	 * syscall (despite having one in the userspace API), so no alignment
+	 * requirements apply here. For an overly-detailed discussion about
+	 * this, see https://lwn.net/Articles/311630/
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 3, 1, &pos0);
+	syscall_get_arguments_deprecated(current, args->regs, 4, 1, &pos1);
+
+	pos64 = merge_64(pos1, pos0);
+
+	res = val_to_ring(args, pos64, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+#endif /* CAPTURE_64BIT_ARGS_SINGLE_REGISTER */
 
 int f_sys_readv_preadv_x(struct event_filler_arguments *args)
 {
@@ -3697,51 +3777,11 @@ int f_sys_writev_pwritev_x(struct event_filler_arguments *args)
 	return add_sentinel(args);
 }
 
-#ifndef _64BIT_ARGS_SINGLE_REGISTER
-int f_sys_preadv64_e(struct event_filler_arguments *args)
-{
-	unsigned long val;
-	int res;
-	unsigned long pos0;
-	unsigned long pos1;
-	uint64_t pos64;
-
-	/*
-	 * fd
-	 */
-	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
-	res = val_to_ring(args, val, 0, false, 0);
-	if (unlikely(res != PPM_SUCCESS))
-		return res;
-
-	/*
-	 * pos
-	 */
-
-	/*
-	 * Note that in preadv and pwritev have NO 64-bit arguments in the
-	 * syscall (despite having one in the userspace API), so no alignment
-	 * requirements apply here. For an overly-detailed discussion about
-	 * this, see https://lwn.net/Articles/311630/
-	 */
-	syscall_get_arguments_deprecated(current, args->regs, 3, 1, &pos0);
-	syscall_get_arguments_deprecated(current, args->regs, 4, 1, &pos1);
-
-	pos64 = merge_64(pos1, pos0);
-
-	res = val_to_ring(args, pos64, 0, false, 0);
-	if (unlikely(res != PPM_SUCCESS))
-		return res;
-
-	return add_sentinel(args);
-}
-#endif /* _64BIT_ARGS_SINGLE_REGISTER */
-
 int f_sys_pwritev_e(struct event_filler_arguments *args)
 {
 	unsigned long val;
 	int res;
-#ifndef _64BIT_ARGS_SINGLE_REGISTER
+#ifndef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
 	unsigned long pos0;
 	unsigned long pos1;
 	uint64_t pos64;
@@ -3790,7 +3830,7 @@ int f_sys_pwritev_e(struct event_filler_arguments *args)
 	 * NOTE: this is a 64bit value, which means that on 32bit systems it uses two
 	 * separate registers that we need to merge.
 	 */
-#ifdef _64BIT_ARGS_SINGLE_REGISTER
+#ifdef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
 	syscall_get_arguments_deprecated(current, args->regs, 3, 1, &val);
 	res = val_to_ring(args, val, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
@@ -3810,7 +3850,7 @@ int f_sys_pwritev_e(struct event_filler_arguments *args)
 	res = val_to_ring(args, pos64, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
-#endif
+#endif /* CAPTURE_64BIT_ARGS_SINGLE_REGISTER */
 
 	return add_sentinel(args);
 }
@@ -4813,7 +4853,6 @@ int f_sys_copy_file_range_x(struct event_filler_arguments *args)
 	res = val_to_ring(args, retval, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
-
 	/*
 	* fdout
 	*/
@@ -4821,7 +4860,6 @@ int f_sys_copy_file_range_x(struct event_filler_arguments *args)
 	res = val_to_ring(args, fdout, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
-
 	/*
 	* offout
 	*/
@@ -4832,6 +4870,623 @@ int f_sys_copy_file_range_x(struct event_filler_arguments *args)
 
 	return add_sentinel(args);
 }
+
+int f_sys_open_by_handle_at_x(struct event_filler_arguments *args)
+{
+	unsigned long flags;
+	unsigned long val;
+	int res;
+	int64_t retval;
+	char *pathname = NULL;
+
+	/*
+	 * fd
+	 */
+	retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/*
+	 * mountfd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	if ((int)val == AT_FDCWD)
+	{
+		val = PPM_AT_FDCWD;	
+	}
+
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/*
+	 * flags
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 2, 1, &val);
+	flags = open_flags_to_scap(val);
+
+	res = val_to_ring(args, flags, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/*
+	 * path
+	 */
+	if (retval > 0)
+	{
+		/* String storage size is exactly one page. 
+		 * PAGE_SIZE = 4096 byte like PATH_MAX in unix conventions.
+		 */
+		char* buf = (char*)args->str_storage;
+
+		struct file *file;
+		file = fget(retval);
+		if(likely(file))
+		{
+			/* `pathname` will be a pointer inside the buffer `buf`
+		 	 * where the file path effectively starts.
+		 	 */
+			pathname = d_path(&file->f_path, buf, PAGE_SIZE);
+			fput(file);
+		}
+	}
+
+	res = val_to_ring(args, (unsigned long)pathname, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	return add_sentinel(args);
+}
+
+int f_sys_io_uring_setup_x (struct event_filler_arguments *args)
+{
+	int res;
+	unsigned long val;
+	unsigned long sq_entries = 0;
+	unsigned long cq_entries = 0;
+	unsigned long flags = 0;
+	unsigned long sq_thread_cpu = 0;
+	unsigned long sq_thread_idle = 0;
+	unsigned long features = 0;
+
+#ifdef __NR_io_uring_setup
+	struct io_uring_params params;
+#endif
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* entries */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+#ifdef __NR_io_uring_setup
+	/*
+	 * io_uring_params: we get the data structure, and put its fields in the buffer one by one
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &val);
+	res = ppm_copy_from_user(&params, (void *)val, sizeof(struct io_uring_params));
+	if (unlikely(res != 0))
+		return PPM_FAILURE_INVALID_USER_MEMORY;
+
+	sq_entries = params.sq_entries;
+	cq_entries = params.cq_entries;
+	flags = io_uring_setup_flags_to_scap(params.flags);
+	sq_thread_cpu = params.sq_thread_cpu;
+	sq_thread_idle = params.sq_thread_idle;
+#ifdef IORING_FEAT_SINGLE_MMAP
+	features = io_uring_setup_feats_to_scap(params.features);
+#endif
+#endif // __NR_io_uring_setup
+	/*
+	 * sq_entries (extracted from io_uring_params structure)
+	 */
+	res = val_to_ring(args, sq_entries, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * cq_entries (extracted from io_uring_params structure)
+	 */
+	res = val_to_ring(args, cq_entries, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * flags (extracted from io_uring_params structure)
+	 * Already converted in ppm portable representation
+	 */
+	res = val_to_ring(args, flags, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * sq_thread_cpu (extracted from io_uring_params structure)
+	 */
+	res = val_to_ring(args, sq_thread_cpu, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * sq_thread_idle (extracted from io_uring_params structure)
+	 */
+	res = val_to_ring(args, sq_thread_idle, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * features (extracted from io_uring_params structure)
+	 * Already converted in ppm portable representation
+	 */
+	res = val_to_ring(args, features, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_io_uring_enter_x (struct event_filler_arguments *args)
+{
+	int res;
+	unsigned long val;
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* fd */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* to_submit */
+	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* min_complete */
+	syscall_get_arguments_deprecated(current, args->regs, 2, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* flags */
+	syscall_get_arguments_deprecated(current, args->regs, 3, 1, &val);
+	res = val_to_ring(args, io_uring_enter_flags_to_scap(val), 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* sig */
+	syscall_get_arguments_deprecated(current, args->regs, 4, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_io_uring_register_x (struct event_filler_arguments *args)
+{
+	int res;
+	unsigned long val;
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* fd */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* opcode */
+	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &val);
+	res = val_to_ring(args, io_uring_register_opcodes_to_scap(val) , 0 , true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* arg */
+	syscall_get_arguments_deprecated(current, args->regs, 2, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/* nr_args */
+	syscall_get_arguments_deprecated(current, args->regs, 3, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_mlock_x(struct event_filler_arguments *args)
+{
+	unsigned long val;
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	int res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * addr
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * len
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_mlock2_x(struct event_filler_arguments *args)
+{
+	unsigned long val;
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	int res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * addr
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * len
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * flags
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 2, 1, &val);
+	res = val_to_ring(args, mlock2_flags_to_scap(val), 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_munlock_x(struct event_filler_arguments *args)
+{
+	unsigned long val;
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	int res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * addr
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * len
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_mlockall_x(struct event_filler_arguments *args)
+{
+	unsigned long val;
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	int res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	/*
+	 * flags
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, mlockall_flags_to_scap(val), 0, true, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_munlockall_x(struct event_filler_arguments *args)
+{
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	int res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_fsconfig_x(struct event_filler_arguments *args)
+{
+	unsigned long res = 0;
+
+	int64_t ret = 0;
+	unsigned long fd = 0;
+	unsigned long cmd = 0;
+	unsigned long scap_cmd = 0;
+	unsigned long key_pointer = 0;
+	unsigned long value_pointer = 0;
+	unsigned long aux = 0;
+
+
+	/* Parameter 1: ret (type: PT_ERRNO) */
+	ret = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, ret, 0, false, 0);
+	CHECK_RES(res);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	/* This is the file-system fd */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &fd);
+	res = val_to_ring(args, fd, 0, true, 0);
+	CHECK_RES(res);
+
+	/* Parameter 3: cmd (type: PT_ENUMFLAGS32) */
+	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &cmd);
+	scap_cmd = fsconfig_cmds_to_scap(cmd);
+	res = val_to_ring(args, scap_cmd, 0, true, 0);
+	CHECK_RES(res);
+
+	/* Parameter 4: key (type: PT_CHARBUF) */
+	syscall_get_arguments_deprecated(current, args->regs, 2, 1, &key_pointer);
+	res = val_to_ring(args, key_pointer, 0, true, 0);
+	CHECK_RES(res);
+
+	syscall_get_arguments_deprecated(current, args->regs, 4, 1, &aux);
+
+	if(ret < 0)
+	{
+		/* If the syscall fails we push empty params to userspace. */
+
+		/* Parameter 5: value_bytebuf (type: PT_BYTEBUF) */
+		res = val_to_ring(args, 0, 0, true, 0);
+		CHECK_RES(res);
+
+		/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
+		res = val_to_ring(args, 0, 0, true, 0);
+		CHECK_RES(res);
+	}
+	else
+	{
+		syscall_get_arguments_deprecated(current, args->regs, 3, 1, &value_pointer);
+
+		/* According to the command we need to understand what value we have to push to userspace. */
+		/* see https://elixir.bootlin.com/linux/latest/source/fs/fsopen.c#L271 */
+		switch(scap_cmd)
+		{
+		case PPM_FSCONFIG_SET_FLAG:
+		case PPM_FSCONFIG_SET_FD:
+		case PPM_FSCONFIG_CMD_CREATE:
+		case PPM_FSCONFIG_CMD_RECONFIGURE:
+			/* Since `value` is NULL we send two empty params. */
+
+			/* Parameter 5: value_bytebuf (type: PT_BYTEBUF) */
+			res = val_to_ring(args, 0, 0, true, 0);
+			CHECK_RES(res);
+
+			/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
+			res = val_to_ring(args, 0, 0, true, 0);
+			CHECK_RES(res);
+			break;
+
+		case PPM_FSCONFIG_SET_STRING:
+		case PPM_FSCONFIG_SET_PATH:
+		case PPM_FSCONFIG_SET_PATH_EMPTY:
+			/* `value` is a NUL-terminated string.
+			 * Push `value_charbuf` but not `value_bytebuf` (empty).
+			 */
+
+			/* Parameter 5: value_bytebuf (type: PT_BYTEBUF) */
+			res = val_to_ring(args, 0, 0, true, 0);
+			CHECK_RES(res);
+
+			/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
+			res = val_to_ring(args, value_pointer, 0, true, 0);
+			CHECK_RES(res);
+			break;
+
+		case PPM_FSCONFIG_SET_BINARY:
+			/* `value` points to a binary blob and `aux` indicates its size.
+			 * Push `value_bytebuf` but not `value_charbuf` (empty).
+			 */
+
+			/* Parameter 5: value_bytebuf (type: PT_BYTEBUF) */
+			res = val_to_ring(args, value_pointer, aux, true, 0);
+			CHECK_RES(res);
+
+			/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
+			res = val_to_ring(args, 0, 0, true, 0);
+			CHECK_RES(res);
+			break;
+
+		default:
+
+			/* Parameter 5: value_bytebuf (type: PT_BYTEBUF) */
+			res = val_to_ring(args, 0, 0, true, 0);
+			CHECK_RES(res);
+
+			/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
+			res = val_to_ring(args, 0, 0, true, 0);
+			CHECK_RES(res);
+			break;
+		}
+	}
+
+	/* Parameter 7: aux (type: PT_INT32) */
+	res = val_to_ring(args, aux, 0, true, 0);
+	CHECK_RES(res);
+
+	return add_sentinel(args);
+}
+
+int f_sys_dup_e(struct event_filler_arguments *args)
+{
+	int res;
+	unsigned long val;
+
+	/*
+	 * oldfd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_dup_x(struct event_filler_arguments *args)
+{
+	int res;
+	unsigned long val;
+
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/*
+	 * oldfd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_dup2_e(struct event_filler_arguments *args)
+{
+	int res;
+	unsigned long val;
+
+	/*
+	 * oldfd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_dup2_x(struct event_filler_arguments *args)
+{
+	int res;
+	unsigned long val;
+
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/*
+	 * oldfd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	
+	/*
+	 * newfd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &val);
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_dup3_e(struct event_filler_arguments *args)
+{
+	int res;
+	unsigned long val;
+
+	/*
+	 * oldfd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
+int f_sys_dup3_x(struct event_filler_arguments *args)
+{
+	int res;
+	unsigned long val;
+
+
+	int64_t retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/*
+	 * oldfd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &val);
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+	
+	/*
+	 * newfd
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 1, 1, &val);
+	res = val_to_ring(args, val, 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	/*
+	 * flags
+	 */
+	syscall_get_arguments_deprecated(current, args->regs, 2, 1, &val);
+	res = val_to_ring(args, dup3_flags_to_scap(val), 0, false, 0);
+	if (unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return add_sentinel(args);
+}
+
 #endif /* WDIG */
 
 int f_sys_procexit_e(struct event_filler_arguments *args)
@@ -5223,7 +5878,7 @@ int f_sys_quotactl_x(struct event_filler_arguments *args)
 	return add_sentinel(args);
 }
 
-int f_sys_sysdigevent_e(struct event_filler_arguments *args)
+int f_sys_scapevent_e(struct event_filler_arguments *args)
 {
 	int res;
 
@@ -5594,41 +6249,14 @@ int f_sys_access_e(struct event_filler_arguments *args)
 
 int f_sys_bpf_x(struct event_filler_arguments *args)
 {
-	int64_t retval;
-	unsigned long cmd;
 	int res;
+	int64_t fd;
 
 	/*
-	 * res, if failure or depending on cmd
+	 * fd
 	 */
-	retval = (int64_t)(long)syscall_get_return_value(current, args->regs);
-	if (retval < 0) {
-		res = val_to_ring(args, retval, 0, false, PPM_BPF_IDX_RES);
-		if (unlikely(res != PPM_SUCCESS))
-			return res;
-
-		return add_sentinel(args);
-	}
-	/*
-	 * fd, depending on cmd
-	 */
-	syscall_get_arguments_deprecated(current, args->regs, 0, 1, &cmd);
-#ifdef UDIG
-	if(0)
-#else /* UDIG */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
-	if(cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD)
-#else
-	if(0)
-#endif
-#endif /* UDIG */
-	{
-		res = val_to_ring(args, retval, 0, false, PPM_BPF_IDX_FD);
-	}
-	else
-	{
-		res = val_to_ring(args, retval, 0, false, PPM_BPF_IDX_RES);
-	}
+	fd = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, fd, 0, false, 0);
 	if (unlikely(res != PPM_SUCCESS))
 		return res;
 
@@ -5779,5 +6407,625 @@ int f_sys_fchmod_x(struct event_filler_arguments *args)
 
 	return add_sentinel(args);
 }
+
+int f_sys_capset_x(struct event_filler_arguments *args)
+{
+	unsigned long val;
+	int res;
+	int64_t retval;
+	const struct cred *cred;
+
+	retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+		return res;
+
+	cred = get_current_cred();
+
+	val = ((uint64_t)cred->cap_inheritable.cap[1] << 32) | cred->cap_inheritable.cap[0];
+	res = val_to_ring(args, capabilities_to_scap(val), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+		goto out;
+
+	val = ((uint64_t)cred->cap_permitted.cap[1] << 32) | cred->cap_permitted.cap[0];
+	res = val_to_ring(args, capabilities_to_scap(val), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+		goto out;
+
+	val = ((uint64_t)cred->cap_effective.cap[1] << 32) | cred->cap_effective.cap[0];
+	res = val_to_ring(args, capabilities_to_scap(val), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+		goto out;
+
+	put_cred(cred);
+
+	return add_sentinel(args);
+
+out: 
+	put_cred(cred);
+	return res;
+}
+
+#ifdef CAPTURE_SCHED_PROC_EXEC
+int f_sched_prog_exec(struct event_filler_arguments *args)
+{
+	int res = 0;
+	unsigned long val = 0;
+	struct mm_struct *mm = current->mm;
+	int args_len = 0;
+	int correctly_read = 0;
+	unsigned int exe_len = 0; /* the length of the executable string. */
+	int ptid = 0;
+	char *spwd = "";
+	long total_vm = 0;
+	long total_rss = 0;
+	long swap = 0;
+	int available = STR_STORAGE_SIZE;
+	long env_len = 0;
+	int tty_nr = 0;
+	uint32_t flags = 0;
+	bool exe_writable = false;
+	struct file *exe_file = NULL;
+	const struct cred *cred = NULL;
+
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	/* Please note: if this filler is called the execve is correctly
+	 * performed, so the return value will be always 0.
+	 */
+	res = val_to_ring(args, 0, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/*
+	* The call always succeed so get `exe`, `args` from the current
+	* process; put one \0-separated exe-args string into
+	* str_storage
+	*/
+	if(unlikely(!mm))
+	{
+		args->str_storage[0] = 0;
+		pr_info("'f_sched_prog_exec' drop, mm=NULL\n");
+		return PPM_FAILURE_BUG;
+	}
+
+	if(unlikely(!mm->arg_end))
+	{
+		args->str_storage[0] = 0;
+		pr_info("'f_sched_prog_exec' drop, mm->arg_end=NULL\n");
+		return PPM_FAILURE_BUG;
+	}
+
+	/* the combined length of the arguments string + executable string. */
+	args_len = mm->arg_end - mm->arg_start;
+
+	if(args_len > PAGE_SIZE)
+	{
+		args_len = PAGE_SIZE;
+	}
+
+	correctly_read = ppm_copy_from_user(args->str_storage, (const void __user *)mm->arg_start, args_len);
+
+	if(args_len && correctly_read == 0)
+	{
+		args->str_storage[args_len - 1] = 0;
+	}
+	else
+	{
+		args_len = 0;
+		*args->str_storage = 0;
+	}
+
+	exe_len = strnlen(args->str_storage, args_len);
+	if(exe_len < args_len)
+	{
+		++exe_len;
+	}
+
+	/* Parameter 2: exe (type: PT_CHARBUF) */
+	res = val_to_ring(args, (uint64_t)(long)args->str_storage, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 3: args (type: PT_CHARBUFARRAY) */
+	res = val_to_ring(args, (int64_t)(long)args->str_storage + exe_len, args_len - exe_len, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 4: tid (type: PT_PID) */
+	res = val_to_ring(args, (int64_t)current->pid, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 5: pid (type: PT_PID) */
+	res = val_to_ring(args, (int64_t)current->tgid, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 6: ptid (type: PT_PID) */
+	if(current->real_parent)
+	{
+		ptid = current->real_parent->pid;
+	}
+
+	res = val_to_ring(args, (int64_t)ptid, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 7: cwd (type: PT_CHARBUF)
+	 * cwd, pushed empty to avoid breaking compatibility
+	 * with the older event format
+	 */
+	res = val_to_ring(args, (uint64_t)(long)spwd, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 8: fdlimit (type: PT_UINT64) */
+	res = val_to_ring(args, (int64_t)rlimit(RLIMIT_NOFILE), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 9: pgft_maj (type: PT_UINT64) */
+	res = val_to_ring(args, current->maj_flt, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 10: pgft_min (type: PT_UINT64) */
+	res = val_to_ring(args, current->min_flt, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	if(mm)
+	{
+		total_vm = mm->total_vm << (PAGE_SHIFT - 10);
+		total_rss = ppm_get_mm_rss(mm) << (PAGE_SHIFT - 10);
+		swap = ppm_get_mm_swap(mm) << (PAGE_SHIFT - 10);
+	}
+
+	/* Parameter 11: vm_size (type: PT_UINT32) */
+	res = val_to_ring(args, total_vm, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 12: vm_rss (type: PT_UINT32) */
+	res = val_to_ring(args, total_rss, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 13: vm_swap (type: PT_UINT32) */
+	res = val_to_ring(args, swap, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 14: comm (type: PT_CHARBUF) */
+	res = val_to_ring(args, (uint64_t)current->comm, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	args->str_storage[0] = 0;
+#ifdef CONFIG_CGROUPS
+	rcu_read_lock();
+#include <linux/cgroup_subsys.h>
+cgroups_error:
+	rcu_read_unlock();
+#endif
+
+	/* Parameter 15: cgroups (type: PT_CHARBUFARRAY) */
+	res = val_to_ring(args, (int64_t)(long)args->str_storage, STR_STORAGE_SIZE - available, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	env_len = mm->env_end - mm->env_start;
+	if(env_len > PAGE_SIZE)
+	{
+		env_len = PAGE_SIZE;
+	}
+
+	correctly_read = ppm_copy_from_user(args->str_storage, (const void __user *)mm->env_start, env_len);
+
+	if(env_len && correctly_read == 0)
+	{
+		args->str_storage[env_len - 1] = 0;
+	}
+	else
+	{
+		env_len = 0;
+		*args->str_storage = 0;
+	}
+
+	/* Parameter 16: env (type: PT_CHARBUFARRAY) */
+	res = val_to_ring(args, (int64_t)(long)args->str_storage, env_len, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 17: tty (type: PT_INT32) */
+	tty_nr = ppm_get_tty();
+	res = val_to_ring(args, tty_nr, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 18: pgid (type: PT_PID) */
+	res = val_to_ring(args, (int64_t)task_pgrp_nr_ns(current, task_active_pid_ns(current)), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 19: loginuid (type: PT_INT32) */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 5, 0)
+	val = from_kuid(current_user_ns(), audit_get_loginuid(current));
+#else
+	val = audit_get_loginuid(current);
+#endif
+	res = val_to_ring(args, val, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* `exe_writable` flag logic */
+	exe_file = ppm_get_mm_exe_file(mm);
+	if(exe_file != NULL)
+	{
+		if(file_inode(exe_file) != NULL)
+		{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+			exe_writable |= (inode_permission(current_user_ns(), file_inode(exe_file), MAY_WRITE) == 0);
+			exe_writable |= inode_owner_or_capable(current_user_ns(), file_inode(exe_file));
+#else
+			exe_writable |= (inode_permission(file_inode(exe_file), MAY_WRITE) == 0);
+			exe_writable |= inode_owner_or_capable(file_inode(exe_file));
+#endif
+		}
+		fput(exe_file);
+	}
+
+	if(exe_writable)
+	{
+		flags |= PPM_EXE_WRITABLE;
+	}
+
+	// write all the additional flags for execve family here...
+
+	/* Parameter 20: flags (type: PT_FLAGS32) */
+	res = val_to_ring(args, flags, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	cred = get_current_cred();
+
+	/* Parameter 21: cap_inheritable (type: PT_UINT64) */
+	val = ((uint64_t)cred->cap_inheritable.cap[1] << 32) | cred->cap_inheritable.cap[0];
+	res = val_to_ring(args, capabilities_to_scap(val), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		goto out;
+	}
+
+	/* Parameter 22: cap_permitted (type: PT_UINT64) */
+	val = ((uint64_t)cred->cap_permitted.cap[1] << 32) | cred->cap_permitted.cap[0];
+	res = val_to_ring(args, capabilities_to_scap(val), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		goto out;
+	}
+
+	/* Parameter 23: cap_effective (type: PT_UINT64) */
+	val = ((uint64_t)cred->cap_effective.cap[1] << 32) | cred->cap_effective.cap[0];
+	res = val_to_ring(args, capabilities_to_scap(val), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		goto out;
+	}
+
+	put_cred(cred);
+	return add_sentinel(args);
+
+out:
+	put_cred(cred);
+	return res;
+}
+#endif
+
+
+#ifdef CAPTURE_SCHED_PROC_FORK
+int f_sched_prog_fork(struct event_filler_arguments *args)
+{
+	int res = 0;
+	struct task_struct *child = args->child;
+	struct mm_struct *mm = child->mm;
+	int args_len = 0;
+	int correctly_read = 0;
+	unsigned int exe_len = 0; /* the length of the executable string. */
+	int ptid = 0;
+	char *spwd = "";
+	long total_vm = 0;
+	long total_rss = 0;
+	long swap = 0;
+	int available = STR_STORAGE_SIZE;
+	uint32_t flags = 0;
+	uint64_t euid = task_euid(child).val;
+	uint64_t egid = child->cred->egid.val;
+	struct pid_namespace *pidns = task_active_pid_ns(child);
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	/* Please note: here we are in the clone child exit
+	 * event, so the return value will be always 0.
+	 */
+	res = val_to_ring(args, 0, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/*
+	* The call always succeed so get `exe`, `args` from the child
+	* process; put one \0-separated exe-args string into
+	* str_storage
+	*/
+	if(unlikely(!mm))
+	{
+		args->str_storage[0] = 0;
+		pr_info("'f_sched_prog_fork' drop, mm=NULL\n");
+		return PPM_FAILURE_BUG;
+	}
+
+	if(unlikely(!mm->arg_end))
+	{
+		args->str_storage[0] = 0;
+		pr_info("'f_sched_prog_fork' drop, mm->arg_end=NULL\n");
+		return PPM_FAILURE_BUG;
+	}
+
+	/* the combined length of the arguments string + executable string. */
+	args_len = mm->arg_end - mm->arg_start;
+
+	if(args_len > PAGE_SIZE)
+	{
+		args_len = PAGE_SIZE;
+	}
+
+	correctly_read = ppm_copy_from_user(args->str_storage, (const void __user *)mm->arg_start, args_len);
+
+	if(args_len && correctly_read == 0)
+	{
+		args->str_storage[args_len - 1] = 0;
+	}
+	else
+	{
+		args_len = 0;
+		*args->str_storage = 0;
+	}
+
+	exe_len = strnlen(args->str_storage, args_len);
+	if(exe_len < args_len)
+	{
+		++exe_len;
+	}
+
+	/* Parameter 2: exe (type: PT_CHARBUF) */
+	res = val_to_ring(args, (uint64_t)(long)args->str_storage, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 3: args (type: PT_CHARBUFARRAY) */
+	res = val_to_ring(args, (int64_t)(long)args->str_storage + exe_len, args_len - exe_len, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 4: tid (type: PT_PID) */
+	res = val_to_ring(args, (int64_t)child->pid, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 5: pid (type: PT_PID) */
+	res = val_to_ring(args, (int64_t)child->tgid, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 6: ptid (type: PT_PID) */
+	if(child->real_parent)
+	{
+		ptid = child->real_parent->pid;
+	}
+
+	res = val_to_ring(args, (int64_t)ptid, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 7: cwd (type: PT_CHARBUF)
+	 * cwd, pushed empty to avoid breaking compatibility
+	 * with the older event format
+	 */
+	res = val_to_ring(args, (uint64_t)(long)spwd, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 8: fdlimit (type: PT_UINT64) */
+	res = val_to_ring(args, (int64_t)rlimit(RLIMIT_NOFILE), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 9: pgft_maj (type: PT_UINT64) */
+	res = val_to_ring(args, child->maj_flt, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 10: pgft_min (type: PT_UINT64) */
+	res = val_to_ring(args, child->min_flt, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	if(mm)
+	{
+		total_vm = mm->total_vm << (PAGE_SHIFT - 10);
+		total_rss = ppm_get_mm_rss(mm) << (PAGE_SHIFT - 10);
+		swap = ppm_get_mm_swap(mm) << (PAGE_SHIFT - 10);
+	}
+
+	/* Parameter 11: vm_size (type: PT_UINT32) */
+	res = val_to_ring(args, total_vm, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 12: vm_rss (type: PT_UINT32) */
+	res = val_to_ring(args, total_rss, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 13: vm_swap (type: PT_UINT32) */
+	res = val_to_ring(args, swap, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 14: comm (type: PT_CHARBUF) */
+	res = val_to_ring(args, (uint64_t)child->comm, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	args->str_storage[0] = 0;
+#ifdef CONFIG_CGROUPS
+	rcu_read_lock();
+#include <linux/cgroup_subsys.h>
+cgroups_error:
+	rcu_read_unlock();
+#endif
+
+	/* Parameter 15: cgroups (type: PT_CHARBUFARRAY) */
+	res = val_to_ring(args, (int64_t)(long)args->str_storage, STR_STORAGE_SIZE - available, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Since Linux 2.5.35, the flags mask must also include
+	 * CLONE_SIGHAND if CLONE_THREAD is specified (and note that,
+	 * since Linux 2.6.0, CLONE_SIGHAND also requires CLONE_VM to
+	 * be included). 
+	 * Taken from https://man7.org/linux/man-pages/man2/clone.2.html
+	 */
+	if(child->pid != child->tgid)
+	{
+		flags |= PPM_CL_CLONE_THREAD | PPM_CL_CLONE_SIGHAND | PPM_CL_CLONE_VM;
+	}
+
+	/* If CLONE_FILES is set, the calling process and the child
+	 * process share the same file descriptor table.
+	 * Taken from https://man7.org/linux/man-pages/man2/clone.2.html
+	 */
+	if(child->files == current->files)
+	{
+		flags |= PPM_CL_CLONE_FILES;
+	}
+
+	/* It's possible to have a process in a PID namespace that 
+	 * nevertheless has tid == vtid,  so we need to generate this
+	 * custom flag `PPM_CL_CHILD_IN_PIDNS`.
+	 */
+	if(pidns != &init_pid_ns)
+	{
+		flags |= PPM_CL_CHILD_IN_PIDNS;
+	}
+
+	/* Parameter 16: flags (type: PT_FLAGS32) */
+	res = val_to_ring(args, flags, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 17: uid (type: PT_UINT32) */
+	res = val_to_ring(args, euid, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 18: gid (type: PT_UINT32) */
+	res = val_to_ring(args, egid, 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 19: vtid (type: PT_PID) */
+	res = val_to_ring(args, task_pid_vnr(child), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	/* Parameter 20: vpid (type: PT_PID) */
+	res = val_to_ring(args, task_tgid_vnr(child), 0, false, 0);
+	if(unlikely(res != PPM_SUCCESS))
+	{
+		return res;
+	}
+
+	return add_sentinel(args);
+}
+#endif
 
 #endif /* WDIG */

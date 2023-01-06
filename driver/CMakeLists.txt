@@ -5,10 +5,39 @@
 # MIT.txt or GPL.txt for full copies of the license.
 #
 
+cmake_minimum_required(VERSION 2.8.5)
+project(driver)
+
+set(TARGET_ARCH ${CMAKE_HOST_SYSTEM_PROCESSOR})
+if((NOT TARGET_ARCH STREQUAL "x86_64") AND
+   (NOT TARGET_ARCH STREQUAL "aarch64") AND
+   (NOT TARGET_ARCH STREQUAL "s390x"))
+	message(WARNING "Target architecture not officially supported by our drivers!")
+endif()
+
 option(BUILD_DRIVER "Build the driver on Linux" ON)
 option(ENABLE_DKMS "Enable DKMS on Linux" ON)
+
+if(NOT DEFINED DRIVER_VERSION)
+	message(FATAL_ERROR
+		"No DRIVER_VERSION set.\nPlease either explicitly set it or build the root project 'falcosecurity/libs' from a git working directory."
+	)
+endif()
+
 if(NOT DEFINED DRIVER_COMPONENT_NAME)
-    set(DRIVER_COMPONENT_NAME "scap-driver")
+	set(DRIVER_COMPONENT_NAME "scap-driver")
+endif()
+
+if(NOT DEFINED DRIVER_PACKAGE_NAME)
+	set(DRIVER_PACKAGE_NAME "scap")
+endif()
+
+if(NOT DEFINED DRIVER_NAME)
+	set(DRIVER_NAME "scap")
+endif()
+
+if(NOT DEFINED DRIVER_DEVICE_NAME)
+	set(DRIVER_DEVICE_NAME "${DRIVER_NAME}")
 endif()
 
 # The driver build process is somewhat involved because we use the same
@@ -24,8 +53,8 @@ endif()
 # 1. The user (or some script) runs make in our driver directory
 # 2. Our Makefile runs the Makefile from kernel sources/headers
 # 3. The kernel Makefile calls our original Makefile again, with options that
-#    trigger the actual build. This step cannot know that our Makefile has
-#    a different name.
+# trigger the actual build. This step cannot know that our Makefile has
+# a different name.
 #
 # (DKMS needs a Makefile called Makefile as well).
 #
@@ -38,23 +67,11 @@ endif()
 # ${CMAKE_CURRENT_BINARY_DIR}/src. To maintain compatibility with older versions,
 # after the build we copy the compiled module one directory up,
 # to ${CMAKE_CURRENT_BINARY_DIR}.
-
-file(STRINGS API_VERSION DRIVER_API_VERSION LIMIT_COUNT 1)
-string(REGEX MATCHALL "[0-9]+" DRIVER_API_COMPONENTS "${DRIVER_API_VERSION}")
-list(GET DRIVER_API_COMPONENTS 0 PPM_API_CURRENT_VERSION_MAJOR)
-list(GET DRIVER_API_COMPONENTS 1 PPM_API_CURRENT_VERSION_MINOR)
-list(GET DRIVER_API_COMPONENTS 2 PPM_API_CURRENT_VERSION_PATCH)
-message(STATUS "Driver API version ${PPM_API_CURRENT_VERSION_MAJOR}.${PPM_API_CURRENT_VERSION_MINOR}.${PPM_API_CURRENT_VERSION_PATCH}")
-
-file(STRINGS SCHEMA_VERSION DRIVER_SCHEMA_VERSION LIMIT_COUNT 1)
-string(REGEX MATCHALL "[0-9]+" DRIVER_SCHEMA_COMPONENTS "${DRIVER_SCHEMA_VERSION}")
-list(GET DRIVER_SCHEMA_COMPONENTS 0 PPM_SCHEMA_CURRENT_VERSION_MAJOR)
-list(GET DRIVER_SCHEMA_COMPONENTS 1 PPM_SCHEMA_CURRENT_VERSION_MINOR)
-list(GET DRIVER_SCHEMA_COMPONENTS 2 PPM_SCHEMA_CURRENT_VERSION_PATCH)
-message(STATUS "Driver schema version ${PPM_SCHEMA_CURRENT_VERSION_MAJOR}.${PPM_SCHEMA_CURRENT_VERSION_MINOR}.${PPM_SCHEMA_CURRENT_VERSION_PATCH}")
-
-execute_process(COMMAND git rev-parse HEAD OUTPUT_VARIABLE GIT_COMMIT ERROR_QUIET WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-string(STRIP "${GIT_COMMIT}" GIT_COMMIT)
+include(compute_versions RESULT_VARIABLE RESULT)
+if(RESULT STREQUAL NOTFOUND)
+  message(FATAL_ERROR "problem with compute_versions.cmake in ${CMAKE_MODULE_PATH}")
+endif()
+compute_versions(API_VERSION SCHEMA_VERSION)
 
 configure_file(dkms.conf.in src/dkms.conf)
 configure_file(Makefile.in src/Makefile)
@@ -66,6 +83,7 @@ set(DRIVER_SOURCES
 	fillers_table.c
 	flags_table.c
 	kernel_hacks.h
+	feature_gates.h
 	main.c
 	ppm.h
 	ppm_api_version.h
@@ -82,6 +100,8 @@ set(DRIVER_SOURCES
 	ppm_compat_unistd_32.h
 	ppm_version.h
 	systype_compat.h
+	ppm_tp.h
+	tp_table.c
 )
 
 foreach(FILENAME IN LISTS DRIVER_SOURCES)
@@ -126,7 +146,6 @@ if(ENABLE_DKMS)
 		${DRIVER_SOURCES}
 		DESTINATION "src/${DRIVER_PACKAGE_NAME}-${DRIVER_VERSION}"
 		COMPONENT ${DRIVER_COMPONENT_NAME})
-
 endif()
 
 add_subdirectory(bpf)

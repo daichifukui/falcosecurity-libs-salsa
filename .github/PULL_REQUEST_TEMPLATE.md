@@ -22,17 +22,47 @@
 
 > /kind feature
 
+<!--
+Please remove the leading whitespace before the `/kind <>` you uncommented.
+-->
+
 **Any specific area of the project related to this PR?**
 
 > Uncomment one (or more) `/area <>` lines:
 
+> /area API-version
+
 > /area build
+
+> /area CI
 
 > /area driver-kmod
 
-> /area driver-ebpf
+> /area driver-bpf
+
+> /area driver-modern-bpf
+
+> /area libscap-engine-bpf
+
+> /area libscap-engine-gvisor
+
+> /area libscap-engine-kmod
+
+> /area libscap-engine-modern-bpf
+
+> /area libscap-engine-nodriver
+
+> /area libscap-engine-noop
+
+> /area libscap-engine-source-plugin
+
+> /area libscap-engine-savefile
+
+> /area libscap-engine-udig
 
 > /area libscap
+
+> /area libpman
 
 > /area libsinsp
 
@@ -42,6 +72,24 @@
 
 <!--
 Please remove the leading whitespace before the `/area <>` you uncommented.
+-->
+
+**Does this PR require a change in the driver versions?**
+
+> /version driver-API-version-major
+
+> /version driver-API-version-minor
+
+> /version driver-API-version-patch
+
+> /version driver-SCHEMA-version-major
+
+> /version driver-SCHEMA-version-minor
+
+> /version driver-SCHEMA-version-patch
+
+<!--
+Please remove the leading whitespace before the `/version <>` you uncommented.
 -->
 
 **What this PR does / why we need it**:
@@ -61,13 +109,15 @@ Fixes #
 **Does this PR introduce a user-facing change?**:
 
 <!--
-If no, just write "NONE" in the release-note block below.
+If no, you have to do nothing.
 If yes, a release note is required:
-Enter your extended release note in the block below.
+Delete `NONE` and enter your extended release note in the block below.
+Please note, the release note follows the "conventional commit specification" (https://www.conventionalcommits.org/en/v1.0.0/):
+For example: `fix: broken link`.
 If the PR requires additional action from users switching to the new release, prepend the string "action required:".
 For example, `action required: change the API interface of libscap`.
 -->
 
 ```release-note
-
+NONE
 ```

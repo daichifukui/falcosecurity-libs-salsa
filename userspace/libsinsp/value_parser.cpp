@@ -52,6 +52,7 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 		case PT_L4PROTO: // This can be resolved in the future
 		case PT_FLAGS8:
 		case PT_UINT8:
+		case PT_ENUMFLAGS8:
 			*(uint8_t*)storage = sinsp_numparser::parseu8(str);
 			parsed_len = sizeof(int8_t);
 			break;
@@ -90,12 +91,14 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 		}
 		case PT_FLAGS16:
 		case PT_UINT16:
+		case PT_ENUMFLAGS16:
 			*(uint16_t*)storage = sinsp_numparser::parseu16(str);
 			parsed_len = sizeof(uint16_t);
 			break;
 		case PT_FLAGS32:
 		case PT_UINT32:
 		case PT_MODE:
+		case PT_ENUMFLAGS32:
 			*(uint32_t*)storage = sinsp_numparser::parseu32(str);
 			parsed_len = sizeof(uint32_t);
 			break;
@@ -160,13 +163,8 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 			parsed_len = sizeof(struct in_addr);
 			break;
 	        case PT_IPV6ADDR:
-	        case PT_IPV6NET:
 		{
-			ipv6addr *addr = (ipv6addr*) storage;
-			if(inet_pton(AF_INET6, str, addr->m_b) != 1)
-			{
-				throw sinsp_exception("unrecognized IPv6 address " + string(str));
-			}
+			new (storage) ipv6addr(str);
 			parsed_len = sizeof(ipv6addr);
 			break;
 		}
@@ -218,6 +216,12 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 			net->m_netmask = htonl(net->m_netmask);
 
 			parsed_len = sizeof(ipv4net);
+			break;
+		}
+		case PT_IPV6NET:
+		{
+			new (storage) ipv6net(str);
+			parsed_len = sizeof(ipv6net);
 			break;
 		}
 		default:

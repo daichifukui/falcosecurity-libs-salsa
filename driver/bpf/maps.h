@@ -34,13 +34,6 @@ struct bpf_map_def __bpf_section("maps") tail_map = {
 	.max_entries = PPM_FILLER_MAX,
 };
 
-struct bpf_map_def __bpf_section("maps") syscall_code_routing_table = {
-	.type = BPF_MAP_TYPE_ARRAY,
-	.key_size = sizeof(u32),
-	.value_size = sizeof(u64),
-	.max_entries = SYSCALL_TABLE_SIZE,
-};
-
 struct bpf_map_def __bpf_section("maps") syscall_table = {
 	.type = BPF_MAP_TYPE_ARRAY,
 	.key_size = sizeof(u32),
@@ -88,6 +81,13 @@ struct bpf_map_def __bpf_section("maps") local_state_map = {
 	.key_size = sizeof(u32),
 	.value_size = sizeof(struct scap_bpf_per_cpu_state),
 	.max_entries = 0,
+};
+
+struct bpf_map_def __bpf_section("maps") interesting_syscalls_table = {
+	.type = BPF_MAP_TYPE_ARRAY,
+	.key_size = sizeof(u32),
+	.value_size = sizeof(bool),
+	.max_entries = SYSCALL_TABLE_SIZE,
 };
 
 #ifndef BPF_SUPPORTS_RAW_TRACEPOINTS

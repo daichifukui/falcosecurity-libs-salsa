@@ -11,12 +11,6 @@ or GPL2.txt for full copies of the license.
 #ifdef __KERNEL__
 #include <linux/compat.h>
 #include "ppm.h"
-#else
-#ifndef UDIG
-#define CAPTURE_CONTEXT_SWITCHES
-#define CAPTURE_SIGNAL_DELIVERIES
-#define CAPTURE_PAGE_FAULTS
-#endif /* UDIG */
 #endif /* __KERNEL__ */
 
 #if defined(__KERNEL__) || defined(UDIG)
@@ -120,13 +114,13 @@ const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
 	[PPME_SYSCALL_UNLINK_X] = {FILLER_REF(sys_single_x)},
 	[PPME_SYSCALL_UNLINKAT_E] = {FILLER_REF(sys_autofill), 2, APT_REG, {{0}, {1} } },
 	[PPME_SYSCALL_UNLINKAT_X] = {FILLER_REF(sys_single_x)},
-#ifdef _64BIT_ARGS_SINGLE_REGISTER
+#ifdef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
 	[PPME_SYSCALL_PREAD_E] = {FILLER_REF(sys_autofill), 3, APT_REG, {{0}, {2}, {3} } },
 #else
 	[PPME_SYSCALL_PREAD_E] = {FILLER_REF(sys_pread64_e)},
 #endif
 	[PPME_SYSCALL_PREAD_X] = {FILLER_REF(sys_read_x)},
-#ifdef _64BIT_ARGS_SINGLE_REGISTER
+#ifdef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
 	[PPME_SYSCALL_PWRITE_E] = {FILLER_REF(sys_autofill), 3, APT_REG, {{0}, {2}, {3} } },
 #else
 	[PPME_SYSCALL_PWRITE_E] = {FILLER_REF(sys_pwrite64_e)},
@@ -136,7 +130,7 @@ const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
 	[PPME_SYSCALL_READV_X] = {FILLER_REF(sys_readv_preadv_x)},
 	[PPME_SYSCALL_WRITEV_E] = {FILLER_REF(sys_writev_e)},
 	[PPME_SYSCALL_WRITEV_X] = {FILLER_REF(sys_writev_pwritev_x)},
-#ifdef _64BIT_ARGS_SINGLE_REGISTER
+#ifdef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
 	[PPME_SYSCALL_PREADV_E] = {FILLER_REF(sys_autofill), 2, APT_REG, {{0}, {3} } },
 #else
 	[PPME_SYSCALL_PREADV_E] = {FILLER_REF(sys_preadv64_e)},
@@ -144,8 +138,12 @@ const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
 	[PPME_SYSCALL_PREADV_X] = {FILLER_REF(sys_readv_preadv_x)},
 	[PPME_SYSCALL_PWRITEV_E] = {FILLER_REF(sys_pwritev_e)},
 	[PPME_SYSCALL_PWRITEV_X] = {FILLER_REF(sys_writev_pwritev_x)},
-	[PPME_SYSCALL_DUP_E] = {FILLER_REF(sys_autofill), 1, APT_REG, {{0} } },
-	[PPME_SYSCALL_DUP_X] = {FILLER_REF(sys_single_x)},
+	[PPME_SYSCALL_DUP_1_E] = {FILLER_REF(sys_dup_e)},
+	[PPME_SYSCALL_DUP_1_X] = {FILLER_REF(sys_dup_x)},
+	[PPME_SYSCALL_DUP2_E] = {FILLER_REF(sys_dup2_e)},
+	[PPME_SYSCALL_DUP2_X] = {FILLER_REF(sys_dup2_x)},
+	[PPME_SYSCALL_DUP3_E] = {FILLER_REF(sys_dup3_e)},
+	[PPME_SYSCALL_DUP3_X] = {FILLER_REF(sys_dup3_x)},
 	[PPME_SYSCALL_SIGNALFD_E] = {FILLER_REF(sys_autofill), 3, APT_REG, {{0}, {AF_ID_USEDEFAULT, 0}, {AF_ID_USEDEFAULT, 0} } },
 	[PPME_SYSCALL_SIGNALFD_X] = {FILLER_REF(sys_single_x)},
 	[PPME_SYSCALL_KILL_E] = {FILLER_REF(sys_autofill), 2, APT_REG, {{0}, {1} } },
@@ -203,7 +201,7 @@ const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
 	[PPME_SYSCALL_SETRESUID_X] = {FILLER_REF(sys_autofill), 1, APT_REG, {{AF_ID_RETVAL} } },
 	[PPME_SYSCALL_SETRESGID_E] = {FILLER_REF(sys_autofill), 3, APT_REG, {{0}, {1}, {2} } },
 	[PPME_SYSCALL_SETRESGID_X] = {FILLER_REF(sys_autofill), 1, APT_REG, {{AF_ID_RETVAL} } },
-	[PPME_SYSDIGEVENT_E] = {FILLER_REF(sys_sysdigevent_e)},
+	[PPME_SCAPEVENT_E] = {FILLER_REF(sys_scapevent_e)},
 	[PPME_SYSCALL_SETUID_E] = {FILLER_REF(sys_autofill), 1, APT_REG, {{0} } },
 	[PPME_SYSCALL_SETUID_X] = {FILLER_REF(sys_autofill), 1, APT_REG, {{AF_ID_RETVAL} } },
 	[PPME_SYSCALL_SETGID_E] = {FILLER_REF(sys_autofill), 1, APT_REG, {{0} } },
@@ -279,10 +277,10 @@ const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
 #ifndef WDIG
 #ifdef CAPTURE_PAGE_FAULTS
 	[PPME_PAGE_FAULT_E] = {FILLER_REF(sys_pagefault_e)},
-	[PPME_PAGE_FAULT_X] = {FILLER_REF(sys_empty)},
+	[PPME_PAGE_FAULT_X] = {FILLER_REF(sys_empty)}, /* `PPME_PAGE_FAULT_X` is never generated probably we don't need a filler! */
 #endif
-	[PPME_SYSCALL_BPF_E] = {FILLER_REF(sys_autofill), 1, APT_REG, {{0} } },
-	[PPME_SYSCALL_BPF_X] = {FILLER_REF(sys_bpf_x)},
+	[PPME_SYSCALL_BPF_2_E] = {FILLER_REF(sys_autofill), 1, APT_REG, {{0} } },
+	[PPME_SYSCALL_BPF_2_X] = {FILLER_REF(sys_bpf_x)},
 	[PPME_SYSCALL_SECCOMP_E] = {FILLER_REF(sys_autofill), 1, APT_REG, {{0}, {1} } },
 	[PPME_SYSCALL_SECCOMP_X] = {FILLER_REF(sys_autofill), 1, APT_REG, {{AF_ID_RETVAL} } },
 	[PPME_SYSCALL_UNLINK_2_E] = {FILLER_REF(sys_empty)},
@@ -310,12 +308,34 @@ const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
 	[PPME_SYSCALL_OPENAT2_E] = {FILLER_REF(sys_openat2_e)},
 	[PPME_SYSCALL_OPENAT2_X] = {FILLER_REF(sys_openat2_x)},
 	[PPME_SYSCALL_MPROTECT_E] = {FILLER_REF(sys_mprotect_e)},
-	[PPME_SYSCALL_MPROTECT_X] = {FILLER_REF(sys_mprotect_x)}, 
+	[PPME_SYSCALL_MPROTECT_X] = {FILLER_REF(sys_mprotect_x)},
 	[PPME_SYSCALL_EXECVEAT_E] = {FILLER_REF(sys_execveat_e)},
 	[PPME_SYSCALL_EXECVEAT_X] = {FILLER_REF(proc_startupdate)},
 	[PPME_SYSCALL_COPY_FILE_RANGE_E] = {FILLER_REF(sys_copy_file_range_e)},
 	[PPME_SYSCALL_COPY_FILE_RANGE_X] = {FILLER_REF(sys_copy_file_range_x)},
 	[PPME_SYSCALL_CLONE3_E] = {FILLER_REF(sys_empty)},
 	[PPME_SYSCALL_CLONE3_X] = {FILLER_REF(proc_startupdate)},
+	[PPME_SYSCALL_OPEN_BY_HANDLE_AT_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_OPEN_BY_HANDLE_AT_X] = {FILLER_REF(sys_open_by_handle_at_x)},
+	[PPME_SYSCALL_IO_URING_SETUP_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_IO_URING_SETUP_X] = {FILLER_REF(sys_io_uring_setup_x)},
+	[PPME_SYSCALL_IO_URING_ENTER_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_IO_URING_ENTER_X] = {FILLER_REF(sys_io_uring_enter_x)},
+	[PPME_SYSCALL_IO_URING_REGISTER_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_IO_URING_REGISTER_X] = {FILLER_REF(sys_io_uring_register_x)},
+	[PPME_SYSCALL_MLOCK_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_MLOCK_X] = {FILLER_REF(sys_mlock_x)},
+	[PPME_SYSCALL_MUNLOCK_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_MUNLOCK_X] = {FILLER_REF(sys_munlock_x)},
+	[PPME_SYSCALL_MLOCKALL_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_MLOCKALL_X] = {FILLER_REF(sys_mlockall_x)},
+	[PPME_SYSCALL_MUNLOCKALL_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_MUNLOCKALL_X] = {FILLER_REF(sys_munlockall_x)},
+	[PPME_SYSCALL_CAPSET_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_CAPSET_X] = {FILLER_REF(sys_capset_x)},
+	[PPME_SYSCALL_MLOCK2_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_MLOCK2_X] = {FILLER_REF(sys_mlock2_x)},
+	[PPME_SYSCALL_FSCONFIG_E] = {FILLER_REF(sys_empty)},
+	[PPME_SYSCALL_FSCONFIG_X] = {FILLER_REF(sys_fsconfig_x)},
 #endif /* WDIG */
 };

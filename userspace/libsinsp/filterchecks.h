@@ -25,15 +25,14 @@ limitations under the License.
 #include "mesos.h"
 #endif
 
-#ifdef HAS_FILTERING
 #include "gen_filter.h"
 
 class sinsp_filter_check_reference;
 
 bool flt_compare(cmpop op, ppm_param_type type, void* operand1, void* operand2, uint32_t op1_len = 0, uint32_t op2_len = 0);
 bool flt_compare_avg(cmpop op, ppm_param_type type, void* operand1, void* operand2, uint32_t op1_len, uint32_t op2_len, uint32_t cnt1, uint32_t cnt2);
-bool flt_compare_ipv4net(cmpop op, uint64_t operand1, ipv4net* operand2);
-bool flt_compare_ipv6net(cmpop op, ipv6addr *operand1, ipv6addr* operand2);
+bool flt_compare_ipv4net(cmpop op, uint64_t operand1, const ipv4net* operand2);
+bool flt_compare_ipv6net(cmpop op, const ipv6addr *operand1, const ipv6net *operand2);
 
 char* flt_to_string(uint8_t* rawval, filtercheck_field_info* finfo);
 int32_t gmt2local(time_t t);
@@ -51,7 +50,7 @@ class check_extraction_cache_entry
 {
 public:
 	uint64_t m_evtnum = UINT64_MAX;
-	uint8_t* m_res;
+	vector<extract_value_t> m_res;
 };
 
 class check_eval_cache_entry
@@ -59,6 +58,22 @@ class check_eval_cache_entry
 public:
 	uint64_t m_evtnum = UINT64_MAX;
 	bool m_res;
+};
+
+class check_cache_metrics
+{
+public:
+	// The number of times extract_cached() was called
+	uint64_t m_num_extract;
+
+	// The number of times extract_cached() could use a cached value
+	uint64_t m_num_extract_cache;
+
+	// The number of times compare() was called
+	uint64_t m_num_eval;
+
+	// The number of times compare() could use a cached value
+	uint64_t m_num_eval_cache;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -118,14 +133,20 @@ public:
 	// Extract the field from the event. In sanitize_strings is true, any
 	// string values are sanitized to remove nonprintable characters.
 	//
-	uint8_t* extract(gen_event *evt, OUT uint32_t* len, bool sanitize_strings = true);
-	virtual uint8_t* extract(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings = true) = 0;
+	bool extract(gen_event *evt, OUT vector<extract_value_t>& values, bool sanitize_strings = true);
+
+	// Alias of extract that uses the sinsp_evt type.
+	// By default, this fills the vector with only one value, retireved by calling the single-result
+	// extract method.
+	// If a NULL value is returned by extract, the vector is emptied.
+	// Subclasses are meant to either override this, or the single-valued extract method.
+	virtual bool extract(sinsp_evt *evt, OUT vector<extract_value_t>& values, bool sanitize_strings = true);
 
 	//
 	// Wrapper for extract() that implements caching to speed up multiple extractions of the same value,
 	// which are common in Falco.
 	//
-	uint8_t* extract_cached(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings = true);
+	bool extract_cached(sinsp_evt *evt, OUT vector<extract_value_t>& values, bool sanitize_strings = true);
 
 	//
 	// Extract the field as json from the event (by default, fall
@@ -135,9 +156,6 @@ public:
 	{
 		return Json::nullValue;
 	}
-
-	virtual const std::set<uint16_t> &evttypes() override;
-	const std::set<uint16_t> &possible_evttypes() override;
 
 	//
 	// Compare the field with the constant value obtained from parse_filter_value()
@@ -158,13 +176,19 @@ public:
 
 	sinsp* m_inspector;
 	bool m_needs_state_tracking = false;
-	sinsp_field_aggregation m_aggregation;
-	sinsp_field_aggregation m_merge_aggregation;
 	check_eval_cache_entry* m_eval_cache_entry = NULL;
 	check_extraction_cache_entry* m_extraction_cache_entry = NULL;
+	std::vector<extract_value_t> m_extracted_values;
+	check_cache_metrics *m_cache_metrics = NULL;
 
 protected:
+	// This is a single-value version of extract for subclasses non supporting extracting
+	// multiple values. By default, this returns NULL.
+	// Subclasses are meant to either override this, or the multi-valued extract method.
+	virtual uint8_t* extract(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings = true);
+	
 	bool flt_compare(cmpop op, ppm_param_type type, void* operand1, uint32_t op1_len = 0, uint32_t op2_len = 0);
+	bool flt_compare(cmpop op, ppm_param_type type, vector<extract_value_t>& values, uint32_t op2_len = 0);
 
 	char* rawval_to_string(uint8_t* rawval,
 			       ppm_param_type ptype,
@@ -195,8 +219,6 @@ protected:
 
 private:
 	void set_inspector(sinsp* inspector);
-
-	std::set<uint16_t> s_all_event_types;
 
 friend class filter_check_list;
 friend class sinsp_filter_optimizer;
@@ -256,6 +278,8 @@ public:
 		TYPE_DEV = 38,
 		TYPE_DEV_MAJOR = 39,
 		TYPE_DEV_MINOR = 40,
+		TYPE_INO = 41,
+		TYPE_FDNAMERAW = 42,
 	};
 
 	enum fd_type
@@ -292,7 +316,7 @@ public:
 
 private:
 	uint8_t* extract_from_null_fd(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings);
-	bool extract_fdname_from_creator(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings);
+	bool extract_fdname_from_creator(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings, bool fd_nameraw = false);
 	bool extract_fd(sinsp_evt *evt);
 };
 
@@ -354,6 +378,12 @@ public:
 		TYPE_IS_CONTAINER_LIVENESS_PROBE = 47,
 		TYPE_IS_CONTAINER_READINESS_PROBE = 48,
 		TYPE_IS_EXE_WRITABLE = 49,
+		TYPE_CAP_PERMITTED = 50,
+		TYPE_CAP_INHERITABLE = 51,
+		TYPE_CAP_EFFECTIVE = 52,
+		TYPE_CMDNARGS = 53,
+		TYPE_CMDLENARGS = 54,
+		TYPE_PVPID = 55,
 	};
 
 	sinsp_filter_check_thread();
@@ -495,8 +525,6 @@ public:
 	Json::Value extract_as_js(sinsp_evt *evt, OUT uint32_t* len);
 	bool compare(sinsp_evt *evt);
 
-	const std::set<uint16_t> &evttypes() override;
-
 	uint64_t m_u64val;
 	uint64_t m_tsdelta;
 	uint32_t m_u32val;
@@ -525,8 +553,6 @@ private:
 	uint32_t m_storage_size;
 	const char* m_cargname;
 	sinsp_filter_check_reference* m_converter;
-
-	std::set<uint16_t> m_event_types;
 };
 
 //
@@ -778,6 +804,7 @@ public:
 	sinsp_filter_check* allocate_new();
 	uint8_t* extract(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings = true);
 
+	const std::string &get_argstr();
 private:
 	int32_t parse_field_name(const char* str, bool alloc_state, bool needed_for_filtering);
 	int32_t extract_arg(const string& val, size_t basename);
@@ -968,4 +995,3 @@ private:
 
 #endif // !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
 
-#endif // HAS_FILTERING

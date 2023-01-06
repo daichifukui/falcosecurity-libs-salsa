@@ -15,7 +15,6 @@
 #
 
 include(jsoncpp)
-include(gtest)
 include(tbb)
 if(NOT MINIMAL_BUILD)
 	include(curl)
@@ -24,12 +23,28 @@ endif() # MINIMAL_BUILD
 include_directories("..")
 include_directories(${LIBSCAP_INCLUDE_DIR} ${LIBSCAP_DIR}/driver)
 
+## Public libsinsp API
+file(GLOB_RECURSE PUBLIC_SINSP_API_SUITE ${CMAKE_CURRENT_SOURCE_DIR}/public_sinsp_API/*.cpp)
+
+## Internal tables assertions
+file(GLOB_RECURSE TABLE_SUITE ${CMAKE_CURRENT_SOURCE_DIR}/table/*.cpp)
+
 set(LIBSINSP_UNIT_TESTS_SOURCES
+	test_utils.cpp
+	async_key_value_source.ut.cpp
 	cgroup_list_counter.ut.cpp
 	sinsp.ut.cpp
-	evttype_filter.ut.cpp
 	token_bucket.ut.cpp
 	ppm_api_version.ut.cpp
+	plugin_manager.ut.cpp
+	string_visitor.ut.cpp
+	filter_escaping.ut.cpp
+	filter_parser.ut.cpp
+	filter_op_bcontains.ut.cpp
+	filter_compiler.ut.cpp
+	user.ut.cpp
+	"${PUBLIC_SINSP_API_SUITE}"
+	"${TABLE_SUITE}"
 )
 
 if(NOT MINIMAL_BUILD)
@@ -43,6 +58,12 @@ target_link_libraries(unit-test-libsinsp
 	"${GTEST_MAIN_LIB}"
 	sinsp
 )
+
+if (CMAKE_BUILD_TYPE STREQUAL "Coverage")
+	target_link_libraries(unit-test-libsinsp
+		gcov
+	)
+endif()
 
 add_custom_target(run-unit-test-libsinsp
 	DEPENDS unit-test-libsinsp

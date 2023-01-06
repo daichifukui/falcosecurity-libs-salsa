@@ -37,6 +37,8 @@ limitations under the License.
 #include "scap.h"
 #include "../../driver/ppm_ringbuffer.h"
 #include "scap-int.h"
+#include "scap_engines.h"
+#include "engine/kmod/kmod.h"
 
 #if defined(CYGWING_AGENT) || defined(_WIN32)
 #include <io.h>
@@ -45,13 +47,13 @@ limitations under the License.
 #include "windows_hal.h"
 #endif
 
-#if defined(_WIN64) || defined(WIN64) || defined(_WIN32) || defined(WIN32)
+#ifdef _WIN32
 #define strerror_r(errnum, buf, size) strerror_s(buf, size, errnum)
 #endif
 
 #if defined(HAS_CAPTURE)
 #if !defined(CYGWING_AGENT) && !defined(_WIN32)
-int32_t scap_proc_fill_cwd(scap_t *handle, char* procdirname, struct scap_threadinfo* tinfo)
+static int32_t scap_proc_fill_cwd(scap_t *handle, char* procdirname, struct scap_threadinfo* tinfo)
 {
 	int target_res;
 	char filename[SCAP_MAX_PATH_SIZE];
@@ -70,13 +72,18 @@ int32_t scap_proc_fill_cwd(scap_t *handle, char* procdirname, struct scap_thread
 	return SCAP_SUCCESS;
 }
 
-int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct scap_threadinfo* tinfo)
+static int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct scap_threadinfo* tinfo)
 {
 	char filename[SCAP_MAX_PATH_SIZE];
-	uint32_t nfound = 0;
+	uint32_t pidinfo_nfound = 0;
+	uint32_t caps_nfound = 0;
+	uint32_t vm_nfound = 0;
 	int64_t tmp;
 	uint32_t uid;
 	uint64_t tgid;
+	uint64_t cap_permitted;
+	uint64_t cap_effective;
+	uint64_t cap_inheritable;
 	uint64_t ppid;
 	uint64_t vpid;
 	uint64_t vtid;
@@ -120,7 +127,7 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 	{
 		if(strstr(line, "Tgid") == line)
 		{
-			nfound++;
+			pidinfo_nfound++;
 
 			if(sscanf(line, "Tgid: %" PRIu64, &tgid) == 1)
 			{
@@ -133,7 +140,7 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 		}
 		if(strstr(line, "Uid") == line)
 		{
-			nfound++;
+			pidinfo_nfound++;
 
 			if(sscanf(line, "Uid: %" PRIu64 " %" PRIu32, &tmp, &uid) == 2)
 			{
@@ -146,7 +153,7 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 		}
 		else if(strstr(line, "Gid") == line)
 		{
-			nfound++;
+			pidinfo_nfound++;
 
 			if(sscanf(line, "Gid: %" PRIu64 " %" PRIu32, &tmp, &uid) == 2)
 			{
@@ -157,9 +164,48 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 				ASSERT(false);
 			}
 		}
+		if(strstr(line, "CapInh") == line)
+		{
+			caps_nfound++;
+
+			if(sscanf(line, "CapInh: %" PRIx64, &cap_inheritable) == 1)
+			{
+				tinfo->cap_inheritable = cap_inheritable;
+			}
+			else
+			{
+				ASSERT(false);
+			}
+		}
+		if(strstr(line, "CapPrm") == line)
+		{
+			caps_nfound++;
+
+			if(sscanf(line, "CapPrm: %" PRIx64, &cap_permitted) == 1)
+			{
+				tinfo->cap_permitted = cap_permitted;
+			}
+			else
+			{
+				ASSERT(false);
+			}
+		}
+		if(strstr(line, "CapEff") == line)
+		{
+			caps_nfound++;
+
+			if(sscanf(line, "CapEff: %" PRIx64, &cap_effective) == 1)
+			{
+				tinfo->cap_effective = cap_effective;
+			}
+			else
+			{
+				ASSERT(false);
+			}
+		}
 		else if(strstr(line, "PPid") == line)
 		{
-			nfound++;
+			pidinfo_nfound++;
 
 			if(sscanf(line, "PPid: %" PRIu64, &ppid) == 1)
 			{
@@ -172,7 +218,7 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 		}
 		else if(strstr(line, "VmSize:") == line)
 		{
-			nfound++;
+			vm_nfound++;
 
 			if(sscanf(line, "VmSize: %" PRIu32, &vmsize_kb) == 1)
 			{
@@ -185,7 +231,7 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 		}
 		else if(strstr(line, "VmRSS:") == line)
 		{
-			nfound++;
+			vm_nfound++;
 
 			if(sscanf(line, "VmRSS: %" PRIu32, &vmrss_kb) == 1)
 			{
@@ -198,7 +244,7 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 		}
 		else if(strstr(line, "VmSwap:") == line)
 		{
-			nfound++;
+			vm_nfound++;
 
 			if(sscanf(line, "VmSwap: %" PRIu32, &vmswap_kb) == 1)
 			{
@@ -211,7 +257,7 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 		}
 		else if(strstr(line, "NSpid:") == line)
 		{
-			nfound++;
+			pidinfo_nfound++;
 			if(sscanf(line, "NSpid: %*u %" PRIu64, &vtid) == 1)
 			{
 				tinfo->vtid = vtid;
@@ -223,7 +269,7 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 		}
 		else if(strstr(line, "NSpgid:") == line)
 		{
-			nfound++;
+			pidinfo_nfound++;
 			if(sscanf(line, "NSpgid: %*u %" PRIu64, &vpgid) == 1)
 			{
 				tinfo->vpgid = vpgid;
@@ -231,7 +277,7 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 		}
 		else if(strstr(line, "NStgid:") == line)
 		{
-			nfound++;
+			pidinfo_nfound++;
 			if(sscanf(line, "NStgid: %*u %" PRIu64, &vpid) == 1)
 			{
 				tinfo->vpid = vpid;
@@ -242,13 +288,20 @@ int32_t scap_proc_fill_info_from_stats(scap_t *handle, char* procdirname, struct
 			}
 		}
 
-		if(nfound == 10)
+		if(pidinfo_nfound == 7 && caps_nfound == 3 && vm_nfound == 3)
 		{
 			break;
 		}
 	}
 
-	ASSERT(nfound == 10 || nfound == 7 || nfound == 6);
+	// We must fetch all pidinfo information
+	ASSERT(pidinfo_nfound == 7);
+
+	// Capability info may not be found, but it's all or nothing
+	ASSERT(caps_nfound == 0 || caps_nfound == 3);
+
+	// VM info may not be found, but it's all or nothing
+	ASSERT(vm_nfound == 0 || vm_nfound == 3);
 
 	fclose(f);
 
@@ -350,7 +403,7 @@ static int32_t scap_proc_fill_flimit(scap_t *handle, uint64_t tid, struct scap_t
 }
 #endif
 
-int32_t scap_proc_fill_cgroups(scap_t *handle, struct scap_threadinfo* tinfo, const char* procdirname)
+static int32_t scap_proc_fill_cgroups(scap_t *handle, struct scap_threadinfo* tinfo, const char* procdirname)
 {
 	char filename[SCAP_MAX_PATH_SIZE];
 	char line[SCAP_MAX_CGROUPS_SIZE];
@@ -476,75 +529,29 @@ int32_t scap_proc_fill_cgroups(scap_t *handle, struct scap_threadinfo* tinfo, co
 	return SCAP_SUCCESS;
 }
 
-static int32_t scap_get_vtid(scap_t* handle, int64_t tid, int64_t *vtid)
+static int32_t scap_get_vtid(scap_t* handle, uint64_t tid, int64_t *vtid)
 {
-	if(handle->m_mode != SCAP_MODE_LIVE)
+	if(handle->m_vtable)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Cannot get vtid (not in live mode)");
-		return SCAP_FAILURE;
+		return handle->m_vtable->get_vtid(handle->m_engine, tid, vtid);
 	}
 
-#if !defined(HAS_CAPTURE)
-	ASSERT(false)
+	ASSERT(false);
 	return SCAP_FAILURE;
-#else
-
-	if(handle->m_bpf || handle->m_udig)
-	{
-		*vtid = 0;
-	}
-	else
-	{
-		*vtid = ioctl(handle->m_devs[0].m_fd, PPM_IOCTL_GET_VTID, tid);
-
-		if(*vtid == -1)
-		{
-			ASSERT(false);
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "ioctl to get vtid failed (%s)",
-				 scap_strerror(handle, errno));
-			return SCAP_FAILURE;
-		}
-	}
-
-	return SCAP_SUCCESS;
-#endif
 }
 
-static int32_t scap_get_vpid(scap_t* handle, int64_t tid, int64_t *vpid)
+static int32_t scap_get_vpid(scap_t* handle, int64_t pid, int64_t *vpid)
 {
-	if(handle->m_mode != SCAP_MODE_LIVE)
+	if(handle->m_vtable)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Cannot get vtid (not in live mode)");
-		return SCAP_FAILURE;
+		return handle->m_vtable->get_vpid(handle->m_engine, pid, vpid);
 	}
 
-#if !defined(HAS_CAPTURE)
-	ASSERT(false)
+	ASSERT(false);
 	return SCAP_FAILURE;
-#else
-
-	if(handle->m_bpf || handle->m_udig)
-	{
-		*vpid = 0;
-	}
-	else
-	{
-		*vpid = ioctl(handle->m_devs[0].m_fd, PPM_IOCTL_GET_VPID, tid);
-
-		if(*vpid == -1)
-		{
-			ASSERT(false);
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "ioctl to get vpid failed (%s)",
-				 scap_strerror(handle, errno));
-			return SCAP_FAILURE;
-		}
-	}
-
-	return SCAP_SUCCESS;
-#endif
 }
 
-int32_t scap_proc_fill_root(scap_t *handle, struct scap_threadinfo* tinfo, const char* procdirname)
+static int32_t scap_proc_fill_root(scap_t *handle, struct scap_threadinfo* tinfo, const char* procdirname)
 {
 	char root_path[SCAP_MAX_PATH_SIZE];
 	snprintf(root_path, sizeof(root_path), "%sroot", procdirname);
@@ -560,7 +567,7 @@ int32_t scap_proc_fill_root(scap_t *handle, struct scap_threadinfo* tinfo, const
 	}
 }
 
-int32_t scap_proc_fill_loginuid(scap_t *handle, struct scap_threadinfo* tinfo, const char* procdirname)
+static int32_t scap_proc_fill_loginuid(scap_t *handle, struct scap_threadinfo* tinfo, const char* procdirname)
 {
 	uint32_t loginuid;
 	char loginuid_path[SCAP_MAX_PATH_SIZE];
@@ -599,7 +606,7 @@ int32_t scap_proc_fill_loginuid(scap_t *handle, struct scap_threadinfo* tinfo, c
 	}
 }
 
-int32_t scap_proc_fill_exe_writable(scap_t* handle, struct scap_threadinfo* tinfo,  uint32_t uid, uint32_t gid, const char *procdirname, const char *exetarget)
+static int32_t scap_proc_fill_exe_writable(scap_t* handle, struct scap_threadinfo* tinfo,  uint32_t uid, uint32_t gid, const char *procdirname, const char *exetarget)
 {
 	char proc_exe_path[SCAP_MAX_PATH_SIZE];
 	struct stat targetstat;
@@ -635,20 +642,20 @@ int32_t scap_proc_fill_exe_writable(scap_t* handle, struct scap_threadinfo* tinf
 	// implemented in the thread_seteuid() and thread_setegid() functions.
 	//
 
-	if(thread_seteuid(uid) != -1 && thread_setegid(gid) != -1) {
+	if(thread_seteuid(uid) >= 0 && thread_setegid(gid) >= 0) {
 		if(faccessat(0, proc_exe_path, W_OK, AT_EACCESS) == 0) {
 			tinfo->exe_writable = true;
 		}
 	}
 
-	if(thread_seteuid(orig_uid) == -1)
+	if(thread_seteuid(orig_uid) < 0)
 	{
 		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Could not restore original euid from %d to %d",
 			uid, orig_uid);
 		return SCAP_FAILURE;
 	}
 
-	if(thread_setegid(orig_gid) == -1)
+	if(thread_setegid(orig_gid) < 0)
 	{
 		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Could not restore original egid from %d to %d",
 			gid, orig_gid);
@@ -1004,9 +1011,9 @@ static int32_t scap_proc_add_from_proc(scap_t* handle, uint32_t tid, char* procd
 		//
 		// Done. Add the entry to the process table, or fire the notification callback
 		//
-		if(handle->m_proc_callback == NULL)
+		if(handle->m_proclist.m_proc_callback == NULL)
 		{
-			HASH_ADD_INT64(handle->m_proclist, tid, tinfo);
+			HASH_ADD_INT64(handle->m_proclist.m_proclist, tid, tinfo);
 			if(uth_status != SCAP_SUCCESS)
 			{
 				snprintf(error, SCAP_LASTERR_SIZE, "process table allocation error (2)");
@@ -1016,7 +1023,9 @@ static int32_t scap_proc_add_from_proc(scap_t* handle, uint32_t tid, char* procd
 		}
 		else
 		{
-			handle->m_proc_callback(handle->m_proc_callback_context, handle, tinfo->tid, tinfo, NULL);
+			handle->m_proclist.m_proc_callback(
+				handle->m_proclist.m_proc_callback_context,
+				handle->m_proclist.m_main_handle, tinfo->tid, tinfo, NULL);
 			free_tinfo = true;
 		}
 	}
@@ -1044,7 +1053,7 @@ static int32_t scap_proc_add_from_proc(scap_t* handle, uint32_t tid, char* procd
 //
 // Read a single thread info from /proc
 //
-int32_t scap_proc_read_thread(scap_t* handle, char* procdirname, uint64_t tid, struct scap_threadinfo** pi, char *error, bool scan_sockets)
+static int32_t scap_proc_read_thread(scap_t* handle, char* procdirname, uint64_t tid, struct scap_threadinfo** pi, char *error, bool scan_sockets)
 {
 	struct scap_ns_socket_list* sockets_by_ns = NULL;
 
@@ -1118,7 +1127,7 @@ static int32_t _scap_proc_scan_proc_dir_impl(scap_t* handle, char* procdirname, 
 		// are an error, or at least unexpected. Check the process
 		// list to see if we've encountered this tid already
 		//
-		HASH_FIND_INT64(handle->m_proclist, &tid, tinfo);
+		HASH_FIND_INT64(handle->m_proclist.m_proclist, &tid, tinfo);
 		if(tinfo != NULL)
 		{
 			ASSERT(false);
@@ -1181,70 +1190,53 @@ int32_t scap_proc_scan_proc_dir(scap_t* handle, char* procdirname, char *error)
 
 #endif // CYGWING_AGENT
 
-int32_t scap_getpid_global(scap_t* handle, int64_t* pid)
+int32_t scap_os_getpid_global(struct scap_engine_handle engine, int64_t *pid, char* error)
 {
-#if !defined(CYGWING_AGENT) && !defined(_WIN32)
-	if(handle->m_mode != SCAP_MODE_LIVE)
+#ifdef _WIN32
+	*pid = _getpid();
+	return SCAP_SUCCESS;
+#else
+	char filename[SCAP_MAX_PATH_SIZE];
+	char line[512];
+
+	snprintf(filename, sizeof(filename), "%s/proc/self/status", scap_get_host_root());
+
+	FILE* f = fopen(filename, "r");
+	if(f == NULL)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Cannot get pid (not in live mode)");
+		char buf[SCAP_LASTERR_SIZE];
 		ASSERT(false);
+		snprintf(error, SCAP_LASTERR_SIZE, "can not open status file %s (%s)",
+			 filename, scap_strerror_r(buf, errno));
 		return SCAP_FAILURE;
 	}
 
-#if !defined(HAS_CAPTURE)
+	while(fgets(line, sizeof(line), f) != NULL)
+	{
+		if(sscanf(line, "Tgid: %" PRId64, pid) == 1)
+		{
+			fclose(f);
+			return SCAP_SUCCESS;
+		}
+	}
+
+	fclose(f);
+	snprintf(error, SCAP_LASTERR_SIZE, "could not find tgid in status file %s",
+		 filename);
+	return SCAP_FAILURE;
+#endif
+}
+
+int32_t scap_getpid_global(scap_t* handle, int64_t* pid)
+{
+	if(handle->m_vtable)
+	{
+		return handle->m_vtable->getpid_global(handle->m_engine, pid, handle->m_lasterr);
+	}
+
 	ASSERT(false);
 	snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Cannot get pid (capture not enabled)");
 	return SCAP_FAILURE;
-#else
-
-	if(handle->m_bpf || handle->m_udig)
-	{
-		char filename[SCAP_MAX_PATH_SIZE];
-		char line[512];
-
-		snprintf(filename, sizeof(filename), "%s/proc/self/status", scap_get_host_root());
-
-		FILE* f = fopen(filename, "r");
-		if(f == NULL)
-		{
-			ASSERT(false);
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "can not open status file %s (%s)",
-				 filename, scap_strerror(handle, errno));
-			return SCAP_FAILURE;
-		}
-
-		while(fgets(line, sizeof(line), f) != NULL)
-		{
-			if(sscanf(line, "Tgid: %" PRId64, pid) == 1)
-			{
-				fclose(f);
-				return SCAP_SUCCESS;
-			}
-		}
-
-		fclose(f);
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "could not find tgid in status file %s",
-			 filename);
-		return SCAP_FAILURE;
-	}
-	else
-	{
-		*pid = ioctl(handle->m_devs[0].m_fd, PPM_IOCTL_GET_CURRENT_PID);
-		if(*pid == -1)
-		{
-			ASSERT(false);
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "ioctl to get pid failed (%s)",
-				 scap_strerror(handle, errno));
-			return SCAP_FAILURE;
-		}
-	}
-
-	return SCAP_SUCCESS;
-#endif
-#else // CYGWING_AGENT
-	*pid = _getpid();
-	return SCAP_SUCCESS;
-#endif // CYGWING_AGENT
 }
 
 #endif // HAS_CAPTURE
@@ -1269,7 +1261,7 @@ void scap_proc_delete(scap_t* handle, scap_threadinfo* proc)
 	//
 	// Second, remove the process descriptor from the table
 	//
-	HASH_DEL(handle->m_proclist, proc);
+	HASH_DEL(handle->m_proclist.m_proclist, proc);
 
 	//
 	// Third, free the memory
@@ -1285,7 +1277,7 @@ void scap_proc_free_table(scap_t* handle)
 	struct scap_threadinfo* tinfo;
 	struct scap_threadinfo* ttinfo;
 
-	HASH_ITER(hh, handle->m_proclist, tinfo, ttinfo)
+	HASH_ITER(hh, handle->m_proclist.m_proclist, tinfo, ttinfo)
 	{
 		scap_proc_delete(handle, tinfo);
 	}
@@ -1388,10 +1380,10 @@ int scap_proc_scan_proc_table(scap_t *handle)
 
 void scap_refresh_proc_table(scap_t* handle)
 {
-	if(handle->m_proclist)
+	if(handle->m_proclist.m_proclist)
 	{
 		scap_proc_free_table(handle);
-		handle->m_proclist = NULL;
+		handle->m_proclist.m_proclist = NULL;
 	}
 	scap_proc_scan_proc_table(handle);
 }
@@ -1423,7 +1415,7 @@ int32_t scap_proc_add(scap_t* handle, uint64_t tid, scap_threadinfo* tinfo)
 {
 	int32_t uth_status = SCAP_SUCCESS;
 
-	HASH_ADD_INT64(handle->m_proclist, tid, tinfo);
+	HASH_ADD_INT64(handle->m_proclist.m_proclist, tid, tinfo);
 	if(uth_status == SCAP_SUCCESS)
 	{
 		return SCAP_SUCCESS;
@@ -1451,56 +1443,23 @@ int32_t scap_fd_add(scap_t *handle, scap_threadinfo* tinfo, uint64_t fd, scap_fd
 	}
 }
 
-//
-// Internal helper functions to output the process table to screen
-//
-void scap_proc_print_info(scap_t *handle, scap_threadinfo* tinfo)
+const char *scap_strerror_r(char *buf, int errnum)
 {
-	fprintf(stderr, "TID:%"PRIu64" PID:%"PRIu64" FLAGS:%"PRIu32" COMM:%s EXE:%s ARGS:%s CWD:%s FLIMIT:%" PRId64 "\n", tinfo->tid, tinfo->pid, tinfo->flags,tinfo->comm, tinfo->exe, tinfo->args, tinfo->cwd, tinfo->fdlimit);
-	scap_fd_print_table(handle, tinfo);
-}
-
-void scap_proc_print_proc_by_tid(scap_t* handle, uint64_t tid)
-{
-	scap_threadinfo* tinfo;
-	scap_threadinfo* ttinfo;
-
-	HASH_ITER(hh, handle->m_proclist, tinfo, ttinfo)
+	int rc;
+	if((rc = strerror_r(errnum, buf, SCAP_LASTERR_SIZE) != 0))
 	{
-		if(tinfo->tid == tid)
+		if(rc != ERANGE)
 		{
-			scap_proc_print_info(handle, tinfo);
+			snprintf(buf, SCAP_LASTERR_SIZE, "Errno %d", errnum);
 		}
 	}
-}
 
-void scap_proc_print_table(scap_t* handle)
-{
-	scap_threadinfo* tinfo;
-	scap_threadinfo* ttinfo;
-
-	printf("************** PROCESS TABLE **************\n");
-
-	HASH_ITER(hh, handle->m_proclist, tinfo, ttinfo)
-	{
-		scap_proc_print_info(handle, tinfo);
-	}
-
-	printf("*******************************************\n");
+	return buf;
 }
 
 const char *scap_strerror(scap_t *handle, int errnum)
 {
-	int rc;
-	if((rc = strerror_r(errnum, handle->m_strerror_buf, SCAP_LASTERR_SIZE) != 0))
-	{
-		if(rc != ERANGE)
-		{
-			snprintf(handle->m_strerror_buf, SCAP_LASTERR_SIZE, "Errno %d", errnum);
-		}
-	}
-
-	return handle->m_strerror_buf;
+	return scap_strerror_r(handle->m_strerror_buf, errnum);
 }
 
 int32_t scap_update_suppressed(scap_t *handle,
@@ -1657,9 +1616,8 @@ int32_t scap_check_suppressed(scap_t *handle, scap_evt *pevent, bool *suppressed
 	return SCAP_SUCCESS;
 }
 
-struct ppm_proclist_info *scap_procfs_get_threadlist(scap_t *handle)
+int32_t scap_procfs_get_threadlist(struct scap_engine_handle engine, struct ppm_proclist_info **procinfo_p, char *lasterr)
 {
-	struct ppm_proclist_info *res = NULL;
 #ifdef __linux__
 	DIR *dir_p = NULL;
 	DIR *taskdir_p = NULL;
@@ -1667,14 +1625,22 @@ struct ppm_proclist_info *scap_procfs_get_threadlist(scap_t *handle)
 	struct dirent *dir_entry_p;
 	char procdirname[SCAP_MAX_PATH_SIZE];
 
-	handle->m_driver_procinfo->n_entries = 0;
+	if(*procinfo_p == NULL)
+	{
+		if(scap_alloc_proclist_info(procinfo_p, SCAP_DRIVER_PROCINFO_INITIAL_SIZE, lasterr) == false)
+		{
+			return SCAP_FAILURE;
+		}
+	}
+
+	(*procinfo_p)->n_entries = 0;
 
 	snprintf(procdirname, sizeof(procdirname), "%s/proc", scap_get_host_root());
 
 	dir_p = opendir(procdirname);
 	if(dir_p == NULL)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error opening the %s directory", procdirname);
+		snprintf(lasterr, SCAP_LASTERR_SIZE, "error opening the %s directory", procdirname);
 		goto error;
 	}
 
@@ -1694,7 +1660,7 @@ struct ppm_proclist_info *scap_procfs_get_threadlist(scap_t *handle)
 		taskdir_p = opendir(tasksdirname);
 		if(taskdir_p == NULL)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error opening the %s directory", tasksdirname);
+			snprintf(lasterr, SCAP_LASTERR_SIZE, "error opening the %s directory", tasksdirname);
 			continue;
 		}
 
@@ -1725,18 +1691,18 @@ struct ppm_proclist_info *scap_procfs_get_threadlist(scap_t *handle)
 				continue;
 			}
 
-			if(handle->m_driver_procinfo->n_entries == handle->m_driver_procinfo->max_entries)
+			if((*procinfo_p)->n_entries == (*procinfo_p)->max_entries)
 			{
-				if(!scap_alloc_proclist_info(handle, handle->m_driver_procinfo->n_entries + 256))
+				if(!scap_alloc_proclist_info(procinfo_p, (*procinfo_p)->n_entries + 256, lasterr))
 				{
 					goto error;
 				}
 			}
 
-			handle->m_driver_procinfo->entries[handle->m_driver_procinfo->n_entries].pid = tid;
-			handle->m_driver_procinfo->entries[handle->m_driver_procinfo->n_entries].utime = utime;
-			handle->m_driver_procinfo->entries[handle->m_driver_procinfo->n_entries].stime = stime;
-			++handle->m_driver_procinfo->n_entries;
+			(*procinfo_p)->entries[(*procinfo_p)->n_entries].pid = tid;
+			(*procinfo_p)->entries[(*procinfo_p)->n_entries].utime = utime;
+			(*procinfo_p)->entries[(*procinfo_p)->n_entries].stime = stime;
+			++(*procinfo_p)->n_entries;
 
 			fclose(fp);
 			fp = NULL;
@@ -1746,7 +1712,6 @@ struct ppm_proclist_info *scap_procfs_get_threadlist(scap_t *handle)
 		taskdir_p = NULL;
 	}
 
-	res = handle->m_driver_procinfo;
 	error:
 	if(dir_p)
 	{
@@ -1762,6 +1727,114 @@ struct ppm_proclist_info *scap_procfs_get_threadlist(scap_t *handle)
 	{
 		fclose(fp);
 	}
+	return SCAP_SUCCESS;
+#else
+	return SCAP_FAILURE;
 #endif /* __linux__ */
-	return res;
+}
+
+int32_t scap_fd_scan_vtable(scap_t *handle, const scap_threadinfo *src_tinfo, scap_threadinfo *dst_tinfo, char *error)
+{
+	uint64_t n_fdinfos, i;
+	const scap_fdinfo *fdinfos;
+	scap_fdinfo *fdi = NULL;
+	uint32_t res;
+
+	res = handle->m_vtable->get_fdinfos(handle->m_engine, src_tinfo, &n_fdinfos, &fdinfos);
+	if (res != SCAP_SUCCESS)
+	{
+		return res;
+	}
+
+	for (i = 0; i < n_fdinfos; i++)
+	{
+		res = scap_fd_allocate_fdinfo(handle, &fdi, fdinfos[i].fd, fdinfos[i].type);
+		if (res != SCAP_SUCCESS)
+		{
+			snprintf(error, SCAP_LASTERR_SIZE, "can't allocate scap fd handle for file fd %" PRIu64, fdinfos[i].fd);
+			return res;
+		}
+
+		// copy the contents
+		*fdi = fdinfos[i];
+
+		res = scap_add_fd_to_proc_table(handle, dst_tinfo, fdi, error);
+		if (res != SCAP_SUCCESS)
+		{
+			scap_fd_free_fdinfo(&fdi);
+			continue;
+		}
+
+		if(handle->m_proclist.m_proc_callback != NULL)
+		{
+			if(fdi)
+			{
+				scap_fd_free_fdinfo(&fdi);
+			}
+		}
+	}
+
+	return SCAP_SUCCESS;
+}
+
+int32_t scap_proc_scan_vtable(char *error, scap_t *handle)
+{
+	const scap_threadinfo *tinfos;
+	scap_threadinfo *tinfo;
+	uint32_t res = SCAP_SUCCESS;
+	uint64_t n_tinfos, i;
+
+	res = handle->m_vtable->get_threadinfos(handle->m_engine, &n_tinfos, &tinfos);
+	if (res != SCAP_SUCCESS)
+	{
+		return res;
+	}
+
+	for (i = 0; i < n_tinfos; i++)
+	{
+		bool free_tinfo = false;
+		if((tinfo = scap_proc_alloc(handle)) == NULL)
+		{
+			// Error message saved in handle->m_lasterr
+			snprintf(error, SCAP_LASTERR_SIZE, "can't allocate procinfo struct: %s", handle->m_lasterr);
+			return SCAP_FAILURE;
+		}
+
+		// copy the structure contents
+		*tinfo = tinfos[i];
+
+		//
+		// Add the entry to the process table, or fire the notification callback
+		//
+		if(handle->m_proclist.m_proc_callback == NULL)
+		{
+			int32_t uth_status = SCAP_SUCCESS;
+			HASH_ADD_INT64(handle->m_proclist.m_proclist, tid, tinfo);
+			if(uth_status != SCAP_SUCCESS)
+			{
+				snprintf(error, SCAP_LASTERR_SIZE, "process table allocation error (2)");
+				free(tinfo);
+				return SCAP_FAILURE;
+			}
+		}
+		else
+		{
+			handle->m_proclist.m_proc_callback(
+				handle->m_proclist.m_proc_callback_context,
+				handle->m_proclist.m_main_handle, tinfo->tid, tinfo, NULL);
+			free_tinfo = true;
+		}
+
+		if(tinfo->pid == tinfo->tid)
+		{
+			res = scap_fd_scan_vtable(handle, &tinfos[i], tinfo, error);
+		}
+
+		if(free_tinfo)
+		{
+			free(tinfo);
+		}
+	}
+
+	return SCAP_SUCCESS;
 }
