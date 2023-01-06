@@ -22,7 +22,8 @@ override_dh_auto_configure:
 		-DBUILD_LIBSCAP_EXAMPLES=OFF \
 		-DBUILD_LIBSINSP_EXAMPLES=OFF \
 		-DCREATE_TEST_TARGETS=ON \
-		-DWITH_CHISEL=ON
+		-DWITH_CHISEL=ON \
+		-DDRIVER_VERSION=$(DEB_VERSION_UPSTREAM)
 
 # I install the headers. Doing this here is way faster and easier than doing it
 # with CMake.
