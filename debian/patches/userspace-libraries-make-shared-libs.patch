@@ -61,10 +61,10 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
  
  set(SINSP_LIBRARIES
  	scap
-diff --git a/userspace/libscap/engine/gvisor/CMakeLists.txt b/userspace/libscap/engine/gvisor/CMakeLists.txt
-index 8314ed2..e748770 100644
---- a/userspace/libscap/engine/gvisor/CMakeLists.txt
-+++ b/userspace/libscap/engine/gvisor/CMakeLists.txt
+Index: falcosecurity-libs/userspace/libscap/engine/gvisor/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/gvisor/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/gvisor/CMakeLists.txt
 @@ -3,7 +3,7 @@ include(jsoncpp)
  
  include_directories(${LIBSCAP_INCLUDE_DIRS} ${CMAKE_CURRENT_BINARY_DIR} ${JSONCPP_INCLUDE})
@@ -74,3 +74,93 @@ index 8314ed2..e748770 100644
      pkg/sentry/seccheck/points/syscall.pb.cc
      pkg/sentry/seccheck/points/common.pb.cc
      pkg/sentry/seccheck/points/container.pb.cc
+Index: falcosecurity-libs/userspace/libscap/engine/bpf/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/bpf/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/bpf/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ include_directories(${LIBSCAP_INCLUDE_DIRS} ../noop)
+-add_library(scap_engine_bpf scap_bpf.c)
++add_library(scap_engine_bpf SHARED scap_bpf.c)
+ if(NOT MINIMAL_BUILD)
+ target_link_libraries(scap_engine_bpf scap_event_schema scap_engine_util elf)
+ endif()
+Index: falcosecurity-libs/userspace/libscap/engine/kmod/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/kmod/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/kmod/CMakeLists.txt
+@@ -1,3 +1,3 @@
+ include_directories(${LIBSCAP_INCLUDE_DIRS})
+-add_library(scap_engine_kmod scap_kmod.c)
++add_library(scap_engine_kmod SHARED scap_kmod.c)
+ target_link_libraries(scap_engine_kmod scap_event_schema scap_engine_util)
+Index: falcosecurity-libs/userspace/libscap/engine/modern_bpf/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/modern_bpf/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/modern_bpf/CMakeLists.txt
+@@ -29,7 +29,7 @@ if(BUILD_MODERN_BPF_TEST)
+   add_subdirectory(${LIBSCAP_DIR}/test/modern_bpf ${CMAKE_BINARY_DIR}/test/modern_bpf)
+ endif()
+ 
+-add_library(scap_engine_modern_bpf
++add_library(scap_engine_modern_bpf SHARED
+ 	scap_modern_bpf.c
+ )
+ 
+Index: falcosecurity-libs/userspace/libscap/engine/nodriver/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/nodriver/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/nodriver/CMakeLists.txt
+@@ -1,3 +1,3 @@
+ include_directories(${LIBSCAP_INCLUDE_DIRS} ../noop)
+-add_library(scap_engine_nodriver nodriver.c)
++add_library(scap_engine_nodriver SHARED nodriver.c)
+ target_link_libraries(scap_engine_nodriver scap_engine_noop)
+Index: falcosecurity-libs/userspace/libscap/engine/noop/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/noop/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/noop/CMakeLists.txt
+@@ -1,2 +1,2 @@
+ include_directories(${LIBSCAP_INCLUDE_DIRS})
+-add_library(scap_engine_noop noop.c)
++add_library(scap_engine_noop SHARED noop.c)
+Index: falcosecurity-libs/userspace/libscap/engine/savefile/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/savefile/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/savefile/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ include_directories(${LIBSCAP_INCLUDE_DIRS} ../noop)
+-add_library(scap_engine_savefile
++add_library(scap_engine_savefile SHARED
+     scap_savefile.c
+     scap_reader_gzfile.c
+     scap_reader_buffered.c)
+Index: falcosecurity-libs/userspace/libscap/engine/source_plugin/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/source_plugin/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/source_plugin/CMakeLists.txt
+@@ -1,3 +1,3 @@
+ include_directories(${LIBSCAP_INCLUDE_DIRS} ../noop)
+-add_library(scap_engine_source_plugin source_plugin.c)
++add_library(scap_engine_source_plugin SHARED source_plugin.c)
+ target_link_libraries(scap_engine_source_plugin scap_engine_noop)
+Index: falcosecurity-libs/userspace/libscap/engine/test_input/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/test_input/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/test_input/CMakeLists.txt
+@@ -1,3 +1,3 @@
+ include_directories(${LIBSCAP_INCLUDE_DIRS} ../noop)
+-add_library(scap_engine_test_input test_input.c)
++add_library(scap_engine_test_input SHARED test_input.c)
+ target_link_libraries(scap_engine_test_input scap_engine_noop)
+Index: falcosecurity-libs/userspace/libscap/engine/udig/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libscap/engine/udig/CMakeLists.txt
++++ falcosecurity-libs/userspace/libscap/engine/udig/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ include_directories(${LIBSCAP_INCLUDE_DIRS})
+-add_library(scap_engine_udig scap_udig.c)
++add_library(scap_engine_udig SHARED scap_udig.c)
+ target_link_libraries(scap_engine_udig scap_engine_util)
+ if(UNIX AND NOT APPLE)
+     target_link_libraries(scap_engine_udig rt)
