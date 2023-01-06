@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2022 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -23,231 +23,151 @@ limitations under the License.
 #include <set>
 #include <string>
 #include <vector>
-
+#include <unordered_map>
 #include <plugin_info.h>
+#include "event.h"
+#include "version.h"
+#include "../plugin/plugin_loader.h"
 
-#include "filter_check_list.h"
+// todo(jasondellaluce: remove this forward declaration)
+class sinsp_filter_check;
 
-#ifdef _WIN32
-typedef HINSTANCE sinsp_plugin_handle;
-#else
-typedef void* sinsp_plugin_handle;
-#endif
-
-
-class sinsp_filter_check_plugin;
-
-// Base class for source/extractor plugins. Can not be created directly.
-class sinsp_plugin
+class sinsp_plugin_cap_common
 {
 public:
-	class version {
-	public:
-		version();
-		version(const std::string &version_str);
-		virtual ~version();
+	virtual ~sinsp_plugin_cap_common() = default;
 
-		std::string as_string() const;
-		bool check(version &requested) const;
+	virtual plugin_caps_t caps() const = 0;
 
-		bool m_valid;
-		uint32_t m_version_major;
-		uint32_t m_version_minor;
-		uint32_t m_version_patch;
-	};
+	virtual bool init(const std::string &config, std::string &errstr) = 0;
 
-	// Contains important info about a plugin, suitable for
-	// printing or other checks like compatibility.
-	struct info {
-		ss_plugin_type type;
-		std::string name;
-		std::string description;
-		std::string contact;
-		version plugin_version;
-		version required_api_version;
+	virtual void destroy() = 0;
 
-		// Only filled in for source plugins
-		uint32_t id;
-	};
+	virtual std::string get_last_error() const = 0;
 
-	// Similar to struct ss_plugin_extract_field, but with c++
-	// types to avoid having to track memory allocations.
-	struct ext_field {
-		uint32_t field_id;
-		std::string field;
-		std::string arg;
-		uint32_t ftype;
+	virtual const std::string &name() const = 0;
 
-		bool field_present;
-		std::string res_str;
-		uint64_t res_u64;
-	};
+	virtual const std::string &description() const = 0;
 
-	// Create and register a plugin from a shared library pointed
-	// to by filepath, and add it to the inspector.
-	// Also create filterchecks for fields supported by the plugin
-	// and add them to the provided filter check list.
-	// The created sinsp_plugin is returned.
-	static std::shared_ptr<sinsp_plugin> register_plugin(sinsp* inspector,
-							     std::string filepath,
-							     const char* config,
-							     filter_check_list &available_checks = g_filterlist);
+	virtual const std::string &contact() const = 0;
 
-	// Create a plugin from the dynamic library at the provided
-	// path. On error, the shared_ptr will == NULL and errstr is
-	// set with an error.
-	static std::shared_ptr<sinsp_plugin> create_plugin(std::string &filepath, const char* config, std::string &errstr);
+	virtual const sinsp_version &plugin_version() const = 0;
 
-	// Return a string with names/descriptions/etc of all plugins used by this inspector
-	static std::list<sinsp_plugin::info> plugin_infos(sinsp *inspector);
+	virtual const sinsp_version &required_api_version() const = 0;
 
-	// Return whether a filesystem object is loaded
-	static bool is_plugin_loaded(std::string &filepath);
-
-	sinsp_plugin(sinsp_plugin_handle handle);
-	virtual ~sinsp_plugin();
-
-	// Given a dynamic library handle, fill in common properties
-	// (name/desc/etc) and required functions
-	// (init/destroy/extract/etc).
-	// Returns true on success, false + sets errstr on error.
-	virtual bool resolve_dylib_symbols(std::string &errstr);
-
-	bool init(const char* config);
-	void destroy();
-
-	virtual ss_plugin_type type() = 0;
-
-	std::string get_last_error();
-
-	const std::string &name();
-	const std::string &description();
-	const std::string &contact();
-	const version &plugin_version();
-	const version &required_api_version();
-	const filtercheck_field_info *fields();
-	uint32_t nfields();
-
-	bool extract_field(ss_plugin_event &evt, sinsp_plugin::ext_field &field);
-
-	std::string get_init_schema(ss_plugin_schema_type& schema_type);
-	void validate_init_config(const char* config);
-
-	sinsp_plugin_handle m_handle;
-
-protected:
-	// Helper function to resolve symbols
-	static void* getsym(sinsp_plugin_handle handle, const char* name, std::string &errstr);
-
-	// Helper function to set a string from an allocated charbuf and free the charbuf.
-	std::string str_from_alloc_charbuf(const char* charbuf);
-
-	// init() will call this to save the resulting state struct
-	virtual void set_plugin_state(ss_plugin_t *state) = 0;
-	virtual ss_plugin_t *plugin_state() = 0;
-
-private:
-	// Functions common to all derived plugin
-	// types. get_required_api_version/get_type are common but not
-	// included here as they are called in create_plugin()
-	typedef struct {
-		const char* (*get_required_api_version)();
-		const char* (*get_init_schema)(ss_plugin_schema_type* schema_type);
-		ss_plugin_t* (*init)(const char* config, ss_plugin_rc* rc);
-		void (*destroy)(ss_plugin_t* s);
-		const char* (*get_last_error)(ss_plugin_t* s);
-		const char* (*get_name)();
-		const char* (*get_description)();
-		const char* (*get_contact)();
-		const char* (*get_version)();
-		const char* (*get_fields)();
-		ss_plugin_rc (*extract_fields)(ss_plugin_t *s, const ss_plugin_event *evt, uint32_t num_fields, ss_plugin_extract_field *fields);
-	} common_plugin_info;
-
-	std::string m_name;
-	std::string m_description;
-	std::string m_contact;
-	version m_plugin_version;
-	version m_required_api_version;
-
-	// Allocated instead of vector to match how it will be held in filter_check_info
-	std::unique_ptr<filtercheck_field_info[]> m_fields;
-	int32_t m_nfields;
-
-	common_plugin_info m_plugin_info;
-
-	void validate_init_config_json_schema(std::string config, std::string &schema);
-
-	static void destroy_handle(sinsp_plugin_handle handle);
+	virtual std::string get_init_schema(ss_plugin_schema_type& schema_type) const = 0;
 };
 
-// Note that this doesn't have a next_batch() method, as event generation is
-// handled at the libscap level.
-class sinsp_source_plugin : public sinsp_plugin
+class sinsp_plugin_cap_sourcing: public sinsp_plugin_cap_common
 {
 public:
 	// Describes a valid parameter for the open() function.
 	struct open_param {
 		std::string value;
 		std::string desc;
+		std::string separator;
 	};
 
-	sinsp_source_plugin(sinsp_plugin_handle handle);
-	virtual ~sinsp_source_plugin();
+	virtual ~sinsp_plugin_cap_sourcing() = default;
 
-	bool resolve_dylib_symbols(std::string &errstr) override;
+	virtual scap_source_plugin& as_scap_source() = 0;
 
-	ss_plugin_type type() override { return TYPE_SOURCE_PLUGIN; };
-	uint32_t id();
-	const std::string &event_source();
+	virtual uint32_t id() const = 0;
 
-	// For libscap that only works with struct of functions.
-	source_plugin_info *plugin_info();
+	virtual const std::string &event_source() const = 0;
 
-	// Note that embedding ss_instance_t in the object means that
-	// a plugin can only have one open active at a time.
-	bool open(const char* params, ss_plugin_rc &rc);
-	void close();
-	std::string get_progress(uint32_t &progress_pct);
+	virtual std::string get_progress(uint32_t &progress_pct) const = 0;
 
-	std::string event_to_string(const uint8_t *data, uint32_t datalen);
+	virtual std::string event_to_string(sinsp_evt* evt) const = 0;
 
-	std::vector<open_param> list_open_params();
-
-protected:
-	void set_plugin_state(ss_plugin_t *state) override;
-	virtual ss_plugin_t *plugin_state() override;
-
-private:
-	uint32_t m_id;
-	std::string m_event_source;
-
-	source_plugin_info m_source_plugin_info;
+	virtual std::vector<open_param> list_open_params() const = 0;
 };
 
-class sinsp_extractor_plugin : public sinsp_plugin
+class sinsp_plugin_cap_extraction: public sinsp_plugin_cap_common
 {
 public:
-	sinsp_extractor_plugin(sinsp_plugin_handle handle);
-	virtual ~sinsp_extractor_plugin();
+	virtual ~sinsp_plugin_cap_extraction() = default;
 
-	bool resolve_dylib_symbols(std::string &errstr) override;
+	virtual const std::set<std::string> &extract_event_sources() const = 0;
 
-	ss_plugin_type type() override { return TYPE_EXTRACTOR_PLUGIN; };
+	virtual bool extract_fields(ss_plugin_event &evt, uint32_t num_fields, ss_plugin_extract_field *fields) const = 0;
 
-	const std::set<std::string> &extract_event_sources();
+	virtual const std::vector<filtercheck_field_info>& fields() const = 0;
 
-	// Return true if the provided source is compatible with this
-	// extractor plugin, either because the extractor plugin does
-	// not name any extract sources, or if the provided source is
-	// in the set of extract sources.
-	bool source_compatible(const std::string &source);
+	virtual bool is_source_compatible(const std::string &source) const = 0;
+};
 
-protected:
-	void set_plugin_state(ss_plugin_t *state) override;
-	virtual ss_plugin_t *plugin_state() override;
+// Class that holds a plugin.
+// it extends sinsp_plugin_cap itself because it exposes a
+// resolve_dylib_symbols() logic for common plugin symbols
+class sinsp_plugin: public sinsp_plugin_cap_sourcing, public sinsp_plugin_cap_extraction
+{
+public:
+	// Create a plugin from the dynamic library at the provided
+	// path. On error, the shared_ptr will == nullptr and errstr is
+	// set with an error.
+	static std::shared_ptr<sinsp_plugin> create(
+		const std::string &filepath,
+		std::string &errstr);
+
+	// Return whether a filesystem object is loaded
+	static bool is_plugin_loaded(std::string &filepath);
+
+	// If the plugin has CAP_EXTRACTION capability, returns a filtercheck with
+	// its exported fields. Returns NULL otherwise
+	static sinsp_filter_check* new_filtercheck(std::shared_ptr<sinsp_plugin> plugin);
+
+	sinsp_plugin(plugin_handle_t* handle);
+	virtual ~sinsp_plugin();
+
+	/** Common API **/
+	virtual bool init(const std::string &config, std::string &errstr) override;
+	virtual void destroy() override;
+	virtual std::string get_last_error() const override;
+	virtual const std::string &name() const override;
+	virtual const std::string &description() const override;
+	virtual const std::string &contact() const override;
+	virtual const sinsp_version &plugin_version() const override;
+	virtual const sinsp_version &required_api_version() const override;
+	virtual std::string get_init_schema(ss_plugin_schema_type& schema_type) const override;
+	virtual plugin_caps_t caps() const override;
+
+	/** Event Sourcing **/
+	virtual scap_source_plugin& as_scap_source() override;
+	virtual uint32_t id() const override;
+	virtual const std::string &event_source() const override;
+	virtual std::string get_progress(uint32_t &progress_pct) const override;
+	virtual std::string event_to_string(sinsp_evt* evt) const override;
+	virtual std::vector<sinsp_plugin_cap_sourcing::open_param> list_open_params() const override;
+
+	/** Field Extraction **/
+	virtual const std::set<std::string> &extract_event_sources() const override;
+	virtual bool extract_fields(ss_plugin_event &evt, uint32_t num_fields, ss_plugin_extract_field *fields) const override;
+	virtual const std::vector<filtercheck_field_info>& fields() const override;
+	virtual bool is_source_compatible(const std::string &source) const override;
 
 private:
-	extractor_plugin_info m_extractor_plugin_info;
+	std::string m_name;
+	std::string m_description;
+	std::string m_contact;
+	sinsp_version m_plugin_version;
+	sinsp_version m_required_api_version;
+
+	ss_plugin_t* m_state;
+	plugin_caps_t m_caps;
+	plugin_handle_t* m_handle;
+
+	/** Event Sourcing **/
+	uint32_t m_id;
+	std::string m_event_source;
+	scap_source_plugin m_scap_source_plugin;
+
+	/** Field Extraction **/
+	std::vector<filtercheck_field_info> m_fields;
 	std::set<std::string> m_extract_event_sources;
+
+	void validate_init_config(std::string& config);
+	bool resolve_dylib_symbols(std::string &errstr);
+	void resolve_dylib_field_arg(Json::Value root, filtercheck_field_info &tf);
+	void validate_init_config_json_schema(std::string& config, std::string &schema);
 };

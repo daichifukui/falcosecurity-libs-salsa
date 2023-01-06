@@ -37,11 +37,10 @@ using namespace libsinsp::cri;
 using namespace libsinsp::container_engine;
 using namespace libsinsp::runc;
 
-namespace {
+namespace
+{
 // do the CRI communication asynchronously
 bool s_async = true;
-// delay before talking to CRI/cgroups
-uint64_t s_cri_lookup_delay_ms = 500;
 
 constexpr const cgroup_layout CRI_CGROUP_LAYOUT[] = {
 	{"/", ""}, // non-systemd containerd
@@ -51,13 +50,16 @@ constexpr const cgroup_layout CRI_CGROUP_LAYOUT[] = {
 	{":cri-containerd:", ""}, // containerd without "SystemdCgroup = true"
 	{nullptr, nullptr}
 };
-}
+} // namespace
 
 bool cri_async_source::parse_containerd(const runtime::v1alpha2::ContainerStatusResponse& status, sinsp_container_info &container)
 {
+	g_logger.format(sinsp_logger::SEV_DEBUG, "cri (%s) in parse_containerd", container.m_id.c_str());
+
 	const auto &info_it = status.info().find("info");
 	if(info_it == status.info().end())
 	{
+		g_logger.format(sinsp_logger::SEV_DEBUG, "cri (%s) no info property, returning", container.m_id.c_str());
 		return false;
 	}
 
@@ -65,13 +67,19 @@ bool cri_async_source::parse_containerd(const runtime::v1alpha2::ContainerStatus
 	Json::Reader reader;
 	if(!reader.parse(info_it->second, root))
 	{
+		g_logger.format(sinsp_logger::SEV_DEBUG, "cri (%s) could not json parse info, returning", container.m_id.c_str());
 		ASSERT(false);
 		return false;
 	}
 
+	g_logger.format(sinsp_logger::SEV_DEBUG, "cri (%s): will parse info json: %s",
+			container.m_id.c_str(),
+			info_it->second.c_str());
+
 	m_cri->parse_cri_env(root, container);
 	m_cri->parse_cri_json_image(root, container);
 	bool ret = m_cri->parse_cri_ext_container_info(root, container);
+	m_cri->parse_cri_user_info(root, container);
 
 	if(root.isMember("sandboxID") && root["sandboxID"].isString())
 	{
@@ -82,7 +90,7 @@ bool cri_async_source::parse_containerd(const runtime::v1alpha2::ContainerStatus
 	return ret;
 }
 
-bool cri_async_source::parse_cri(sinsp_container_info& container, const libsinsp::cgroup_limits::cgroup_limits_key& key)
+bool cri_async_source::parse(const key_type& key, sinsp_container_info& container)
 {
 	runtime::v1alpha2::ContainerStatusResponse resp;
 	grpc::Status status = m_cri->get_container_status(container.m_id, resp);
@@ -99,13 +107,14 @@ bool cri_async_source::parse_cri(sinsp_container_info& container, const libsinsp
 			container.m_is_pod_sandbox = true;
 			return true;
 		}
-		g_logger.format(sinsp_logger::SEV_DEBUG, "cri (%s): id is neither a container nor a pod sandbox",
-			container.m_id.c_str());
+		g_logger.format(sinsp_logger::SEV_DEBUG, "cri (%s): id is neither a container nor a pod sandbox: %s",
+				container.m_id.c_str(), status.error_message().c_str());
 		return false;
 	}
 
 	if(!resp.has_status())
 	{
+		g_logger.format(sinsp_logger::SEV_DEBUG, "cri (%s) no status, returning", container.m_id.c_str());
 		ASSERT(false);
 		return false;
 	}
@@ -117,9 +126,19 @@ bool cri_async_source::parse_cri(sinsp_container_info& container, const libsinsp
 	// This is in Nanoseconds(in CRI API). Need to convert it to seconds.
 	container.m_created_time = static_cast<int64_t>(resp_container.created_at() / ONE_SECOND_IN_NS );
 
+	for(const auto &pair : resp_container.annotations())
+	{
+		if (pair.first == "io.kubernetes.cri-o.MountPoint")
+		{
+			container.m_overlayfs_root = pair.second;
+		}
+	}
+
+
 	for(const auto &pair : resp_container.labels())
 	{
-		if(pair.second.length() <= sinsp_container_info::m_container_label_max_length) {
+		if(pair.second.length() <= sinsp_container_info::m_container_label_max_length)
+		{
 			container.m_labels[pair.first] = pair.second;
 		}
 	}
@@ -137,6 +156,11 @@ bool cri_async_source::parse_cri(sinsp_container_info& container, const libsinsp
 		container.m_cpu_quota = limits.m_cpu_quota;
 		container.m_cpu_period = limits.m_cpu_period;
 		container.m_cpuset_cpu_count = limits.m_cpuset_cpu_count;
+
+		// In some cases (e.g. openshift), the cri-o response
+		// may not have an info property, which is used to set
+		// the container user. In those cases, the container
+		// name stays at its default "<NA>" value.
 	}
 
 	if(s_cri_extra_queries)
@@ -149,46 +173,6 @@ bool cri_async_source::parse_cri(sinsp_container_info& container, const libsinsp
 		{
 			container.m_imageid = m_cri->get_container_image_id(resp_container.image_ref());
 		}
-	}
-
-	return true;
-}
-
-void cri_async_source::run_impl()
-{
-	libsinsp::cgroup_limits::cgroup_limits_key key;
-
-	while (dequeue_next_key(key))
-	{
-		g_logger.format(sinsp_logger::SEV_DEBUG,
-				"cri_async (%s): Source dequeued key",
-				key.m_container_id.c_str());
-
-		sinsp_container_info res;
-		lookup_sync(key, res);
-
-		g_logger.format(sinsp_logger::SEV_DEBUG,
-				"cri_async (%s): Parse successful, storing value",
-				key.m_container_id.c_str());
-
-		store_value(key, res);
-	}
-
-}
-
-bool cri_async_source::lookup_sync(const libsinsp::cgroup_limits::cgroup_limits_key& key,
-		 sinsp_container_info& value)
-{
-	value.m_lookup_state = sinsp_container_lookup_state::SUCCESSFUL;
-	value.m_type = m_cri->get_cri_runtime_type();
-	value.m_id = key.m_container_id;
-
-	if(!parse_cri(value, key))
-	{
-		g_logger.format(sinsp_logger::SEV_DEBUG,
-				"cri (%s): Failed to get CRI metadata, returning successful=false",
-				key.m_container_id.c_str());
-		value.m_lookup_state = sinsp_container_lookup_state::FAILED;
 	}
 
 	return true;
@@ -257,7 +241,7 @@ void cri::add_cri_socket_path(const std::string& path)
 
 void cri::set_cri_timeout(int64_t timeout_ms)
 {
-	s_cri_timeout = timeout_ms + s_cri_lookup_delay_ms;
+	s_cri_timeout = timeout_ms;
 }
 
 void cri::set_extra_queries(bool extra_queries) {
@@ -267,11 +251,6 @@ void cri::set_extra_queries(bool extra_queries) {
 void cri::set_async(bool async)
 {
 	s_async = async;
-}
-
-void cri::set_cri_delay(uint64_t delay_ms)
-{
-	s_cri_lookup_delay_ms = delay_ms;
 }
 
 bool cri::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
@@ -318,7 +297,7 @@ bool cri::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 				"cri (%s): Performing lookup",
 				container_id.c_str());
 
-		container.m_lookup_state = sinsp_container_lookup_state::SUCCESSFUL;
+		container.set_lookup_status(sinsp_container_lookup::state::SUCCESSFUL);
 		libsinsp::cgroup_limits::cgroup_limits_key key(
 			container.m_id,
 			tinfo->get_cgroup("cpu"),
@@ -331,23 +310,15 @@ bool cri::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 			m_async_source = std::unique_ptr<cri_async_source>(async_source);
 		}
 
-		cache->set_lookup_status(container_id, m_cri->get_cri_runtime_type(), sinsp_container_lookup_state::STARTED);
-		auto cb = [cache](const libsinsp::cgroup_limits::cgroup_limits_key& key, const sinsp_container_info& res)
-		{
-			g_logger.format(sinsp_logger::SEV_DEBUG,
-					"cri_async (%s): Source callback result=%d",
-					key.m_container_id.c_str(),
-					res.m_lookup_state);
-
-			cache->notify_new_container(res);
-		};
+		cache->set_lookup_status(container_id, m_cri->get_cri_runtime_type(), sinsp_container_lookup::state::STARTED);
 
 		sinsp_container_info result;
 
 		bool done;
-		if(s_async && cache->async_allowed())
+		const bool async = s_async && cache->async_allowed();
+		if(async)
 		{
-			done = m_async_source->lookup_delayed(key, result, chrono::milliseconds(s_cri_lookup_delay_ms), cb);
+			done = m_async_source->lookup(key, result);
 		}
 		else
 		{
@@ -357,9 +328,9 @@ bool cri::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 		if (done)
 		{
 			// if a previous lookup call already found the metadata, process it now
-			cb(key, result);
+			m_async_source->source_callback(key, result);
 
-			if(s_async)
+			if(async)
 			{
 				// This should *never* happen, in async mode as ttl is 0 (never wait)
 				g_logger.format(sinsp_logger::SEV_ERROR,

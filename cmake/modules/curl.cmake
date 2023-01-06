@@ -5,14 +5,14 @@ option(USE_BUNDLED_CURL "Enable building of the bundled curl" ${USE_BUNDLED_DEPS
 
 include(openssl)
 
-if(CURL_INCLUDE_DIR)
+if(CURL_INCLUDE_DIRS)
 	# we already have curl
 elseif(NOT USE_BUNDLED_CURL)
 	find_package(CURL REQUIRED)
-	message(STATUS "Found CURL: include: ${CURL_INCLUDE_DIR}, lib: ${CURL_LIBRARIES}")
+	message(STATUS "Found CURL: include: ${CURL_INCLUDE_DIRS}, lib: ${CURL_LIBRARIES}")
 else()
 	set(CURL_BUNDLE_DIR "${PROJECT_BINARY_DIR}/curl-prefix/src/curl")
-	set(CURL_INCLUDE_DIR "${CURL_BUNDLE_DIR}/include/")
+	set(CURL_INCLUDE_DIRS "${CURL_BUNDLE_DIR}/include/")
 	set(CURL_LIBRARIES "${CURL_BUNDLE_DIR}/lib/.libs/libcurl.a")
 
 	if(NOT USE_BUNDLED_OPENSSL)
@@ -28,10 +28,8 @@ else()
 			curl
 			PREFIX "${PROJECT_BINARY_DIR}/curl-prefix"
 			DEPENDS openssl zlib
-			# START CHANGE for CVE-2017-8816, CVE-2017-8817, CVE-2017-8818, CVE-2018-1000007
-			URL "https://github.com/curl/curl/releases/download/curl-7_77_0/curl-7.77.0.tar.bz2"
-			URL_HASH "SHA256=6c0c28868cb82593859fc43b9c8fdb769314c855c05cf1b56b023acf855df8ea"
-			# END CHANGE for CVE-2017-8816, CVE-2017-8817, CVE-2017-8818, CVE-2018-1000007
+			URL "https://github.com/curl/curl/releases/download/curl-7_84_0/curl-7.84.0.tar.bz2"
+			URL_HASH "SHA256=702fb26e73190a3bd77071aa146f507b9817cc4dfce218d2ab87f00cd3bc059d"
 			CONFIGURE_COMMAND
 			./configure
 			${CURL_SSL_OPTION}
@@ -56,14 +54,10 @@ else()
 			--disable-ntlm-wb
 			--disable-tls-srp
 			--without-winssl
-			--without-darwinssl
 			--without-polarssl
 			--without-cyassl
 			--without-nss
 			--without-axtls
-			--without-ca-path
-			--without-ca-bundle
-			--without-libmetalink
 			--without-librtmp
 			--without-winidn
 			--without-libidn2
@@ -77,7 +71,12 @@ else()
 			BUILD_IN_SOURCE 1
 			BUILD_BYPRODUCTS ${CURL_LIBRARIES}
 			INSTALL_COMMAND "")
+		install(FILES "${CURL_LIBRARIES}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/${LIBS_PACKAGE_NAME}"
+			COMPONENT "libs-deps")
+		install(DIRECTORY "${CURL_INCLUDE_DIRS}curl" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/${LIBS_PACKAGE_NAME}"
+			COMPONENT "libs-deps"
+			FILES_MATCHING PATTERN "*.h")
 	endif()
 endif()
 
-include_directories("${CURL_INCLUDE_DIR}")
+include_directories("${CURL_INCLUDE_DIRS}")

@@ -9,15 +9,6 @@ or GPL2.txt for full copies of the license.
 #ifndef __FILLERS_H
 #define __FILLERS_H
 
-/*
- * https://chromium.googlesource.com/chromiumos/third_party/kernel/+/096925a44076ba5c52faa84d255a847130ff341e%5E%21/#F2
- * This commit diverged the ChromiumOS kernel from stock in the area of audit
- * information, which this probe accesses.
- *
- * If running on a patched version of COS, enable this #define to get the
- * probe to build.
- */
-//#define COS_73_WORKAROUND
 #include "../systype_compat.h"
 #include "../ppm_flag_helpers.h"
 #include "../ppm_version.h"
@@ -110,6 +101,166 @@ FILLER_RAW(terminate_filler)
 			   state->tail_ctx.curarg);
 		if (state->n_drops_buffer != ULLONG_MAX) {
 			++state->n_drops_buffer;
+		}
+		switch (state->tail_ctx.evt_type) {
+			// enter
+			case PPME_SYSCALL_OPEN_E:
+			case PPME_SYSCALL_CREAT_E:
+			case PPME_SYSCALL_OPENAT_E:
+			case PPME_SYSCALL_OPENAT_2_E:
+			case PPME_SYSCALL_OPENAT2_E:
+			case PPME_SYSCALL_OPEN_BY_HANDLE_AT_E:
+				if (state->n_drops_buffer_open_enter != ULLONG_MAX) {
+					++state->n_drops_buffer_open_enter;
+				}
+				break;
+			case PPME_SYSCALL_DUP_E:
+			case PPME_SYSCALL_CHMOD_E:
+			case PPME_SYSCALL_FCHMOD_E:
+			case PPME_SYSCALL_FCHMODAT_E:
+			case PPME_SYSCALL_LINK_E:
+			case PPME_SYSCALL_LINK_2_E:
+			case PPME_SYSCALL_LINKAT_E:
+			case PPME_SYSCALL_LINKAT_2_E:
+			case PPME_SYSCALL_MKDIR_E:
+			case PPME_SYSCALL_MKDIR_2_E:
+			case PPME_SYSCALL_MKDIRAT_E:
+			case PPME_SYSCALL_MOUNT_E:
+			case PPME_SYSCALL_UMOUNT_E:
+			case PPME_SYSCALL_RENAME_E:
+			case PPME_SYSCALL_RENAMEAT_E:
+			case PPME_SYSCALL_RENAMEAT2_E:
+			case PPME_SYSCALL_RMDIR_E:
+			case PPME_SYSCALL_RMDIR_2_E:
+			case PPME_SYSCALL_SYMLINK_E:
+			case PPME_SYSCALL_SYMLINKAT_E:
+			case PPME_SYSCALL_UNLINK_E:
+			case PPME_SYSCALL_UNLINK_2_E:
+			case PPME_SYSCALL_UNLINKAT_E:
+			case PPME_SYSCALL_UNLINKAT_2_E:
+				if (state->n_drops_buffer_dir_file_enter != ULLONG_MAX) {
+					++state->n_drops_buffer_dir_file_enter;
+				}
+				break;
+			case PPME_SYSCALL_CLONE_11_E:
+			case PPME_SYSCALL_CLONE_16_E:
+			case PPME_SYSCALL_CLONE_17_E:
+			case PPME_SYSCALL_CLONE_20_E:
+			case PPME_SYSCALL_CLONE3_E:
+			case PPME_SYSCALL_FORK_E:
+			case PPME_SYSCALL_FORK_20_E:
+			case PPME_SYSCALL_VFORK_E:
+			case PPME_SYSCALL_VFORK_20_E:
+				if (state->n_drops_buffer_clone_fork_enter != ULLONG_MAX) {
+					++state->n_drops_buffer_clone_fork_enter;
+				}
+				break;
+			case PPME_SYSCALL_EXECVE_19_E:
+			case PPME_SYSCALL_EXECVEAT_E:
+				if (state->n_drops_buffer_execve_enter != ULLONG_MAX) {
+					++state->n_drops_buffer_execve_enter;
+				}
+				break;
+			case PPME_SOCKET_CONNECT_E:
+				if (state->n_drops_buffer_connect_enter != ULLONG_MAX) {
+					++state->n_drops_buffer_connect_enter;
+				}
+				break;
+			case PPME_SYSCALL_BPF_E:
+			case PPME_SYSCALL_BPF_2_E:
+			case PPME_SYSCALL_SETPGID_E:
+			case PPME_SYSCALL_PTRACE_E:
+			case PPME_SYSCALL_SECCOMP_E:
+			case PPME_SYSCALL_SETNS_E:
+			case PPME_SYSCALL_SETRESGID_E:
+			case PPME_SYSCALL_SETRESUID_E:
+			case PPME_SYSCALL_SETSID_E:
+			case PPME_SYSCALL_UNSHARE_E:
+			case PPME_SYSCALL_CAPSET_E:
+				if (state->n_drops_buffer_other_interest_enter != ULLONG_MAX) {
+					++state->n_drops_buffer_other_interest_enter;
+				}
+				break;
+			// exit
+			case PPME_SYSCALL_OPEN_X:
+			case PPME_SYSCALL_CREAT_X:
+			case PPME_SYSCALL_OPENAT_X:
+			case PPME_SYSCALL_OPENAT_2_X:
+			case PPME_SYSCALL_OPENAT2_X:
+			case PPME_SYSCALL_OPEN_BY_HANDLE_AT_X:
+				if (state->n_drops_buffer_open_exit != ULLONG_MAX) {
+					++state->n_drops_buffer_open_exit;
+				}
+				break;
+			case PPME_SYSCALL_DUP_X:
+			case PPME_SYSCALL_CHMOD_X:
+			case PPME_SYSCALL_FCHMOD_X:
+			case PPME_SYSCALL_FCHMODAT_X:
+			case PPME_SYSCALL_LINK_X:
+			case PPME_SYSCALL_LINK_2_X:
+			case PPME_SYSCALL_LINKAT_X:
+			case PPME_SYSCALL_LINKAT_2_X:
+			case PPME_SYSCALL_MKDIR_X:
+			case PPME_SYSCALL_MKDIR_2_X:
+			case PPME_SYSCALL_MKDIRAT_X:
+			case PPME_SYSCALL_MOUNT_X:
+			case PPME_SYSCALL_UMOUNT_X:
+			case PPME_SYSCALL_RENAME_X:
+			case PPME_SYSCALL_RENAMEAT_X:
+			case PPME_SYSCALL_RENAMEAT2_X:
+			case PPME_SYSCALL_RMDIR_X:
+			case PPME_SYSCALL_RMDIR_2_X:
+			case PPME_SYSCALL_SYMLINK_X:
+			case PPME_SYSCALL_SYMLINKAT_X:
+			case PPME_SYSCALL_UNLINK_X:
+			case PPME_SYSCALL_UNLINK_2_X:
+			case PPME_SYSCALL_UNLINKAT_X:
+			case PPME_SYSCALL_UNLINKAT_2_X:
+				if (state->n_drops_buffer_dir_file_exit != ULLONG_MAX) {
+					++state->n_drops_buffer_dir_file_exit;
+				}
+				break;
+			case PPME_SYSCALL_CLONE_11_X:
+			case PPME_SYSCALL_CLONE_16_X:
+			case PPME_SYSCALL_CLONE_17_X:
+			case PPME_SYSCALL_CLONE_20_X:
+			case PPME_SYSCALL_CLONE3_X:
+			case PPME_SYSCALL_FORK_X:
+			case PPME_SYSCALL_FORK_20_X:
+			case PPME_SYSCALL_VFORK_X:
+			case PPME_SYSCALL_VFORK_20_X:
+				if (state->n_drops_buffer_clone_fork_exit != ULLONG_MAX) {
+					++state->n_drops_buffer_clone_fork_exit;
+				}
+				break;
+			case PPME_SYSCALL_EXECVE_19_X:
+			case PPME_SYSCALL_EXECVEAT_X:
+				if (state->n_drops_buffer_execve_exit != ULLONG_MAX) {
+					++state->n_drops_buffer_execve_exit;
+				}
+				break;
+			case PPME_SOCKET_CONNECT_X:
+				if (state->n_drops_buffer_connect_exit != ULLONG_MAX) {
+					++state->n_drops_buffer_connect_exit;
+				}
+				break;
+			case PPME_SYSCALL_BPF_X:
+			case PPME_SYSCALL_BPF_2_X:
+			case PPME_SYSCALL_SETPGID_X:
+			case PPME_SYSCALL_PTRACE_X:
+			case PPME_SYSCALL_SECCOMP_X:
+			case PPME_SYSCALL_SETNS_X:
+			case PPME_SYSCALL_SETRESGID_X:
+			case PPME_SYSCALL_SETRESUID_X:
+			case PPME_SYSCALL_SETSID_X:
+			case PPME_SYSCALL_UNSHARE_X:
+			case PPME_SYSCALL_CAPSET_X:
+				if (state->n_drops_buffer_other_interest_exit != ULLONG_MAX) {
+					++state->n_drops_buffer_other_interest_exit;
+				}
+				break;
+			default:
+				break;
 		}
 		break;
 	case PPM_FAILURE_INVALID_USER_MEMORY:
@@ -219,8 +370,8 @@ FILLER(sys_open_x, true)
 	unsigned int flags;
 	unsigned int mode;
 	unsigned long val;
-	unsigned long dev;
-	unsigned long ino;
+	unsigned long dev = 0;
+	unsigned long ino = 0;
 	long retval;
 	int res;
 
@@ -258,13 +409,20 @@ FILLER(sys_open_x, true)
 	if (res != PPM_SUCCESS)
 		return res;
 
+	bpf_get_fd_dev_ino(retval, &dev, &ino);
+
 	/*
 	 * Device
 	 */
-	if (retval < 0 || !bpf_get_fd_dev_ino(retval, &dev, &ino))
-		dev = 0;
-
 	res = bpf_val_to_ring(data, dev);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * Ino
+	 */
+	res = bpf_val_to_ring(data, ino);
+
 	return res;
 }
 
@@ -1511,12 +1669,6 @@ FILLER(sys_execve_e, true)
 	 */
 	val = bpf_syscall_get_argument(data, 0);
 	res = bpf_val_to_ring(data, val);
-	if (res == PPM_FAILURE_INVALID_USER_MEMORY) {
-		char na[] = "<NA>";
-
-		res = bpf_val_to_ring(data, (unsigned long)na);
-	}
-
 	return res;
 }
 
@@ -1548,11 +1700,6 @@ FILLER(sys_execveat_e, true)
 	val = bpf_syscall_get_argument(data, 1);
 
 	res = bpf_val_to_ring(data, val);
-	if (res == PPM_FAILURE_INVALID_USER_MEMORY)
-	{
-		char na[] = "<NA>";
-		res = bpf_val_to_ring(data, (unsigned long)na);
-	}
 	if (res != PPM_SUCCESS)
 	{
 		return res;
@@ -1968,7 +2115,7 @@ bpf_map_id_up_base(unsigned extents, struct uid_gid_map *map, u32 id)
 // UP means get NS id (uid/gid) from kuid/kgid
 static __always_inline u32 bpf_map_id_up(struct uid_gid_map *map, u32 id)
 {
-	struct uid_gid_extent *extent;
+	struct uid_gid_extent *extent = NULL;
 	unsigned extents = _READ(map->nr_extents);
 
 	if (extents <= UID_GID_MAP_MAX_BASE_EXTENTS) {
@@ -2363,7 +2510,7 @@ FILLER(proc_startupdate_3, true)
 	struct task_struct *task;
 	struct mm_struct *mm;
 	long retval;
-	int res;
+	int res = PPM_FAILURE_BUG;
 
 #ifdef __NR_clone3
 	struct clone_args cl_args;
@@ -2568,6 +2715,7 @@ FILLER(proc_startupdate_3, true)
 		 * loginuid
 		 */
 		/* TODO: implement user namespace support */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0) && CONFIG_AUDIT) || (LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0) && CONFIG_AUDITSYSCALL)
 #ifdef COS_73_WORKAROUND
 		{
 			struct audit_task_info* audit = _READ(task->audit);
@@ -2579,7 +2727,10 @@ FILLER(proc_startupdate_3, true)
 		}
 #else
 		loginuid = _READ(task->loginuid);
-#endif
+#endif /* COS_73_WORKAROUND */
+#else
+		loginuid.val = -1;
+#endif /* CONFIG_AUDIT... */
 
 		res = bpf_val_to_ring_type(data, loginuid.val, PT_INT32);
 		if (res != PPM_SUCCESS)
@@ -2597,11 +2748,15 @@ FILLER(proc_startupdate_3, true)
 FILLER(execve_family_flags, true)
 {
 	struct task_struct *task = NULL;
+	struct cred *cred;
+	kernel_cap_t cap;
 	uint32_t flags = 0;
 	int res = 0;
+	unsigned long val;
 	bool exe_writable = false;
 
 	task = (struct task_struct *)bpf_get_current_task();
+	cred = (struct cred *)_READ(task->cred);
 
 	/*
 	 * exe_writable
@@ -2622,6 +2777,27 @@ FILLER(execve_family_flags, true)
 	{
 		return res;
 	}
+
+	/*
+	 * capabilities
+	 */
+	cap = _READ(cred->cap_inheritable);
+	val = ((unsigned long)cap.cap[1] << 32) | cap.cap[0];
+	res = bpf_val_to_ring(data, capabilities_to_scap(val));
+	if(unlikely(res != PPM_SUCCESS))
+		return res;
+
+	cap = _READ(cred->cap_permitted);
+	val = ((unsigned long)cap.cap[1] << 32) | cap.cap[0];
+	res = bpf_val_to_ring(data, capabilities_to_scap(val));
+	if(unlikely(res != PPM_SUCCESS))
+		return res;
+
+	cap = _READ(cred->cap_effective);
+	val = ((unsigned long)cap.cap[1] << 32) | cap.cap[0];
+	res = bpf_val_to_ring(data, capabilities_to_scap(val));
+	if(unlikely(res != PPM_SUCCESS))
+		return res;
 
 	return res;
 }
@@ -2735,24 +2911,26 @@ FILLER(sys_unshare_e, true)
 
 FILLER(sys_generic, true)
 {
-	long *scap_id;
+	int scap_id;
 	int native_id;
 	int res;
+	const struct syscall_evt_pair *sc_evt;
 
 	native_id = bpf_syscall_get_nr(data->ctx);
-	scap_id = bpf_map_lookup_elem(&syscall_code_routing_table, &native_id);
-	if (!scap_id) {
+	sc_evt = get_syscall_info(native_id);
+	if (!sc_evt) {
 		bpf_printk("no routing for syscall %d\n", native_id);
 		return PPM_FAILURE_BUG;
 	}
 
-	if (*scap_id == PPM_SC_UNKNOWN)
+	scap_id = sc_evt->ppm_sc;
+	if (scap_id == PPM_SC_UNKNOWN)
 		bpf_printk("no syscall for id %d\n", native_id);
 
 	/*
 	 * id
 	 */
-	res = bpf_val_to_ring(data, *scap_id);
+	res = bpf_val_to_ring(data, scap_id);
 	if (res != PPM_SUCCESS)
 		return res;
 
@@ -2816,8 +2994,8 @@ FILLER(sys_openat_e, true)
 
 FILLER(sys_openat_x, true)
 {
-	unsigned long dev;
-	unsigned long ino;
+	unsigned long dev = 0;
+	unsigned long ino = 0;
 	unsigned long flags;
 	unsigned long val;
 	unsigned long mode;
@@ -2867,13 +3045,19 @@ FILLER(sys_openat_x, true)
 	if (res != PPM_SUCCESS)
 		return res;
 
+	bpf_get_fd_dev_ino(retval, &dev, &ino);
+
 	/*
 	 * Device
 	 */
-	if (retval < 0 || !bpf_get_fd_dev_ino(retval, &dev, &ino))
-		dev = 0;
-
 	res = bpf_val_to_ring(data, dev);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * Ino
+	 */
+	res = bpf_val_to_ring(data, ino);
 	return res;
 }
 
@@ -3022,6 +3206,473 @@ FILLER(sys_openat2_x, true)
 	 * Note that we convert them into the ppm portable representation before pushing them to the ring
 	 */
 	res = bpf_val_to_ring(data, resolve);
+	return res;
+}
+
+FILLER(sys_open_by_handle_at_x, true)
+{
+	unsigned long flags;
+	unsigned long val;
+	int res;
+	int64_t retval = 0;
+
+	/*
+	 * fd
+	 */
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/*
+	 * mountfd
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	if ((int)val == AT_FDCWD)
+	{
+		val = PPM_AT_FDCWD;
+	}
+	
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/*
+	 * flags
+	 */
+	val = bpf_syscall_get_argument(data, 2);
+	flags = open_flags_to_scap(val);
+
+	res = bpf_val_to_ring(data, flags);
+	if (res != PPM_SUCCESS)
+	{
+		return res;
+	}
+	
+	/*
+	 * path
+	 */
+	char* filepath = NULL;
+	if(retval > 0)
+	{
+		filepath = bpf_get_path(data, retval);
+	} 
+	res = bpf_val_to_ring(data,(unsigned long)filepath);
+	return res;
+}
+
+FILLER(sys_io_uring_setup_x, true)
+{
+	long retval;
+	int res;
+	unsigned long val;
+	unsigned long sq_entries;
+	unsigned long cq_entries;
+	unsigned long flags;
+	unsigned long sq_thread_cpu;
+	unsigned long sq_thread_idle;
+	unsigned long features = 0;
+
+#ifdef __NR_io_uring_setup
+	struct io_uring_params params;
+#endif
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * entries
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+
+#ifdef __NR_io_uring_setup
+	/*
+	 * io_uring_params: we get the data structure, and put its fields in the buffer one by one
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	if (bpf_probe_read(&params, sizeof(struct io_uring_params), (void *)val)) {
+		return PPM_FAILURE_INVALID_USER_MEMORY;
+	}
+
+	sq_entries = params.sq_entries;
+	cq_entries = params.cq_entries;
+	flags = io_uring_setup_flags_to_scap(params.flags);
+	sq_thread_cpu = params.sq_thread_cpu;
+	sq_thread_idle = params.sq_thread_idle;
+#ifdef IORING_FEAT_SINGLE_MMAP	
+	features = io_uring_setup_feats_to_scap(params.features);
+#endif	
+#else
+	sq_entries = 0;
+	cq_entries = 0;
+	flags = 0;
+	sq_thread_cpu = 0;
+	sq_thread_idle = 0;
+	features = 0;
+#endif
+
+	/*
+	 * sq_entries (extracted from io_uring_params structure)
+	 */
+	res = bpf_val_to_ring(data, sq_entries);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * cq_entries (extracted from io_uring_params structure)
+	 */
+	res = bpf_val_to_ring(data, cq_entries);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * flags (extracted from io_uring_params structure)
+	 * Already converted in ppm portable representation
+	 */
+	res = bpf_val_to_ring(data, flags);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * sq_thread_cpu (extracted from io_uring_params structure)
+	 */
+	res = bpf_val_to_ring(data, sq_thread_cpu);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * sq_thread_idle (extracted from io_uring_params structure)
+	 */
+	res = bpf_val_to_ring(data, sq_thread_idle);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * features (extracted from io_uring_params structure)
+	 * Already converted in ppm portable representation
+	 */
+	res = bpf_val_to_ring(data, features);
+	return res;
+}
+
+FILLER(sys_io_uring_enter_x, true)
+{
+	long retval;
+	int res;
+	unsigned long val;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * fd
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * to_submit
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * min_complete
+	 */
+	val = bpf_syscall_get_argument(data, 2);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * flags
+	 */
+	val = bpf_syscall_get_argument(data, 3);
+	res = bpf_val_to_ring(data, io_uring_enter_flags_to_scap(val));
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * min_complete
+	 */
+	val = bpf_syscall_get_argument(data, 4);
+	res = bpf_val_to_ring(data, val);
+
+	return res;
+}
+
+FILLER(sys_io_uring_register_x, true)
+{
+	long retval;
+	int res;
+	unsigned long val;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * fd
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * opcode
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	res = bpf_val_to_ring(data, io_uring_register_opcodes_to_scap(val));
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * args
+	 */
+	val = bpf_syscall_get_argument(data, 2);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * nr_args
+	 */
+	val = bpf_syscall_get_argument(data, 3);
+	res = bpf_val_to_ring(data, val);
+
+	return res;
+}
+
+FILLER(sys_mlock_x, true)
+{
+	unsigned long val;
+	unsigned long retval;
+	unsigned long res;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * addr
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * len
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	res = bpf_val_to_ring(data, val);
+
+	return res;
+}
+
+FILLER(sys_mlock2_x, true)
+{
+	unsigned long val;
+	unsigned long retval;
+	unsigned long res;
+	unsigned long flags;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * addr
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * len
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * flags
+	 */
+	val = bpf_syscall_get_argument(data, 2);
+	flags = mlock2_flags_to_scap(val);
+	res = bpf_val_to_ring(data, flags);
+
+	return res;
+}
+
+FILLER(sys_munlock_x, true)
+{
+	unsigned long val;
+	unsigned long retval;
+	unsigned long res;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * addr
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * len
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	res = bpf_val_to_ring(data, val);
+
+	return res;
+}
+
+FILLER(sys_mlockall_x, true)
+{
+	unsigned long val;
+	unsigned long retval;
+	unsigned long res;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * flags
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, mlockall_flags_to_scap(val));
+
+	return res;
+}
+
+FILLER(sys_munlockall_x, true)
+{
+	unsigned long retval;
+	unsigned long res;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+
+	return res;
+}
+
+FILLER(sys_fsconfig_x, true)
+{
+	unsigned long res = 0;
+
+	/* Parameter 1: ret (type: PT_ERRNO) */
+	int64_t ret = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, ret);
+	CHECK_RES(res);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	/* This is the file-system fd */
+	unsigned long fd = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, fd);
+	CHECK_RES(res);
+
+	/* Parameter 3: cmd (type: PT_ENUMFLAGS32) */
+	u32 cmd = bpf_syscall_get_argument(data, 1);
+	u32 scap_cmd = fsconfig_cmds_to_scap(cmd);
+	res = bpf_val_to_ring(data, scap_cmd);
+	CHECK_RES(res);
+
+	/* Parameter 4: key (type: PT_CHARBUF) */
+	unsigned long key_pointer = bpf_syscall_get_argument(data, 2);
+	res = bpf_val_to_ring(data, key_pointer);
+	CHECK_RES(res);
+
+	int aux = bpf_syscall_get_argument(data, 4);
+
+	if(ret < 0)
+	{
+		/* This differs from the implementation of the other 2 drivers (modern bpf, kmod)
+		 * because we hit the max instruction size for a program. So to avoid it we use this
+		 * workaround to fall into the `default` case of the switch, since we need to send
+		 * empty params.
+		 */
+		scap_cmd = (uint32_t)-1;
+	}
+
+	unsigned long value_pointer = bpf_syscall_get_argument(data, 3);
+
+	/* According to the command we need to understand what value we have to push to userspace. */
+	/* see https://elixir.bootlin.com/linux/latest/source/fs/fsopen.c#L271 */
+	switch(scap_cmd)
+	{
+	case PPM_FSCONFIG_SET_FLAG:
+	case PPM_FSCONFIG_SET_FD:
+	case PPM_FSCONFIG_CMD_CREATE:
+	case PPM_FSCONFIG_CMD_RECONFIGURE:
+		/* Since `value` is NULL we send two empty params. */
+
+		/* Parameter 5: value_bytebuf (type: PT_BYTEBUF) */
+		res = bpf_val_to_ring(data, 0);
+		CHECK_RES(res);
+
+		/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
+		res = bpf_val_to_ring(data, 0);
+		CHECK_RES(res);
+		break;
+
+	case PPM_FSCONFIG_SET_STRING:
+	case PPM_FSCONFIG_SET_PATH:
+	case PPM_FSCONFIG_SET_PATH_EMPTY:
+		/* `value` is a NUL-terminated string.
+		 * Push `value_charbuf` but not `value_bytebuf` (empty).
+		 */
+
+		/* Parameter 5: value_bytebuf (type: PT_BYTEBUF) */
+		res = bpf_val_to_ring(data, 0);
+		CHECK_RES(res);
+
+		/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
+		res = bpf_val_to_ring(data, value_pointer);
+		CHECK_RES(res);
+		break;
+
+	case PPM_FSCONFIG_SET_BINARY:
+		/* `value` points to a binary blob and `aux` indicates its size.
+		 * Push `value_bytebuf` but not `value_charbuf` (empty).
+		 */
+
+		/* Parameter 5: value_bytebuf (type: PT_BYTEBUF) */
+		res = __bpf_val_to_ring(data, value_pointer, aux, PT_BYTEBUF, -1, true);
+		CHECK_RES(res);
+
+		/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
+		res = bpf_val_to_ring(data, 0);
+		CHECK_RES(res);
+
+		break;
+
+	default:
+		/* Parameter 5: value_bytebuf (type: PT_BYTEBUF) */
+		res = bpf_val_to_ring(data, 0);
+		CHECK_RES(res);
+
+		/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
+		res = bpf_val_to_ring(data, 0);
+		CHECK_RES(res);
+		break;
+	}
+
+	/* Parameter 7: aux (type: PT_INT32) */
+	res = bpf_val_to_ring(data, aux);
 	return res;
 }
 
@@ -3688,8 +4339,8 @@ FILLER(sys_creat_e, true)
 
 FILLER(sys_creat_x, true)
 {
-	unsigned long dev;
-	unsigned long ino;
+	unsigned long dev = 0;
+	unsigned long ino = 0;
 	unsigned long val;
 	unsigned long mode;
 	long retval;
@@ -3717,19 +4368,26 @@ FILLER(sys_creat_x, true)
 	if (res != PPM_SUCCESS)
 		return res;
 
+	bpf_get_fd_dev_ino(retval, &dev, &ino);
+
 	/*
 	 * Device
 	 */
-	if (retval < 0 || !bpf_get_fd_dev_ino(retval, &dev, &ino))
-		dev = 0;
-
 	res = bpf_val_to_ring(data, dev);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * Ino
+	 */
+	res = bpf_val_to_ring(data, ino);
+
 	return res;
 }
 
 FILLER(sys_pipe_x, true)
 {
-	unsigned long ino;
+	unsigned long ino = 0;
 	unsigned long dev;
 	unsigned long val;
 	long retval;
@@ -3759,8 +4417,7 @@ FILLER(sys_pipe_x, true)
 	if (res != PPM_SUCCESS)
 		return res;
 
-	if (!bpf_get_fd_dev_ino(fds[0], &dev, &ino))
-		ino = 0;
+	bpf_get_fd_dev_ino(fds[0], &dev, &ino);
 
 	res = bpf_val_to_ring(data, ino);
 
@@ -4019,7 +4676,7 @@ FILLER(sys_flock_e, true)
 
 FILLER(sys_pread64_e, true)
 {
-#ifndef _64BIT_ARGS_SINGLE_REGISTER
+#ifndef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
 #error Implement this
 #endif
 	return PPM_FAILURE_BUG;
@@ -4027,7 +4684,7 @@ FILLER(sys_pread64_e, true)
 
 FILLER(sys_preadv64_e, true)
 {
-#ifndef _64BIT_ARGS_SINGLE_REGISTER
+#ifndef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
 #error Implement this
 #endif
 	return PPM_FAILURE_BUG;
@@ -4035,7 +4692,7 @@ FILLER(sys_preadv64_e, true)
 
 FILLER(sys_pwrite64_e, true)
 {
-#ifndef _64BIT_ARGS_SINGLE_REGISTER
+#ifndef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
 #error Implement this
 #endif
 	return PPM_FAILURE_BUG;
@@ -4191,9 +4848,9 @@ FILLER(sys_symlinkat_x, true)
 	return res;
 }
 
-FILLER(sys_sysdigevent_e, false)
+FILLER(sys_scapevent_e, false)
 {
-	bpf_printk("f_sys_sysdigevent_e should never be called\n");
+	bpf_printk("f_sys_scapevent_e should never be called\n");
 	return PPM_FAILURE_BUG;
 }
 
@@ -4349,6 +5006,7 @@ FILLER(sched_switch_e, false)
 	return res;
 }
 
+#ifdef CAPTURE_PAGE_FAULTS
 FILLER(sys_pagefault_e, false)
 {
 	struct page_fault_args *ctx;
@@ -4381,9 +5039,9 @@ FILLER(sys_pagefault_e, false)
 
 	flags = pf_flags_to_scap(error_code);
 	res = bpf_val_to_ring(data, flags);
-
 	return res;
 }
+#endif
 
 static __always_inline int siginfo_not_a_pointer(struct siginfo* info)
 {
@@ -4872,21 +5530,14 @@ FILLER(sys_ptrace_x, true)
 
 FILLER(sys_bpf_x, true)
 {
-	unsigned long cmd;
-	s64 retval;
+	long fd;
 	int res;
 
-	retval = bpf_syscall_get_retval(data->ctx);
-	cmd = bpf_syscall_get_argument(data, 0);
-
 	/*
-	 * fd, depending on cmd
+	 * fd
 	 */
-	if (retval >= 0 && (cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD))
-		res = bpf_val_to_ring_dyn(data, retval, PT_FD, PPM_BPF_IDX_FD);
-	else
-		res = bpf_val_to_ring_dyn(data, retval, PT_ERRNO, PPM_BPF_IDX_RES);
-
+	fd = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, fd);
 	return res;
 }
 
@@ -5031,13 +5682,25 @@ FILLER(sys_autofill, true)
 	const struct ppm_event_entry *evinfo;
 	int res;
 	int j;
+	unsigned long ret = 0;
+	unsigned long val = 0;
+
+	/* Please note: we have to perform this action outside the `for` loop
+	 * in order to avoid verifier issues on aarch64.
+	 *
+	 * We are interested in the return value only inside the exit events.
+	 * Remember that all exit events have an odd `PPM`code.
+	 */
+	if(data->state->tail_ctx.evt_type % 2 != 0)
+	{
+		ret = bpf_syscall_get_retval(data->ctx);
+	}
 
 	evinfo = data->filler_info;
 
 	#pragma unroll
 	for (j = 0; j < PPM_MAX_AUTOFILL_ARGS; j++) {
 		struct ppm_autofill_arg arg = evinfo->autofill_args[j];
-		unsigned long val;
 
 		if (j == evinfo->n_autofill_args)
 			break;
@@ -5045,7 +5708,7 @@ FILLER(sys_autofill, true)
 		if (arg.id >= 0)
 			val = bpf_syscall_get_argument(data, arg.id);
 		else if (arg.id == AF_ID_RETVAL)
-			val = bpf_syscall_get_retval(data->ctx);
+			val = ret;
 		else if (arg.id == AF_ID_USEDEFAULT)
 			val = arg.default_val;
 
@@ -5216,5 +5879,877 @@ FILLER(sys_copy_file_range_x, true)
 	
 	return res;
 }
+
+FILLER(sys_capset_x, true)
+{
+	unsigned long val;
+	int res;
+	long retval;
+	kernel_cap_t cap;
+	
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	struct task_struct *task = (struct task_struct *) bpf_get_current_task();
+	struct cred *cred = (struct cred*) _READ(task->cred);
+
+	cap = _READ(cred->cap_inheritable);
+	val = ((unsigned long)cap.cap[1] << 32) | cap.cap[0];
+	res = bpf_val_to_ring(data, capabilities_to_scap(val));
+	if(unlikely(res != PPM_SUCCESS))
+		return res;
+
+	cap = _READ(cred->cap_permitted);
+	val = ((unsigned long)cap.cap[1] << 32) | cap.cap[0];
+	res = bpf_val_to_ring(data, capabilities_to_scap(val));
+	if(unlikely(res != PPM_SUCCESS))
+		return res;
+
+	cap = _READ(cred->cap_effective);
+	val = ((unsigned long)cap.cap[1] << 32) | cap.cap[0];
+	res = bpf_val_to_ring(data, capabilities_to_scap(val));
+	if(unlikely(res != PPM_SUCCESS))
+		return res;
+
+	return res;
+} 
+
+FILLER(sys_dup_e, true)
+{
+	unsigned long val;
+	unsigned long res;
+	/*
+	 * oldfd
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+
+	return res;
+}
+
+FILLER(sys_dup_x, true)
+{
+	unsigned long val;
+	unsigned long retval;
+	unsigned long res;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * oldfd
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+
+	return res;
+}
+
+FILLER(sys_dup2_e, true)
+{
+	unsigned long val;
+	unsigned long res;
+	/*
+	 * oldfd
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+
+	return res;
+}
+
+FILLER(sys_dup2_x, true)
+{
+	unsigned long val;
+	unsigned long retval;
+	unsigned long res;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * oldfd
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * newfd
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	res = bpf_val_to_ring(data, val);
+	
+	return res;
+}
+
+FILLER(sys_dup3_e, true)
+{
+	unsigned long val;
+	unsigned long res;
+	/*
+	 * oldfd
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+
+	return res;
+}
+
+FILLER(sys_dup3_x, true)
+{
+	unsigned long val;
+	unsigned long retval;
+	unsigned long flags;
+	unsigned long res;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+	res = bpf_val_to_ring(data, retval);
+	if (res != PPM_SUCCESS)
+		return res;
+	/*
+	 * oldfd
+	 */
+	val = bpf_syscall_get_argument(data, 0);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * newfd
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	res = bpf_val_to_ring(data, val);
+	if (res != PPM_SUCCESS)
+		return res;
+
+	/*
+	 * flags
+	 */
+	val = bpf_syscall_get_argument(data, 2);
+	flags = dup3_flags_to_scap(val);
+	res = bpf_val_to_ring(data, flags);
+
+	return res;
+}
+
+#ifdef CAPTURE_SCHED_PROC_EXEC
+/* We set `is_syscall` flag to `false` since this is not
+ * a real syscall, we only send the same event from another
+ * tracepoint.
+ * 
+ * These `sched_proc_exec` fillers will generate a 
+ * `PPME_SYSCALL_EXECVE_19_X` event.
+ */
+FILLER(sched_prog_exec, false)
+{
+	int res = 0;
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	/* Please note: if this filler is called the execve is correctly
+	 * performed, so the return value will be always 0.
+	 */
+	res = bpf_val_to_ring_type(data, 0, PT_ERRNO);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct mm_struct *mm = _READ(task->mm);
+	if(!mm)
+	{
+		return PPM_FAILURE_BUG;
+	}
+
+	/*
+	 * The call always succeed so get `exe`, `args` from the current process.
+	 */
+	unsigned long arg_start = 0;
+	unsigned long arg_end = 0;
+
+	arg_start = _READ(mm->arg_start);
+	arg_end = _READ(mm->arg_end);
+
+	unsigned long args_len = arg_end - arg_start;
+
+	if(args_len > ARGS_ENV_SIZE_MAX)
+	{
+		args_len = ARGS_ENV_SIZE_MAX;
+	}
+
+	/* `bpf_probe_read()` returns 0 in case of success. */
+#ifdef BPF_FORBIDS_ZERO_ACCESS
+	int correctly_read = bpf_probe_read(&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF],
+						((args_len - 1) & SCRATCH_SIZE_HALF) + 1,
+						(void *)arg_start);
+#else						
+	int correctly_read = bpf_probe_read(&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF],
+					    args_len & SCRATCH_SIZE_HALF,
+					    (void *)arg_start);
+#endif /* BPF_FORBIDS_ZERO_ACCESS */
+
+	/* If there was something to read and we read it correctly, update all
+	 * the offsets, otherwise push empty params to userspace.
+	 */
+	if(args_len && correctly_read == 0)
+	{
+		data->buf[(data->state->tail_ctx.curoff + args_len - 1) & SCRATCH_SIZE_MAX] = 0;
+
+		/* We need the len of the second param `exe`. */
+		int exe_len = bpf_probe_read_str(&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF],
+						 SCRATCH_SIZE_HALF,
+						 &data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]);
+
+		if(exe_len == -EFAULT)
+		{
+			return PPM_FAILURE_INVALID_USER_MEMORY;
+		}
+
+		/* Parameter 2: exe (type: PT_CHARBUF) */
+		data->curarg_already_on_frame = true;
+		res = __bpf_val_to_ring(data, 0, exe_len, PT_CHARBUF, -1, false);
+		if(res != PPM_SUCCESS)
+		{
+			return res;
+		}
+
+		/* Parameter 3: args (type: PT_CHARBUFARRAY) */
+		data->curarg_already_on_frame = true;
+		res = __bpf_val_to_ring(data, 0, args_len - exe_len, PT_BYTEBUF, -1, false);
+		if(res != PPM_SUCCESS)
+		{
+			return res;
+		}
+	}
+	else
+	{
+		/* Parameter 2: exe (type: PT_CHARBUF) */
+		res = bpf_val_to_ring_type(data, 0, PT_CHARBUF);
+		if(res != PPM_SUCCESS)
+		{
+			return res;
+		}
+
+		/* Parameter 3: args (type: PT_CHARBUFARRAY) */
+		res = bpf_val_to_ring_type(data, 0, PT_BYTEBUF);
+		if(res != PPM_SUCCESS)
+		{
+			return res;
+		}
+	}
+
+	/* Parameter 4: tid (type: PT_PID) */
+	pid_t pid = _READ(task->pid);
+	res = bpf_val_to_ring_type(data, pid, PT_PID);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 5: pid (type: PT_PID) */
+	pid_t tgid = _READ(task->tgid);
+	res = bpf_val_to_ring_type(data, tgid, PT_PID);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 6: ptid (type: PT_PID) */
+	struct task_struct *real_parent = _READ(task->real_parent);
+	pid_t ptid = _READ(real_parent->pid);
+	res = bpf_val_to_ring_type(data, ptid, PT_PID);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 7: cwd (type: PT_CHARBUF)
+	 * cwd, pushed empty to avoid breaking compatibility
+	 * with the older event format
+	 */
+	res = bpf_val_to_ring_type(data, 0, PT_CHARBUF);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 8: fdlimit (type: PT_UINT64) */
+	struct signal_struct *signal = _READ(task->signal);
+	unsigned long fdlimit = _READ(signal->rlim[RLIMIT_NOFILE].rlim_cur);
+	res = bpf_val_to_ring_type(data, fdlimit, PT_UINT64);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 9: pgft_maj (type: PT_UINT64) */
+	unsigned long maj_flt = _READ(task->maj_flt);
+	res = bpf_val_to_ring_type(data, maj_flt, PT_UINT64);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 10: pgft_min (type: PT_UINT64) */
+	unsigned long min_flt = _READ(task->min_flt);
+	res = bpf_val_to_ring_type(data, min_flt, PT_UINT64);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	unsigned long total_vm = 0;
+	unsigned long total_rss = 0;
+	unsigned long swap = 0;
+
+	if(mm)
+	{
+		total_vm = _READ(mm->total_vm);
+		total_vm <<= (PAGE_SHIFT - 10);
+		total_rss = bpf_get_mm_rss(mm) << (PAGE_SHIFT - 10);
+		swap = bpf_get_mm_swap(mm) << (PAGE_SHIFT - 10);
+	}
+
+	/* Parameter 11: vm_size (type: PT_UINT32) */
+	res = bpf_val_to_ring_type(data, total_vm, PT_UINT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 12: vm_rss (type: PT_UINT32) */
+	res = bpf_val_to_ring_type(data, total_rss, PT_UINT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 13: vm_swap (type: PT_UINT32) */
+	res = bpf_val_to_ring_type(data, swap, PT_UINT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 14: comm (type: PT_CHARBUF) */
+	res = bpf_val_to_ring_type(data, (unsigned long)task->comm, PT_CHARBUF);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	bpf_tail_call(data->ctx, &tail_map, PPM_FILLER_sched_prog_exec_2);
+	bpf_printk("Can't tail call 'sched_prog_exec_2' filler\n");
+	return PPM_FAILURE_BUG;
+}
+
+FILLER(sched_prog_exec_2, false)
+{
+	int cgroups_len = 0;
+	int res = 0;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+
+	res = bpf_append_cgroup(task, data->tmp_scratch, &cgroups_len);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 15: cgroups (type: PT_CHARBUFARRAY) */
+	res = __bpf_val_to_ring(data, (unsigned long)data->tmp_scratch, cgroups_len, PT_BYTEBUF, -1, false);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	bpf_tail_call(data->ctx, &tail_map, PPM_FILLER_sched_prog_exec_3);
+	bpf_printk("Can't tail call 'sched_prog_exec_3' filler\n");
+	return PPM_FAILURE_BUG;
+}
+
+FILLER(sched_prog_exec_3, false)
+{
+	int res = 0;
+
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct mm_struct *mm = _READ(task->mm);
+	if(!mm)
+	{
+		return PPM_FAILURE_BUG;
+	}
+
+	unsigned long env_start = _READ(mm->env_start);
+	unsigned long env_end = _READ(mm->env_end);
+	long env_len = env_end - env_start;
+
+	if(env_len)
+	{
+		if(env_len > ARGS_ENV_SIZE_MAX)
+		{
+			env_len = ARGS_ENV_SIZE_MAX;
+		}
+
+#ifdef BPF_FORBIDS_ZERO_ACCESS
+		if(bpf_probe_read(&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF],
+				  ((env_len - 1) & SCRATCH_SIZE_HALF) + 1,
+				  (void *)env_start))
+#else
+		if(bpf_probe_read(&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF],
+				  env_len & SCRATCH_SIZE_HALF,
+				  (void *)env_start))
+#endif /* BPF_FORBIDS_ZERO_ACCESS */
+		{
+			env_len = 0;
+		}
+		else
+		{
+			data->buf[(data->state->tail_ctx.curoff + env_len - 1) & SCRATCH_SIZE_MAX] = 0;
+		}
+	}
+
+	/* Parameter 16: env (type: PT_CHARBUFARRAY) */
+	data->curarg_already_on_frame = true;
+	res = __bpf_val_to_ring(data, 0, env_len, PT_BYTEBUF, -1, false);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 17: tty (type: PT_INT32) */
+	int tty = bpf_ppm_get_tty(task);
+	res = bpf_val_to_ring_type(data, tty, PT_INT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 18: pgid (type: PT_PID) */
+	res = bpf_val_to_ring_type(data, bpf_task_pgrp_vnr(task), PT_PID);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* TODO: implement user namespace support */
+	kuid_t loginuid;
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0) && CONFIG_AUDIT) || (LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0) && CONFIG_AUDITSYSCALL)
+#ifdef COS_73_WORKAROUND
+	{
+		struct audit_task_info *audit = _READ(task->audit);
+		if(audit)
+		{
+			loginuid = _READ(audit->loginuid);
+		}
+		else
+		{
+			loginuid = INVALID_UID;
+		}
+	}
+#else
+	loginuid = _READ(task->loginuid);
+#endif /* COS_73_WORKAROUND */
+#else
+	loginuid.val = -1;
+#endif /* CONFIG_AUDIT... */
+
+	/* Parameter 19: loginuid (type: PT_INT32) */
+	res = bpf_val_to_ring_type(data, loginuid.val, PT_INT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	bpf_tail_call(data->ctx, &tail_map, PPM_FILLER_sched_prog_exec_4);
+	bpf_printk("Can't tail call 'sched_prog_exec_4' filler\n");
+	return PPM_FAILURE_BUG;
+}
+
+FILLER(sched_prog_exec_4, false)
+{
+
+	int res = 0;
+	uint32_t flags = 0;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct cred *cred = (struct cred *)_READ(task->cred);
+
+
+	/* `exe_writable` flag logic */
+	bool exe_writable = false;
+	exe_writable = get_exe_writable(task);
+	if(exe_writable)
+	{
+		flags |= PPM_EXE_WRITABLE;
+	}
+
+	// write all additional flags for execve family here...
+
+	/* Parameter 20: flags (type: PT_FLAGS32) */
+	res = bpf_val_to_ring_type(data, flags, PT_UINT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	kernel_cap_t cap;
+	unsigned long val;
+
+	/* Parameter 21: cap_inheritable (type: PT_UINT64) */
+	cap = _READ(cred->cap_inheritable);
+	val = ((unsigned long)cap.cap[1] << 32) | cap.cap[0];
+	res = bpf_val_to_ring(data, capabilities_to_scap(val));
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 22: cap_permitted (type: PT_UINT64) */
+	cap = _READ(cred->cap_permitted);
+	val = ((unsigned long)cap.cap[1] << 32) | cap.cap[0];
+	res = bpf_val_to_ring(data, capabilities_to_scap(val));
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 23: cap_effective (type: PT_UINT64) */
+	cap = _READ(cred->cap_effective);
+	val = ((unsigned long)cap.cap[1] << 32) | cap.cap[0];
+	res = bpf_val_to_ring(data, capabilities_to_scap(val));
+
+	return res;
+}
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_FORK
+/* These `sched_proc_fork` fillers will generate a 
+ * `PPME_SYSCALL_CLONE_20_X` event.
+ * 
+ * Please note: `is_syscall` is used only if `BPF_RAW_TRACEPOINT`
+ * are not defined.
+ */
+FILLER(sched_prog_fork, false)
+{
+	int res = 0;
+
+	/* First of all we need to update the event header with the child tid.
+	 * The clone child exit event must be generated by the child but while
+	 * we are sending this event, we are still the parent so we have to
+	 * modify the event header to simulate it.
+	 */
+	struct sched_process_fork_raw_args* original_ctx = (struct sched_process_fork_raw_args*)data->ctx;
+	struct task_struct *child = (struct task_struct *)original_ctx->child;
+	pid_t child_pid = _READ(child->pid);
+
+	struct ppm_evt_hdr *evt_hdr = (struct ppm_evt_hdr *)data->buf;
+	evt_hdr->tid = (uint64_t)child_pid;
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	/* Please note: here we are in the clone child exit
+	 * event, so the return value will be always 0.
+	 */
+	res = bpf_val_to_ring_type(data, 0, PT_ERRNO);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	struct mm_struct *mm = _READ(child->mm);
+	if(!mm)
+	{
+		return PPM_FAILURE_BUG;
+	}
+
+	/*
+	* The call always succeed so get `exe`, `args` from the current
+	* process; put one \0-separated exe-args string into
+	* str_storage
+	*/
+	unsigned long arg_start = 0;
+	unsigned long arg_end = 0;
+
+	arg_start = _READ(mm->arg_start);
+	arg_end = _READ(mm->arg_end);
+
+	unsigned long args_len = arg_end - arg_start;
+
+	if(args_len > ARGS_ENV_SIZE_MAX)
+	{
+		args_len = ARGS_ENV_SIZE_MAX;
+	}
+
+	/* `bpf_probe_read()` returns 0 in case of success. */
+	int correctly_read = bpf_probe_read(&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF],
+					    args_len & SCRATCH_SIZE_HALF,
+					    (void *)arg_start);
+
+	/* If there was something to read and we read it correctly, update all
+	 * the offsets, otherwise push empty params to userspace.
+	 */
+	if(args_len && correctly_read == 0)
+	{
+		data->buf[(data->state->tail_ctx.curoff + args_len - 1) & SCRATCH_SIZE_MAX] = 0;
+
+		/* We need the len of the second param `exe`. */
+		int exe_len = bpf_probe_read_str(&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF],
+						 SCRATCH_SIZE_HALF,
+						 &data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]);
+
+		if(exe_len == -EFAULT)
+		{
+			return PPM_FAILURE_INVALID_USER_MEMORY;
+		}
+
+		/* Parameter 2: exe (type: PT_CHARBUF) */
+		data->curarg_already_on_frame = true;
+		res = __bpf_val_to_ring(data, 0, exe_len, PT_CHARBUF, -1, false);
+		if(res != PPM_SUCCESS)
+		{
+			return res;
+		}
+
+		/* Parameter 3: args (type: PT_CHARBUFARRAY) */
+		data->curarg_already_on_frame = true;
+		res = __bpf_val_to_ring(data, 0, args_len - exe_len, PT_BYTEBUF, -1, false);
+		if(res != PPM_SUCCESS)
+		{
+			return res;
+		}
+	}
+	else
+	{
+		/* Parameter 2: exe (type: PT_CHARBUF) */
+		res = bpf_val_to_ring_type(data, 0, PT_CHARBUF);
+		if(res != PPM_SUCCESS)
+		{
+			return res;
+		}
+
+		/* Parameter 3: args (type: PT_CHARBUFARRAY) */
+		res = bpf_val_to_ring_type(data, 0, PT_BYTEBUF);
+		if(res != PPM_SUCCESS)
+		{
+			return res;
+		}
+	}
+
+	/* Parameter 4: tid (type: PT_PID) */
+	pid_t pid = _READ(child->pid);
+	res = bpf_val_to_ring_type(data, pid, PT_PID);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 5: pid (type: PT_PID) */
+	pid_t tgid = _READ(child->tgid);
+	res = bpf_val_to_ring_type(data, tgid, PT_PID);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 6: ptid (type: PT_PID) */
+	struct task_struct *real_parent = _READ(child->real_parent);
+	pid_t ptid = _READ(real_parent->pid);
+	res = bpf_val_to_ring_type(data, ptid, PT_PID);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 7: cwd (type: PT_CHARBUF)
+	 * cwd, pushed empty to avoid breaking compatibility
+	 * with the older event format
+	 */
+	res = bpf_val_to_ring_type(data, 0, PT_CHARBUF);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 8: fdlimit (type: PT_UINT64) */
+	struct signal_struct *signal = _READ(child->signal);
+	unsigned long fdlimit = _READ(signal->rlim[RLIMIT_NOFILE].rlim_cur);
+	res = bpf_val_to_ring_type(data, fdlimit, PT_UINT64);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 9: pgft_maj (type: PT_UINT64) */
+	unsigned long maj_flt = _READ(child->maj_flt);
+	res = bpf_val_to_ring_type(data, maj_flt, PT_UINT64);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 10: pgft_min (type: PT_UINT64) */
+	unsigned long min_flt = _READ(child->min_flt);
+	res = bpf_val_to_ring_type(data, min_flt, PT_UINT64);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	unsigned long total_vm = 0;
+	unsigned long total_rss = 0;
+	unsigned long swap = 0;
+
+	if(mm)
+	{
+		total_vm = _READ(mm->total_vm);
+		total_vm <<= (PAGE_SHIFT - 10);
+		total_rss = bpf_get_mm_rss(mm) << (PAGE_SHIFT - 10);
+		swap = bpf_get_mm_swap(mm) << (PAGE_SHIFT - 10);
+	}
+
+	/* Parameter 11: vm_size (type: PT_UINT32) */
+	res = bpf_val_to_ring_type(data, total_vm, PT_UINT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 12: vm_rss (type: PT_UINT32) */
+	res = bpf_val_to_ring_type(data, total_rss, PT_UINT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 13: vm_swap (type: PT_UINT32) */
+	res = bpf_val_to_ring_type(data, swap, PT_UINT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 14: comm (type: PT_CHARBUF) */
+	res = bpf_val_to_ring_type(data, (unsigned long)child->comm, PT_CHARBUF);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	bpf_tail_call(data->ctx, &tail_map, PPM_FILLER_sched_prog_fork_2);
+	bpf_printk("Can't tail call 'sched_prog_fork_2' filler\n");
+	return PPM_FAILURE_BUG;
+}
+
+FILLER(sched_prog_fork_2, false)
+{
+	int res = 0;
+	int cgroups_len = 0;
+	struct sched_process_fork_raw_args* original_ctx = (struct sched_process_fork_raw_args*)data->ctx;
+	struct task_struct *child = (struct task_struct *)original_ctx->child;
+
+	res = bpf_append_cgroup(child, data->tmp_scratch, &cgroups_len);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 15: cgroups (type: PT_CHARBUFARRAY) */
+	res = __bpf_val_to_ring(data, (unsigned long)data->tmp_scratch, cgroups_len, PT_BYTEBUF, -1, false);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	bpf_tail_call(data->ctx, &tail_map, PPM_FILLER_sched_prog_fork_3);
+	bpf_printk("Can't tail call 'sched_prog_fork_3' filler\n");
+	return PPM_FAILURE_BUG;
+}
+
+FILLER(sched_prog_fork_3, false)
+{
+	int res = 0;
+	struct sched_process_fork_raw_args* original_ctx = (struct sched_process_fork_raw_args*)data->ctx;
+	struct task_struct *child = (struct task_struct *)original_ctx->child;
+	struct task_struct *parent = (struct task_struct *)original_ctx->parent;
+	uint32_t flags = 0;
+
+	/* Since Linux 2.5.35, the flags mask must also include
+	 * CLONE_SIGHAND if CLONE_THREAD is specified (and note that,
+	 * since Linux 2.6.0, CLONE_SIGHAND also requires CLONE_VM to
+	 * be included). 
+	 * Taken from https://man7.org/linux/man-pages/man2/clone.2.html
+	 */
+	pid_t tid = _READ(child->pid);
+	pid_t tgid = _READ(child->tgid);
+	if(tid != tgid)
+	{
+		flags |= PPM_CL_CLONE_THREAD | PPM_CL_CLONE_SIGHAND | PPM_CL_CLONE_VM;
+	}
+	
+	/* If CLONE_FILES is set, the calling process and the child
+	 * process share the same file descriptor table.
+	 * Taken from https://man7.org/linux/man-pages/man2/clone.2.html
+	 */
+	struct files_struct * file_struct = NULL;
+	struct files_struct * parent_file_struct = NULL;
+	file_struct = _READ(child->files);
+	parent_file_struct = _READ(parent->files);
+	if(parent_file_struct == file_struct)
+	{
+		flags |= PPM_CL_CLONE_FILES;
+	}
+
+	/* It's possible to have a process in a PID namespace that 
+	 * nevertheless has tid == vtid,  so we need to generate this
+	 * custom flag `PPM_CL_CHILD_IN_PIDNS`.
+	 */
+	struct pid_namespace *pidns = bpf_task_active_pid_ns(child);
+	int pidns_level = _READ(pidns->level);
+	if(pidns_level != 0)
+	{
+		flags |= PPM_CL_CHILD_IN_PIDNS;
+	}
+
+	/* Parameter 16: flags (type: PT_FLAGS32) */
+	res = bpf_val_to_ring_type(data, flags, PT_FLAGS32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	struct cred *cred = (struct cred *)_READ(child->cred);
+
+	/* Parameter 17: uid (type: PT_UINT32) */
+	kuid_t euid = _READ(cred->euid);
+	res = bpf_val_to_ring_type(data, euid.val, PT_UINT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 18: gid (type: PT_UINT32) */
+	kgid_t egid = _READ(cred->egid);
+	res = bpf_val_to_ring_type(data, egid.val, PT_UINT32);
+	if(res != PPM_SUCCESS)
+	{
+		return res;
+	}
+
+	/* Parameter 19: vtid (type: PT_PID) */
+	pid_t vtid = bpf_task_pid_vnr(child);
+	res = bpf_val_to_ring_type(data, vtid, PT_PID);
+	if(res != PPM_SUCCESS)
+		return res;
+
+	/* Parameter 20: vpid (type: PT_PID) */
+	pid_t vpid = bpf_task_tgid_vnr(child);
+	res = bpf_val_to_ring_type(data, vpid, PT_PID);
+
+	return res;
+}
+#endif
 
 #endif

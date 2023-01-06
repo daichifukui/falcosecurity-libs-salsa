@@ -57,6 +57,7 @@ struct iovec;
 // Core types
 //
 #include <time.h>
+#include <stdarg.h>
 #include "uthash.h"
 #include "../common/types.h"
 #include "../../driver/ppm_api_version.h"
@@ -67,6 +68,21 @@ struct iovec;
 #endif
 
 #include "plugin_info.h"
+#include "scap_limits.h"
+#include "scap_open.h"
+#include "scap_procs.h"
+#include "scap_test.h"
+
+/* Include engine-specific params. */
+#include <engine/bpf/bpf_public.h>
+#include <engine/gvisor/gvisor_public.h>
+#include <engine/kmod/kmod_public.h>
+#include <engine/modern_bpf/modern_bpf_public.h>
+#include <engine/nodriver/nodriver_public.h>
+#include <engine/savefile/savefile_public.h>
+#include <engine/source_plugin/source_plugin_public.h>
+#include <engine/test_input/test_input_public.h>
+#include <engine/udig/udig_public.h>
 
 //
 // The minimum API and schema versions the driver has to support before we can use it
@@ -82,8 +98,8 @@ struct iovec;
 // call `scap_get_driver_api_version()` and/or `scap_get_driver_schema_version()`
 // and handle the result
 //
-#define SCAP_MINIMUM_DRIVER_API_VERSION PPM_API_VERSION(1, 0, 0)
-#define SCAP_MINIMUM_DRIVER_SCHEMA_VERSION PPM_API_VERSION(1, 0, 0)
+#define SCAP_MINIMUM_DRIVER_API_VERSION PPM_API_VERSION(2, 0, 0)
+#define SCAP_MINIMUM_DRIVER_SCHEMA_VERSION PPM_API_VERSION(2, 0, 0)
 
 //
 // Return types
@@ -98,11 +114,17 @@ struct iovec;
 #define SCAP_UNEXPECTED_BLOCK 7
 #define SCAP_VERSION_MISMATCH 8
 #define SCAP_NOT_SUPPORTED 9
+#define SCAP_FILTERED_EVENT 10
 
 //
-// Last error string size for scap_open_live()
+// Last error string size for `scap_open...` methods.
 //
 #define SCAP_LASTERR_SIZE 256
+
+// 
+// This is the dimension we used before introducing the variable buffer size.
+//
+#define DEFAULT_DRIVER_BUFFER_BYTES_DIM 8 * 1024 * 1024
 
 /*!
   \brief Statistics about an in progress capture
@@ -112,6 +134,18 @@ typedef struct scap_stats
 	uint64_t n_evts; ///< Total number of events that were received by the driver.
 	uint64_t n_drops; ///< Number of dropped events.
 	uint64_t n_drops_buffer; ///< Number of dropped events caused by full buffer.
+	uint64_t n_drops_buffer_clone_fork_enter;
+	uint64_t n_drops_buffer_clone_fork_exit;
+	uint64_t n_drops_buffer_execve_enter;
+	uint64_t n_drops_buffer_execve_exit;
+	uint64_t n_drops_buffer_connect_enter;
+	uint64_t n_drops_buffer_connect_exit;
+	uint64_t n_drops_buffer_open_enter;
+	uint64_t n_drops_buffer_open_exit;
+	uint64_t n_drops_buffer_dir_file_enter;
+	uint64_t n_drops_buffer_dir_file_exit;
+	uint64_t n_drops_buffer_other_interest_enter;
+	uint64_t n_drops_buffer_other_interest_exit;
 	uint64_t n_drops_scratch_map; ///< Number of dropped events caused by full frame scratch map.
 	uint64_t n_drops_pf; ///< Number of dropped events caused by invalid memory access.
 	uint64_t n_drops_bug; ///< Number of dropped events caused by an invalid condition in the kernel instrumentation.
@@ -130,12 +164,6 @@ typedef struct evt_param_info
 	uint32_t len; ///< The event total length.
 	char* val; ///< The event data.
 }evt_param_info;
-
-#define SCAP_MAX_PATH_SIZE 1024
-#define SCAP_MAX_ARGS_SIZE 4096
-#define SCAP_MAX_ENV_SIZE 4096
-#define SCAP_MAX_CGROUPS_SIZE 4096
-#define SCAP_MAX_SUPPRESSED_COMMS 32
 
 /*!
   \brief File Descriptor type
@@ -159,7 +187,10 @@ typedef enum scap_fd_type
 	SCAP_FD_INOTIFY = 13,
 	SCAP_FD_TIMERFD = 14,
 	SCAP_FD_NETLINK = 15,
-	SCAP_FD_FILE_V2 = 16
+	SCAP_FD_FILE_V2 = 16,
+	SCAP_FD_BPF = 17,
+	SCAP_FD_USERFAULTFD = 18,
+	SCAP_FD_IOURING = 19,
 }scap_fd_type;
 
 /*!
@@ -181,7 +212,7 @@ typedef enum scap_l4_proto
 typedef struct scap_fdinfo
 {
 	int64_t fd; ///< The FD number, which uniquely identifies this file descriptor.
-	uint64_t ino; ///< For unix sockets, the inode.
+	uint64_t ino; ///< The inode.
 	scap_fd_type type; ///< This file descriptor's type.
 	union
 	{
@@ -254,6 +285,9 @@ typedef struct scap_threadinfo
 	uint32_t flags; ///< the process flags.
 	uint32_t uid; ///< user id
 	uint32_t gid; ///< group id
+	uint64_t cap_permitted; ///< permitted capabilities
+	uint64_t cap_effective; ///< effective capabilities
+	uint64_t cap_inheritable; ///< inheritable capabilities
 	uint32_t vmsize_kb; ///< total virtual memory (as kb)
 	uint32_t vmrss_kb; ///< resident non-swapped memory (as kb)
 	uint32_t vmswap_kb; ///< swapped memory (as kb)
@@ -281,71 +315,6 @@ typedef struct {
 	uint32_t dev; ///< device number
 	UT_hash_handle hh; ///< makes this structure hashable
 } scap_mountinfo;
-
-typedef void (*proc_entry_callback)(void* context,
-									scap_t* handle,
-									int64_t tid,
-									scap_threadinfo* tinfo,
-									scap_fdinfo* fdinfo);
-
-/*!
-  \brief Arguments for scap_open
-*/
-typedef enum {
-	/*!
-	 * Default value that mostly exists so that sinsp can have a valid value
-	 * before it is initialized.
-	 */
-	SCAP_MODE_NONE = 0,
-	/*!
-	 * Read system call data from a capture file.
-	 */
-	SCAP_MODE_CAPTURE,
-	/*!
-	 * Read system call data from the underlying operating system.
-	 */
-	SCAP_MODE_LIVE,
-	/*!
-	 * Do not read system call data. If next is called, a dummy event is
-	 * returned.
-	 */
-	SCAP_MODE_NODRIVER,
-	/*!
-	 * Do not read system call data. Events come from the configured input plugin.
-	 */
-	SCAP_MODE_PLUGIN,
-} scap_mode_t;
-
-/*!
-  \brief Argument for scap_open
-  Set any PPM_SC syscall idx to true to enable its tracing at driver level,
-  otherwise syscalls are not traced (so called "uninteresting syscalls").
-*/
-typedef struct {
-	bool ppm_sc[PPM_SC_MAX];
-} interesting_ppm_sc_set;
-
-typedef struct scap_open_args
-{
-	scap_mode_t mode;
-	int fd; // If non-zero, will be used instead of fname.
-	const char* fname; ///< The name of the file to open. NULL for live captures.
-	proc_entry_callback proc_callback; ///< Callback to be invoked for each thread/fd that is extracted from /proc, or NULL if no callback is needed.
-	void* proc_callback_context; ///< Opaque pointer that will be included in the calls to proc_callback. Ignored if proc_callback is NULL.
-	bool import_users; ///< true if the user list should be created when opening the capture.
-	uint64_t start_offset; ///< Used to start reading a capture file from an arbitrary offset. This is leveraged when opening merged files.
-	const char *bpf_probe; ///< The name of the BPF probe to open. If NULL, the kernel driver will be used.
-	const char *suppressed_comms[SCAP_MAX_SUPPRESSED_COMMS]; ///< A list of processes (comm) for which no
-	                                                         // events should be returned, with a trailing NULL value.
-	                                                         // You can provide additional comm
-	                                                         // values via scap_suppress_events_comm().
-	bool udig; ///< If true, UDIG will be used for event capture. Otherwise, the kernel driver will be used.
-	interesting_ppm_sc_set ppm_sc_of_interest;
-	
-	source_plugin_info* input_plugin; ///< use this to configure a source plugin that will produce the events for this capture
-	char* input_plugin_params; ///< optional parameters string for the source plugin pointed by src_plugin
-}scap_open_args;
-
 
 //
 // The following stuff is byte aligned because we save it to disk.
@@ -548,8 +517,6 @@ typedef enum scap_dump_flags
 
 typedef struct scap_dumper scap_dumper_t;
 
-typedef struct scap_reader scap_reader_t;
-
 /*!
   \brief System call description struct.
 */
@@ -558,6 +525,24 @@ struct ppm_syscall_desc {
 	enum ppm_event_flags flags;
 	char *name; /**< System call name, e.g. 'open'. */
 };
+
+/*!
+  \brief Structure used to pass a buffer and its size.
+*/
+struct scap_sized_buffer {
+	void* buf;
+	size_t size;
+};
+typedef struct scap_sized_buffer scap_sized_buffer;
+
+/*!
+  \brief Structure used to pass a read-only buffer and its size.
+*/
+struct scap_const_sized_buffer {
+	const void* buf;
+	size_t size;
+};
+typedef struct scap_const_sized_buffer scap_const_sized_buffer;
 
 /*@}*/
 
@@ -586,7 +571,7 @@ struct udig_ring_buffer_status {
 
 typedef struct ppm_ring_buffer_info ppm_ring_buffer_info;
 
-int32_t udig_alloc_ring(void* ring_id, uint8_t** ring, uint32_t *ringsize, char *error);
+int32_t udig_alloc_ring(void* ring_id, uint8_t** ring, unsigned long *ringsize, char *error);
 int32_t udig_alloc_ring_descriptors(void* ring_descs_id,
 	struct ppm_ring_buffer_info** ring_info,
 	struct udig_ring_buffer_status** ring_status,
@@ -603,47 +588,9 @@ void udig_free_ring_descriptors(uint8_t* addr);
  */
 
 /*!
-  \brief Start a live event capture.
-
-  \param error Pointer to a buffer that will contain the error string in case the
-    function fails. The buffer must have size SCAP_LASTERR_SIZE.
-  \param rc Integer pointer that will contain the scap return code in case the
-    function fails.
-
-  \return The capture instance handle in case of success. NULL in case of failure.
-*/
-scap_t* scap_open_live(char *error, int32_t *rc);
-
-/*!
-  \brief Start an event capture from file.
-
-  \param fname The name of the file to open.
-  \param error Pointer to a buffer that will contain the error string in case the
-    function fails. The buffer must have size SCAP_LASTERR_SIZE.
-  \param rc Integer pointer that will contain the scap return code in case the
-    function fails.
-
-  \return The capture instance handle in case of success. NULL in case of failure.
-*/
-scap_t* scap_open_offline(const char* fname, char *error, int32_t *rc);
-
-/*!
-  \brief Start an event capture from an already opened file descriptor.
-
-  \param fd The fd to use.
-  \param error Pointer to a buffer that will contain the error string in case the
-    function fails. The buffer must have size SCAP_LASTERR_SIZE.
-  \param rc Integer pointer that will contain the scap return code in case the
-    function fails.
-
-  \return The capture instance handle in case of success. NULL in case of failure.
-*/
-scap_t* scap_open_offline_fd(int fd, char *error, int32_t *rc);
-
-/*!
   \brief Advanced function to start a capture.
 
-  \param args a \ref scap_open_args structure containing the open parameters.
+  \param oargs a \ref scap_open_args structure containing the open parameters.
   \param error Pointer to a buffer that will contain the error string in case the
     function fails. The buffer must have size SCAP_LASTERR_SIZE.
   \param rc Integer pointer that will contain the scap return code in case the
@@ -651,7 +598,7 @@ scap_t* scap_open_offline_fd(int fd, char *error, int32_t *rc);
 
   \return The capture instance handle in case of success. NULL in case of failure.
 */
-scap_t* scap_open(scap_open_args args, char *error, int32_t *rc);
+scap_t* scap_open(scap_open_args* oargs, char *error, int32_t *rc);
 
 /*!
   \brief Close a capture handle.
@@ -752,7 +699,7 @@ void scap_event_reset_count(scap_t* handle);
 
   \return The pointer to the the event table entry for the given event.
 */
-const struct ppm_event_info* scap_event_getinfo(scap_evt* e);
+const struct ppm_event_info* scap_event_getinfo(const scap_evt* e);
 
 /*!
   \brief Return the dump flags for the last event received from this handle
@@ -892,6 +839,26 @@ scap_threadinfo* scap_get_proc_table(scap_t* handle);
 int32_t scap_get_stats(scap_t* handle, OUT scap_stats* stats);
 
 /*!
+  \brief Returns the set of ppm_sc whose events have EF_MODIFIES_STATE flag or whose syscall have UF_NEVER_DROP flag.
+*/
+int scap_get_modifies_state_ppm_sc(OUT uint32_t ppm_sc_array[PPM_SC_MAX]);
+
+/*!
+  \brief Take an array of `ppm_sc` as input and provide the associated array of events as output.
+*/
+int scap_get_events_from_ppm_sc(IN uint32_t ppm_sc_array[PPM_SC_MAX], OUT uint32_t events_array[PPM_EVENT_MAX]);
+
+/*!
+  \brief Returns the set of minimum tracepoints required by `libsinsp` state.
+*/
+int scap_get_modifies_state_tracepoints(OUT uint32_t tp_array[TP_VAL_MAX]);
+
+/*!
+  \brief Get the system page size.
+*/
+unsigned long scap_get_system_page_size();
+
+/*!
   \brief This function can be used to temporarily interrupt event capture.
 
   \param handle Handle to the capture that will be stopped.
@@ -995,27 +962,15 @@ int32_t scap_set_snaplen(scap_t* handle, uint32_t snaplen);
 int32_t scap_clear_eventmask(scap_t* handle);
 
 /*!
-  \brief Set the event into the eventmask so that
-  users can receive the event. Useful for offloading
+  \brief Set the ppm_sc into the eventmask so that
+  users can receive the related syscalls. Useful for offloading
   operations such as evt.type=open
 
   \param handle Handle to the capture instance.
-  \param event id (example PPME_SOCKET_BIND_X)
+  \param ppm_sc id (example PPM_SC_EXECVE)
   \note This function can only be called for live captures.
 */
-int32_t scap_set_eventmask(scap_t* handle, uint32_t event_id);
-
-
-/*!
-  \brief Unset the event into the eventmask so that
-  users can no longer receive the event. It is
-  the opposite of scap_set_eventmask
-
-  \param handle Handle to the capture instance.
-  \param event id (example PPME_SOCKET_BIND_X)
-  \note This function can only be called for live captures.
-*/
-int32_t scap_unset_eventmask(scap_t* handle, uint32_t event_id);
+int32_t scap_set_eventmask(scap_t* handle, uint32_t ppm_sc, bool enabled);
 
 
 /*!
@@ -1030,9 +985,10 @@ const char* scap_get_host_root();
 */
 struct ppm_proclist_info* scap_get_threadlist(scap_t* handle);
 
-const char *scap_get_bpf_probe_from_env();
-
-bool scap_get_bpf_enabled(scap_t* handle);
+/*!
+  \brief Check if the current engine name matches the provided engine_name
+*/
+bool scap_check_current_engine(scap_t *handle, const char* engine_name);
 
 /*!
   \brief stop returning events for all subsequently spawned
@@ -1051,6 +1007,40 @@ int32_t scap_suppress_events_comm(scap_t* handle, const char *comm);
 */
 
 bool scap_check_suppressed_tid(scap_t *handle, int64_t tid);
+
+/*!
+  \brief Get (at most) n parameters for this event.
+ 
+  \param e The scap event.
+  \param params An array large enough to contain at least one entry per event parameter (which is at most PPM_MAX_EVENT_PARAMS).
+ */
+uint32_t scap_event_decode_params(const scap_evt *e, struct scap_sized_buffer *params);
+
+/*!
+  \brief Create an event from the parameters given as arguments.
+
+  Create any event from the event_table passing the type, n and the parameters as variadic arguments as follows:
+   - Any integer type is passed from the correct type
+   - String types (including PT_FSPATH, PT_FSRELPATH) are passed via a null-terminated char*
+   - Buffer types, variable size types and similar, including PT_BYTEBUF, PT_SOCKTUPLE are passed with
+     a struct scap_const_sized_buffer
+  
+  If the event was written successfully, SCAP_SUCCESS is returned. If the supplied buffer is not large enough to contain
+  the event, SCAP_INPUT_TOO_SMALL is returned and event_size is set with the required size to contain the entire event.
+
+  \param event_buf The buffer where to store the encoded event.
+  \param event_size Output value that will be filled with the size of the event.
+  \param error A pointer to a scap error string to be filled in case of error.
+  \param event_type The event type (normally PPME_*)
+  \param n The number of parameters for this event. This is required as the number of parameters used for each event can change between versions.
+  \param ...
+  \return int32_t The error value. If the event was written successfully, SCAP_SUCCESS is returned.
+  If the supplied buffer is not large enough for the event SCAP_INPUT_TOO_SMALL is returned and event_size
+  is set with the required size to contain the entire event. In other error cases, SCAP_FAILURE is returned.
+
+ */
+int32_t scap_event_encode_params(struct scap_sized_buffer event_buf, size_t *event_size, char *error, enum ppm_event_type event_type, uint32_t n, ...);
+int32_t scap_event_encode_params_v(struct scap_sized_buffer event_buf, size_t *event_size, char *error, enum ppm_event_type event_type, uint32_t n, va_list args);
 
 /*@}*/
 
@@ -1097,23 +1087,24 @@ void scap_set_refresh_proc_table_when_saving(scap_t* handle, bool refresh);
 uint64_t scap_ftell(scap_t *handle);
 void scap_fseek(scap_t *handle, uint64_t off);
 int32_t scap_enable_tracers_capture(scap_t* handle);
-int32_t scap_enable_page_faults(scap_t *handle);
-uint64_t scap_get_unexpected_block_readsize(scap_t* handle);
 int32_t scap_proc_add(scap_t* handle, uint64_t tid, scap_threadinfo* tinfo);
 int32_t scap_fd_add(scap_t *handle, scap_threadinfo* tinfo, uint64_t fd, scap_fdinfo* fdinfo);
 scap_dumper_t *scap_memory_dump_open(scap_t *handle, uint8_t* targetbuf, uint64_t targetbufsize);
+scap_dumper_t *scap_managedbuf_dump_create(scap_t *handle);
 #ifdef USE_ZLIB
 int32_t compr(uint8_t* dest, uint64_t* destlen, const uint8_t* source, uint64_t sourcelen, int level);
 #endif
 uint8_t* scap_get_memorydumper_curpos(scap_dumper_t *d);
 int32_t scap_write_proc_fds(scap_t *handle, struct scap_threadinfo *tinfo, scap_dumper_t *d);
+scap_dumper_t* scap_write_proclist_begin(scap_t* handle);
+int scap_write_proclist_end(scap_t *handle, scap_dumper_t *d, scap_dumper_t *proclist_dumper, uint32_t totlen);
 int32_t scap_write_proclist_header(scap_t *handle, scap_dumper_t *d, uint32_t totlen);
 int32_t scap_write_proclist_trailer(scap_t *handle, scap_dumper_t *d, uint32_t totlen);
-int32_t scap_write_proclist_entry(scap_t *handle, scap_dumper_t *d, struct scap_threadinfo *tinfo, uint32_t len);
+int32_t scap_write_proclist_entry(scap_t *handle, scap_dumper_t *d, struct scap_threadinfo *tinfo, uint32_t *len);
 // Variant of scap_write_proclist_entry where array-backed information
 // about the thread is provided separate from the scap_threadinfo
 // struct.
-int32_t scap_write_proclist_entry_bufs(scap_t *handle, scap_dumper_t *d, struct scap_threadinfo *tinfo, uint32_t len,
+int32_t scap_write_proclist_entry_bufs(scap_t *handle, scap_dumper_t *d, struct scap_threadinfo *tinfo, uint32_t *len,
 				       const char *comm,
 				       const char *exe,
 				       const char *exepath,
@@ -1123,9 +1114,6 @@ int32_t scap_write_proclist_entry_bufs(scap_t *handle, scap_dumper_t *d, struct 
 				       const struct iovec *cgroups, int cgroupscnt,
 				       const char *root);
 
-// Turn on processing only a subset syscalls. This is only appliable when scap
-// is in LIVE mode.
-int32_t scap_enable_simpledriver_mode(scap_t* handle);
 int32_t scap_get_n_tracepoint_hit(scap_t* handle, long* ret);
 #ifdef CYGWING_AGENT
 typedef struct wh_t wh_t;

@@ -229,6 +229,20 @@ public:
 	typedef std::function<bool (sinsp_threadinfo *)> visitor_func_t;
 	void traverse_parent_state(visitor_func_t &visitor);
 
+	// Note that the provided tid, a thread in this main thread's
+	// pid, has been used in an exec enter event. In the
+	// corresponding exec exit event, the threadinfo for this tid
+	// will be removed, as it no longer exists.
+	void set_exec_enter_tid(int64_t tid);
+
+	// Fill in the provided tid with any tid set in
+	// set_exec_enter_tid(). Returns true if a tid was set, false
+	// otherwise.
+	bool get_exec_enter_tid(int64_t* tid);
+
+	// Clear any value set in set_exec_enter_tid
+	void clear_exec_enter_tid();
+
 	static void populate_cmdline(std::string &cmdline, const sinsp_threadinfo *tinfo);
 
 	// Return true if this thread is a part of a healthcheck,
@@ -241,6 +255,23 @@ public:
 	  \return  A path (or "" if failure)
 	 */
 	std::string get_path_for_dir_fd(int64_t dir_fd);
+
+	void set_user(uint32_t uid);
+	void set_group(uint32_t gid);
+	void set_loginuser(uint32_t loginuid);
+
+	using cgroups_t = std::vector<std::pair<std::string, std::string>>;
+	cgroups_t& cgroups() const;
+
+	// In rare cases, a thread may do an exec, which results in
+	// the thread having its tid reset to be the main thread of
+	// the pid and all other threads for the pid being destroyed.
+	//
+	// We need to keep track of the tid that started the exec so
+	// when parsing the exec exit event, we delete the thread that
+	// performed the exec, as it is now the main thread of the new
+	// pid.
+	std::unique_ptr<int64_t> m_exec_enter_tid;
 
 	//
 	// Core state
@@ -255,12 +286,16 @@ public:
 	bool m_exe_writable;
 	std::vector<std::string> m_args; ///< Command line arguments (e.g. "-d1")
 	std::vector<std::string> m_env; ///< Environment variables
-	std::vector<std::pair<std::string, std::string>> m_cgroups; ///< subsystem-cgroup pairs
+	std::unique_ptr<cgroups_t> m_cgroups; ///< subsystem-cgroup pairs
 	std::string m_container_id; ///< heuristic-based container id
 	uint32_t m_flags; ///< The thread flags. See the PPM_CL_* declarations in ppm_events_public.h.
 	int64_t m_fdlimit;  ///< The maximum number of FDs this thread can open
-	uint32_t m_uid; ///< user id
-	uint32_t m_gid; ///< group id
+	scap_userinfo m_user; ///< user infos
+	scap_userinfo m_loginuser; ///< loginuser infos (auid)
+	scap_groupinfo m_group; ///< group infos
+	uint64_t m_cap_permitted; ///< permitted capabilities
+	uint64_t m_cap_effective; ///< effective capabilities
+	uint64_t m_cap_inheritable; ///< inheritable capabilities
 	uint64_t m_nchilds; ///< When this is 0 the process can be deleted
 	uint32_t m_vmsize_kb; ///< total virtual memory (as kb).
 	uint32_t m_vmrss_kb; ///< resident non-swapped memory (as kb).
@@ -274,7 +309,7 @@ public:
 	size_t m_program_hash; ///< Unique hash of the current program
 	size_t m_program_hash_scripts;  ///< Unique hash of the current program, including arguments for scripting programs (like python or ruby)
 	int32_t m_tty;
-	int32_t m_loginuid; ///< loginuid (auid)
+
 
 	// In some cases, a threadinfo has a category that identifies
 	// why it was run. Descriptions:
@@ -319,15 +354,13 @@ public:
 			  std::string &rem) const;
 
 	void cgroups_to_iovec(struct iovec **iov, int *iovcnt,
-			      std::string &rem) const;
+			      std::string &rem, const cgroups_t& cgroups) const;
 
-#ifdef HAS_FILTERING
 	//
 	// State for filtering
 	//
 	uint64_t m_last_latency_entertime;
 	uint64_t m_latency;
-#endif
 
 	//
 	// Global state
@@ -354,7 +387,7 @@ protected:
 	{
 		if(!(m_flags & PPM_CL_CLONE_FILES))
 		{
-			return &m_fdtable;;
+			return &m_fdtable;
 		}
 		else
 		{
@@ -368,7 +401,7 @@ protected:
 	{
 		if(!(m_flags & PPM_CL_CLONE_FILES))
 		{
-			return &m_fdtable;;
+			return &m_fdtable;
 		}
 		else
 		{

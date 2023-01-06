@@ -24,10 +24,10 @@ limitations under the License.
 #include "sinsp_int.h"
 #include "dns_manager.h"
 
-#ifdef HAS_FILTERING
 #include "filter.h"
 #include "filterchecks.h"
 #include "plugin.h"
+#include "plugin_manager.h"
 #include "protodecoder.h"
 #include "tracers.h"
 #include "value_parser.h"
@@ -90,6 +90,13 @@ int32_t gmt2local(time_t t)
 	return dt;
 }
 
+static inline bool str_match_start(const std::string& val, size_t len, const char* m)
+{
+	return val.compare(0, len, m) == 0;
+}
+
+#define STR_MATCH(s) str_match_start(val, sizeof (s) -1, s)
+
 ///////////////////////////////////////////////////////////////////////////////
 // sinsp_filter_check_fd implementation
 ///////////////////////////////////////////////////////////////////////////////
@@ -97,7 +104,7 @@ const filtercheck_field_info sinsp_filter_check_fd_fields[] =
 {
 	{PT_INT64, EPF_NONE, PF_ID, "fd.num", "FD Number", "the unique number identifying the file descriptor."},
 	{PT_CHARBUF, EPF_NONE, PF_DEC, "fd.type", "FD Type", "type of FD. Can be 'file', 'directory', 'ipv4', 'ipv6', 'unix', 'pipe', 'event', 'signalfd', 'eventpoll', 'inotify' or 'signalfd'."},
-	{PT_CHARBUF, EPF_NONE, PF_DEC, "fd.typechar", "FD Type Char", "type of FD as a single character. Can be 'f' for file, 4 for IPv4 socket, 6 for IPv6 socket, 'u' for unix socket, p for pipe, 'e' for eventfd, 's' for signalfd, 'l' for eventpoll, 'i' for inotify, 'o' for unknown."},
+	{PT_CHARBUF, EPF_NONE, PF_DEC, "fd.typechar", "FD Type Char", "type of FD as a single character. Can be 'f' for file, 4 for IPv4 socket, 6 for IPv6 socket, 'u' for unix socket, p for pipe, 'e' for eventfd, 's' for signalfd, 'l' for eventpoll, 'i' for inotify, 'b' for bpf, 'u' for userfaultd, 'r' for io_uring, 'o' for unknown."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "fd.name", "FD Name", "FD full name. If the fd is a file, this field contains the full path. If the FD is a socket, this field contain the connection tuple."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "fd.directory", "FD Directory", "If the fd is a file, the directory that contains it."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "fd.filename", "FD Filename", "If the fd is a file, the filename without the path."},
@@ -136,6 +143,8 @@ const filtercheck_field_info sinsp_filter_check_fd_fields[] =
 	{PT_INT32, EPF_NONE, PF_HEX, "fd.dev", "FD Device", "device number (major/minor) containing the referenced file"},
 	{PT_INT32, EPF_NONE, PF_DEC, "fd.dev.major", "FD Major Device", "major device number containing the referenced file"},
 	{PT_INT32, EPF_NONE, PF_DEC, "fd.dev.minor", "FD Minor Device", "minor device number containing the referenced file"},
+	{PT_INT64, EPF_NONE, PF_DEC, "fd.ino", "FD Inode Number", "inode number of the referenced file"},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "fd.nameraw", "FD Name Raw", "FD full name raw. Just like fd.name, but only used if fd is a file path. File path is kept raw with limited sanitization and without deriving the absolute path."},
 };
 
 sinsp_filter_check_fd::sinsp_filter_check_fd()
@@ -155,7 +164,7 @@ sinsp_filter_check* sinsp_filter_check_fd::allocate_new()
 	return (sinsp_filter_check*) new sinsp_filter_check_fd();
 }
 
-bool sinsp_filter_check_fd::extract_fdname_from_creator(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings)
+bool sinsp_filter_check_fd::extract_fdname_from_creator(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings, bool fd_nameraw)
 {
 	const char* resolved_argstr;
 	uint16_t etype = evt->get_type();
@@ -246,7 +255,31 @@ bool sinsp_filter_check_fd::extract_fdname_from_creator(sinsp_evt *evt, OUT uint
 				namelen,
 				m_inspector->m_is_windows);
 
+			if(fd_nameraw)
+			{
+				m_tstr = name;
+			}
+			else
+			{
+				m_tstr = fullpath;
+			}
+
+			if(sanitize_strings)
+			{
+				sanitize_string(m_tstr);
+			}
+
+			return true;
+		}
+	case PPME_SYSCALL_OPEN_BY_HANDLE_AT_X:
+		{
+			sinsp_evt_param *parinfo;
+			char *fullpath;
+
+			parinfo = evt->get_param(3);
+			fullpath = parinfo->m_val;
 			m_tstr = fullpath;
+
 			if(sanitize_strings)
 			{
 				sanitize_string(m_tstr);
@@ -410,6 +443,18 @@ uint8_t* sinsp_filter_check_fd::extract_from_null_fd(sinsp_evt *evt, OUT uint32_
 			m_tcstr[0] = 'o';
 			m_tcstr[1] = 0;
 			return m_tcstr;
+		}
+	case TYPE_FDNAMERAW:
+		{
+			if(extract_fdname_from_creator(evt, len, sanitize_strings, true) == true)
+			{
+				remove_duplicate_path_separators(m_tstr);
+				RETURN_EXTRACT_STRING(m_tstr);
+			}
+			else
+			{
+				return NULL;
+			}
 		}
 	default:
 		return NULL;
@@ -1313,6 +1358,30 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 			RETURN_EXTRACT_VAR(m_tbool);
 		}
 		break;
+	case TYPE_INO:
+		{
+			if(m_fdinfo == NULL)
+			{
+				return NULL;
+			}
+
+			m_tbool = m_fdinfo->get_ino();
+
+			RETURN_EXTRACT_VAR(m_tbool);
+		}
+		break;
+	case TYPE_FDNAMERAW:
+		{
+		if(m_fdinfo == NULL)
+		{
+			return extract_from_null_fd(evt, len, sanitize_strings);
+		}
+
+		m_tstr = m_fdinfo->m_name_raw;
+		remove_duplicate_path_separators(m_tstr);
+		RETURN_EXTRACT_STRING(m_tstr);
+		}
+		break;
 	default:
 		ASSERT(false);
 	}
@@ -1406,76 +1475,44 @@ bool sinsp_filter_check_fd::compare_ip(sinsp_evt *evt)
 
 bool sinsp_filter_check_fd::compare_net(sinsp_evt *evt)
 {
-	if(!extract_fd(evt))
+	if(!extract_fd(evt) || m_fdinfo == nullptr)
 	{
 		return false;
 	}
 
-	if(m_fdinfo != NULL)
+	bool sip_cmp = false;
+	bool dip_cmp = false;
+
+	switch (m_fdinfo->m_type)
 	{
-		scap_fd_type evt_type = m_fdinfo->m_type;
+	case SCAP_FD_IPV4_SERVSOCK:
+		return flt_compare_ipv4net(m_cmpop, m_fdinfo->m_sockinfo.m_ipv4serverinfo.m_ip, (ipv4net*)filter_value_p());
 
-		if(evt_type == SCAP_FD_IPV4_SOCK)
-		{
-			if(m_cmpop == CO_EQ || m_cmpop == CO_IN)
-			{
-				if(flt_compare_ipv4net(m_cmpop, m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip, (ipv4net*)filter_value_p()) ||
-				   flt_compare_ipv4net(m_cmpop, m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip, (ipv4net*)filter_value_p()))
-				{
-					return true;
-				}
-			}
-			else if(m_cmpop == CO_NE)
-			{
-				if(flt_compare_ipv4net(m_cmpop, m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip, (ipv4net*)filter_value_p()) &&
-				   flt_compare_ipv4net(m_cmpop, m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip, (ipv4net*)filter_value_p()))
-				{
-					return true;
-				}
-			}
-			else
-			{
-				throw sinsp_exception("filter error: IP filter only supports '=' and '!=' operators");
-			}
-		}
-		else if(evt_type == SCAP_FD_IPV4_SERVSOCK)
-		{
+	case SCAP_FD_IPV6_SERVSOCK:
+		return flt_compare_ipv6net(m_cmpop, &m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_ip, (ipv6net*)filter_value_p());
 
-			if(flt_compare_ipv4net(m_cmpop, m_fdinfo->m_sockinfo.m_ipv4serverinfo.m_ip, (ipv4net*)filter_value_p()))
-			{
-				return true;
-			}
-		}
-		else if(evt_type == SCAP_FD_IPV6_SOCK)
-		{
-			if(m_cmpop == CO_EQ || m_cmpop == CO_IN)
-			{
-				if(flt_compare_ipv6net(m_cmpop, &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip, (ipv6addr*)filter_value_p()) ||
-				   flt_compare_ipv6net(m_cmpop, &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip, (ipv6addr*)filter_value_p()))
-				{
-					return true;
-				}
-			}
-			else if(m_cmpop == CO_NE)
-			{
-				if(flt_compare_ipv6net(m_cmpop, &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip, (ipv6addr*)filter_value_p()) &&
-				   flt_compare_ipv6net(m_cmpop, &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip, (ipv6addr*)filter_value_p()))
-				{
-					return true;
-				}
-			}
-			else
-			{
-				throw sinsp_exception("filter error: IP filter only supports '=' and '!=' operators");
-			}
-		}
-		else if(evt_type == SCAP_FD_IPV6_SERVSOCK)
-		{
-			if(flt_compare_ipv6net(m_cmpop, &m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_ip, (ipv6addr*)filter_value_p()))
-			{
-				return true;
-			}
-		}
+	case SCAP_FD_IPV4_SOCK:
+		sip_cmp = flt_compare_ipv4net(m_cmpop, m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip, (ipv4net*)filter_value_p());
+		dip_cmp = flt_compare_ipv4net(m_cmpop, m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip, (ipv4net*)filter_value_p());
+		break;
+
+	case SCAP_FD_IPV6_SOCK:
+		sip_cmp = flt_compare_ipv6net(m_cmpop, &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip, (ipv6net*)filter_value_p());
+		dip_cmp = flt_compare_ipv6net(m_cmpop, &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip, (ipv6net*)filter_value_p());
+		break;
+
+	default:
+		return false;
+	}
+
+	if(m_cmpop == CO_EQ || m_cmpop == CO_IN)
+	{
+		return sip_cmp || dip_cmp;
+	}
+
+	if(m_cmpop == CO_NE)
+	{
+		return sip_cmp && dip_cmp;
 	}
 
 	return false;
@@ -1781,6 +1818,8 @@ bool sinsp_filter_check_fd::compare(sinsp_evt *evt)
 	//
 	uint32_t len = 0;
 	bool sanitize_strings = false;
+	// note: this uses the single-value extract because this filtercheck
+	// class does not support multi-valued extraction
 	uint8_t* extracted_val = extract(evt, &len, sanitize_strings);
 
 	if(extracted_val == NULL)
@@ -1840,7 +1879,7 @@ const filtercheck_field_info sinsp_filter_check_thread_fields[] =
 	{PT_RELTIME, EPF_NONE, PF_DEC, "thread.exectime", "Scheduled Thread CPU Time", "CPU time spent by the last scheduled thread, in nanoseconds. Exported by switch events only."},
 	{PT_RELTIME, EPF_NONE, PF_DEC, "thread.totexectime", "Current Thread CPU Time", "Total CPU time, in nanoseconds since the beginning of the capture, for the current thread. Exported by switch events only."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cgroups", "Thread Cgroups", "all the cgroups the thread belongs to, aggregated into a single string."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "thread.cgroup", "Thread Cgroup", "the cgroup the thread belongs to, for a specific subsystem. E.g. thread.cgroup.cpuacct."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "thread.cgroup", "Thread Cgroup", "the cgroup the thread belongs to, for a specific subsystem. E.g. thread.cgroup.cpuacct."},
 	{PT_INT64, EPF_NONE, PF_ID, "thread.vtid", "Virtual Thread ID", "the id of the thread generating the event as seen from its current PID namespace."},
 	{PT_INT64, EPF_NONE, PF_ID, "proc.vpid", "Virtual Process ID", "the id of the process generating the event as seen from its current PID namespace."},
 	{PT_DOUBLE, EPF_NONE, PF_NA, "thread.cpu", "Thread CPU", "the CPU consumed by the thread in the last second."},
@@ -1860,6 +1899,12 @@ const filtercheck_field_info sinsp_filter_check_thread_fields[] =
 	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_container_liveness_probe", "Process Is Container Liveness", "true if this process is running as a part of the container's liveness probe."},
 	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_container_readiness_probe", "Process Is Container Readiness", "true if this process is running as a part of the container's readiness probe."},
 	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_exe_writable", "Process Executable Is Writable", "true if this process' executable file is writable by the same user that spawned the process."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cap_permitted", "Permitted capabilities", "The permitted capabilities set"},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cap_inheritable", "Inheritable capabilities", "The inheritable capabilities set"},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cap_effective", "Effective capabilities", "The effective capabilities set"},
+	{PT_UINT64, EPF_NONE, PF_DEC, "proc.cmdnargs", "Number of cmd args", "The number of cmd args."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "proc.cmdlenargs", "Total Count of Chars in cmd args", "The total count of characters / length of all cmd args combined excluding whitespaces."},
+	{PT_INT64, EPF_NONE, PF_ID, "proc.pvpid", "Parent Virtual Process ID", "the id of the parent process generating the event as seen from its current PID namespace."},
 };
 
 sinsp_filter_check_thread::sinsp_filter_check_thread()
@@ -1930,14 +1975,14 @@ int32_t sinsp_filter_check_thread::parse_field_name(const char* str, bool alloc_
 {
 	string val(str);
 
-	if(string(val, 0, sizeof("arg") - 1) == "arg")
+	if(STR_MATCH("arg"))
 	{
 		//
 		// 'arg' is handled in a custom way
 		//
 		throw sinsp_exception("filter error: proc.arg filter not implemented yet");
 	}
-	else if(string(val, 0, sizeof("proc.apid") - 1) == "proc.apid")
+	else if(STR_MATCH("proc.apid"))
 	{
 		m_field_id = TYPE_APID;
 		m_field = &m_info.m_fields[m_field_id];
@@ -1959,7 +2004,7 @@ int32_t sinsp_filter_check_thread::parse_field_name(const char* str, bool alloc_
 
 		return res;
 	}
-	else if(string(val, 0, sizeof("proc.aname") - 1) == "proc.aname")
+	else if(STR_MATCH("proc.aname"))
 	{
 		m_field_id = TYPE_ANAME;
 		m_field = &m_info.m_fields[m_field_id];
@@ -1981,7 +2026,7 @@ int32_t sinsp_filter_check_thread::parse_field_name(const char* str, bool alloc_
 
 		return res;
 	}
-	else if(string(val, 0, sizeof("thread.totexectime") - 1) == "thread.totexectime")
+	else if(STR_MATCH("thread.totexectime"))
 	{
 		//
 		// Allocate thread storage for the value
@@ -1993,15 +2038,15 @@ int32_t sinsp_filter_check_thread::parse_field_name(const char* str, bool alloc_
 
 		return sinsp_filter_check::parse_field_name(str, alloc_state, needed_for_filtering);
 	}
-	else if(string(val, 0, sizeof("thread.cgroup") - 1) == "thread.cgroup" &&
-			string(val, 0, sizeof("thread.cgroups") - 1) != "thread.cgroups")
+	else if(STR_MATCH("thread.cgroup") &&
+			!STR_MATCH("thread.cgroups"))
 	{
 		m_field_id = TYPE_CGROUP;
 		m_field = &m_info.m_fields[m_field_id];
 
 		return extract_arg("thread.cgroup", val, NULL);
 	}
-	else if(string(val, 0, sizeof("thread.cpu") - 1) == "thread.cpu")
+	else if(STR_MATCH("thread.cpu"))
 	{
 		if(alloc_state)
 		{
@@ -2097,6 +2142,14 @@ uint8_t* sinsp_filter_check_thread::extract_thread_cpu(sinsp_evt *evt, OUT uint3
 	return NULL;
 }
 
+// Some syscall sources, such as the gVisor integration, cannot match events to host PIDs and TIDs.
+// The event will retain the PID field which is consistent with the rest of sinsp logic, but it won't represent
+// a real PID and so it should not be displayed to the user.
+inline bool should_extract_xid(int64_t xid)
+{
+	return xid >= -1 && xid <= UINT32_MAX;
+}
+
 uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings)
 {
 	*len = 0;
@@ -2113,9 +2166,17 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 	switch(m_field_id)
 	{
 	case TYPE_TID:
-		m_u64val = evt->get_tid();
-		RETURN_EXTRACT_VAR(m_u64val);
+		m_s64val = evt->get_tid();
+		if (!should_extract_xid(m_s64val))
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_VAR(m_s64val);
 	case TYPE_PID:
+		if (!should_extract_xid(tinfo->m_pid))
+		{
+			return NULL;
+		}
 		RETURN_EXTRACT_VAR(tinfo->m_pid);
 	case TYPE_SID:
 		RETURN_EXTRACT_VAR(tinfo->m_sid);
@@ -2296,6 +2357,10 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 	case TYPE_PPID:
 		if(tinfo->is_main_thread())
 		{
+			if (!should_extract_xid(tinfo->m_ptid))
+			{
+				return NULL;
+			}
 			RETURN_EXTRACT_VAR(tinfo->m_ptid);
 		}
 		else
@@ -2304,6 +2369,10 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 
 			if(mt != NULL)
 			{
+				if (!should_extract_xid(mt->m_ptid))
+				{
+					return NULL;
+				}
 				RETURN_EXTRACT_VAR(mt->m_ptid);
 			}
 			else
@@ -2371,7 +2440,11 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 					return NULL;
 				}
 			}
-
+			
+			if (!should_extract_xid(mt->m_pid))
+			{
+				return NULL;
+			}
 			RETURN_EXTRACT_VAR(mt->m_pid);
 		}
 	case TYPE_ANAME:
@@ -2526,9 +2599,10 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 	case TYPE_CGROUPS:
 		{
 			m_tstr.clear();
+			auto cgroups = tinfo->cgroups();
 
 			uint32_t j;
-			uint32_t nargs = (uint32_t)tinfo->m_cgroups.size();
+			uint32_t nargs = (uint32_t)cgroups.size();
 
 			if(nargs == 0)
 			{
@@ -2537,9 +2611,9 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 
 			for(j = 0; j < nargs; j++)
 			{
-				m_tstr += tinfo->m_cgroups[j].first;
+				m_tstr += cgroups[j].first;
 				m_tstr += "=";
-				m_tstr += tinfo->m_cgroups[j].second;
+				m_tstr += cgroups[j].second;
 				if(j < nargs - 1)
 				{
 					m_tstr += ' ';
@@ -2550,7 +2624,8 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 		}
 	case TYPE_CGROUP:
 		{
-			uint32_t nargs = (uint32_t)tinfo->m_cgroups.size();
+			auto cgroups = tinfo->cgroups();
+			uint32_t nargs = (uint32_t)cgroups.size();
 
 			if(nargs == 0)
 			{
@@ -2559,9 +2634,9 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 
 			for(uint32_t j = 0; j < nargs; j++)
 			{
-				if(tinfo->m_cgroups[j].first == m_argname)
+				if(cgroups[j].first == m_argname)
 				{
-					m_tstr = tinfo->m_cgroups[j].second;
+					m_tstr = cgroups[j].second;
 					RETURN_EXTRACT_STRING(m_tstr);
 				}
 			}
@@ -2661,6 +2736,47 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 	case TYPE_IS_EXE_WRITABLE:
 		m_tbool = tinfo->m_exe_writable;
 		RETURN_EXTRACT_VAR(m_tbool);
+	case TYPE_CAP_PERMITTED:
+		m_tstr = sinsp_utils::caps_to_string(tinfo->m_cap_permitted);
+		RETURN_EXTRACT_STRING(m_tstr);
+	case TYPE_CAP_INHERITABLE:
+		m_tstr = sinsp_utils::caps_to_string(tinfo->m_cap_inheritable);
+		RETURN_EXTRACT_STRING(m_tstr);
+	case TYPE_CAP_EFFECTIVE:
+		m_tstr = sinsp_utils::caps_to_string(tinfo->m_cap_effective);
+		RETURN_EXTRACT_STRING(m_tstr);
+	case TYPE_CMDNARGS:
+		{
+			m_u64val = (uint32_t)tinfo->m_args.size();
+			RETURN_EXTRACT_VAR(m_u64val);
+		}
+	case TYPE_CMDLENARGS:
+		{
+			m_u64val = 0;
+			uint32_t j;
+			uint32_t nargs = (uint32_t)tinfo->m_args.size();
+
+			for(j = 0; j < nargs; j++)
+			{
+				m_u64val += tinfo->m_args[j].length();
+
+			}
+			RETURN_EXTRACT_VAR(m_u64val);
+		}
+	case TYPE_PVPID:
+		{
+			sinsp_threadinfo* ptinfo =
+				m_inspector->get_thread_ref(tinfo->m_ptid, false, true).get();
+
+			if(ptinfo != NULL)
+			{
+				RETURN_EXTRACT_VAR(ptinfo->m_vpid);
+			}
+			else
+			{
+				return NULL;
+			}
+		}
 	default:
 		ASSERT(false);
 		return NULL;
@@ -2861,9 +2977,7 @@ Json::Value sinsp_filter_check_gen_event::extract_as_js(sinsp_evt *evt, OUT uint
 uint8_t* sinsp_filter_check_gen_event::extract(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings)
 {
 
-	std::shared_ptr<sinsp_plugin> plugin;
-	sinsp_source_plugin *splugin;
-	sinsp_evt_param *parinfo;
+	std::shared_ptr<sinsp_plugin_cap_sourcing> plugin;
 
 	*len = 0;
 	switch(m_field_id)
@@ -2913,7 +3027,7 @@ uint8_t* sinsp_filter_check_gen_event::extract(sinsp_evt *evt, OUT uint32_t* len
 		RETURN_EXTRACT_VAR(m_u64val);
 	case TYPE_PLUGINNAME:
 	case TYPE_PLUGININFO:
-		plugin = m_inspector->get_plugin_by_evt(*evt);
+		plugin = m_inspector->get_plugin_manager()->plugin_by_evt(evt);
 		if (plugin == nullptr)
 		{
 			return NULL;
@@ -2925,9 +3039,7 @@ uint8_t* sinsp_filter_check_gen_event::extract(sinsp_evt *evt, OUT uint32_t* len
 		}
 		else
 		{
-			parinfo = evt->get_param(1);
-			splugin = static_cast<sinsp_source_plugin *>(plugin.get());
-			m_strstorage = splugin->event_to_string((const uint8_t *) parinfo->m_val, parinfo->m_len);
+			m_strstorage = plugin->event_to_string(evt);
 		}
 
 		RETURN_EXTRACT_STRING(m_strstorage);
@@ -2952,13 +3064,13 @@ const filtercheck_field_info sinsp_filter_check_event_fields[] =
 	{PT_CHARBUF, EPF_PRINT_ONLY, PF_NA, "evt.outputtime", "Output Time", "this depends on -t param, default is %evt.time ('h')."},
 	{PT_CHARBUF, EPF_NONE, PF_DIR, "evt.dir", "Direction", "event direction can be either '>' for enter events or '<' for exit events."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.type", "Type", "The name of the event (e.g. 'open')."},
-	{PT_UINT32, EPF_REQUIRES_ARGUMENT, PF_NA, "evt.type.is", "Type Is", "allows one to specify an event type, and returns 1 for events that are of that type. For example, evt.type.is.open returns 1 for open events, 0 for any other event."},
+	{PT_UINT32, EPF_ARG_REQUIRED, PF_NA, "evt.type.is", "Type Is", "allows one to specify an event type, and returns 1 for events that are of that type. For example, evt.type.is.open returns 1 for open events, 0 for any other event."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "syscall.type", "Syscall Type", "For system call events, the name of the system call (e.g. 'open'). Unset for other events (e.g. switch or internal events). Use this field instead of evt.type if you need to make sure that the filtered/printed value is actually a system call."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.category", "Category", "The event category. Example values are 'file' (for file operations like open and close), 'net' (for network operations like socket and bind), memory (for things like brk or mmap), and so on."},
 	{PT_INT16, EPF_NONE, PF_ID, "evt.cpu", "CPU Number", "number of the CPU where this event happened."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.args", "Arguments", "all the event arguments, aggregated into a single string."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evt.arg", "Argument", "one of the event arguments specified by name or by number. Some events (e.g. return codes or FDs) will be converted into a text representation when possible. E.g. 'evt.arg.fd' or 'evt.arg[0]'."},
-	{PT_DYN, EPF_REQUIRES_ARGUMENT, PF_NA, "evt.rawarg", "Raw Argument", "one of the event arguments specified by name. E.g. 'evt.rawarg.fd'."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evt.arg", "Argument", "one of the event arguments specified by name or by number. Some events (e.g. return codes or FDs) will be converted into a text representation when possible. E.g. 'evt.arg.fd' or 'evt.arg[0]'."},
+	{PT_DYN, EPF_ARG_REQUIRED, PF_NA, "evt.rawarg", "Raw Argument", "one of the event arguments specified by name. E.g. 'evt.rawarg.fd'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.info", "Information", "for most events, this field returns the same value as evt.args. However, for some events (like writes to /dev/log) it provides higher level information coming from decoding the arguments."},
 	{PT_BYTEBUF, EPF_NONE, PF_NA, "evt.buffer", "Buffer", "the binary data buffer for events that have one, like read(), recvfrom(), etc. Use this field in filters with 'contains' to search into I/O data buffers."},
 	{PT_UINT64, EPF_NONE, PF_DEC, "evt.buflen", "Buffer Length", "the length of the binary data buffer for events that have one, like read(), recvfrom(), etc."},
@@ -2981,8 +3093,8 @@ const filtercheck_field_info sinsp_filter_check_event_fields[] =
 	{PT_UINT32, EPF_NONE, PF_DEC, "evt.count.exit", "Exit Count", "This filter field returns 1 for exit events, and can be used to count single events from inside chisels."},
 	{PT_UINT32, EPF_TABLE_ONLY, PF_DEC, "evt.count.procinfo", "Procinfo Count", "This filter field returns 1 for procinfo events generated by process main threads, and can be used to count processes from inside views."},
 	{PT_UINT32, EPF_TABLE_ONLY, PF_DEC, "evt.count.threadinfo", "Thread Info Count", "This filter field returns 1 for procinfo events, and can be used to count processes from inside views."},
-	{PT_UINT64, (filtercheck_field_flags) (EPF_FILTER_ONLY | EPF_REQUIRES_ARGUMENT), PF_DEC, "evt.around", "Around Interval", "Accepts the event if it's around the specified time interval. The syntax is evt.around[T]=D, where T is the value returned by %evt.rawtime for the event and D is a delta in milliseconds. For example, evt.around[1404996934793590564]=1000 will return the events with timestamp with one second before the timestamp and one second after it, for a total of two seconds of capture."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evt.abspath", "Absolute Path", "Absolute path calculated from dirfd and name during syscalls like renameat and symlinkat. Use 'evt.abspath.src' or 'evt.abspath.dst' for syscalls that support multiple paths."},
+	{PT_UINT64, (filtercheck_field_flags) (EPF_FILTER_ONLY | EPF_ARG_REQUIRED), PF_DEC, "evt.around", "Around Interval", "Accepts the event if it's around the specified time interval. The syntax is evt.around[T]=D, where T is the value returned by %evt.rawtime for the event and D is a delta in milliseconds. For example, evt.around[1404996934793590564]=1000 will return the events with timestamp with one second before the timestamp and one second after it, for a total of two seconds of capture."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evt.abspath", "Absolute Path", "Absolute path calculated from dirfd and name during syscalls like renameat and symlinkat. Use 'evt.abspath.src' or 'evt.abspath.dst' for syscalls that support multiple paths."},
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "evt.buflen.in", "Input Buffer Length", "the length of the binary data buffer, but only for input I/O events."},
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "evt.buflen.out", "Output Buffer Length", "the length of the binary data buffer, but only for output I/O events."},
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "evt.buflen.file", "File Buffer Length", "the length of the binary data buffer, but only for file I/O events."},
@@ -2991,8 +3103,8 @@ const filtercheck_field_info sinsp_filter_check_event_fields[] =
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "evt.buflen.net", "Network Buffer Length", "the length of the binary data buffer, but only for network I/O events."},
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "evt.buflen.net.in", "Network Input Buffer Length", "the length of the binary data buffer, but only for input network I/O events."},
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "evt.buflen.net.out", "Network Output Buffer Length", "the length of the binary data buffer, but only for output network I/O events."},
-	{PT_BOOL, EPF_NONE, PF_NA, "evt.is_open_read", "Is Opened For Reading", "'true' for open/openat/openat2 events where the path was opened for reading"},
-	{PT_BOOL, EPF_NONE, PF_NA, "evt.is_open_write", "Is Opened For Writing", "'true' for open/openat/openat2 events where the path was opened for writing"},
+	{PT_BOOL, EPF_NONE, PF_NA, "evt.is_open_read", "Is Opened For Reading", "'true' for open/openat/openat2/open_by_handle_at events where the path was opened for reading"},
+	{PT_BOOL, EPF_NONE, PF_NA, "evt.is_open_write", "Is Opened For Writing", "'true' for open/openat/openat2/open_by_handle_at events where the path was opened for writing"},
 	{PT_CHARBUF, EPF_TABLE_ONLY, PF_NA, "evt.infra.docker.name", "Docker Name", "for docker infrastructure events, the name of the event."},
 	{PT_CHARBUF, EPF_TABLE_ONLY, PF_NA, "evt.infra.docker.container.id", "Docker ID", "for docker infrastructure events, the id of the impacted container."},
 	{PT_CHARBUF, EPF_TABLE_ONLY, PF_NA, "evt.infra.docker.container.name", "Container Name", "for docker infrastructure events, the name of the impacted container."},
@@ -3143,15 +3255,14 @@ int32_t sinsp_filter_check_event::parse_field_name(const char* str, bool alloc_s
 	//
 	// A couple of fields are handled in a custom way
 	//
-	if(string(val, 0, sizeof("evt.arg") - 1) == "evt.arg" &&
-		string(val, 0, sizeof("evt.args") - 1) != "evt.args")
+	if(STR_MATCH("evt.arg")  && !STR_MATCH("evt.args"))
 	{
 		m_field_id = TYPE_ARGSTR;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("evt.arg", val, NULL);
 	}
-	else if(string(val, 0, sizeof("evt.rawarg") - 1) == "evt.rawarg")
+	else if(STR_MATCH("evt.rawarg"))
 	{
 		m_field_id = TYPE_ARGRAW;
 		m_customfield = m_info.m_fields[m_field_id];
@@ -3161,18 +3272,18 @@ int32_t sinsp_filter_check_event::parse_field_name(const char* str, bool alloc_s
 
 		m_customfield.m_type = m_arginfo->type;
 	}
-	else if(string(val, 0, sizeof("evt.around") - 1) == "evt.around")
+	else if(STR_MATCH("evt.around"))
 	{
 		m_field_id = TYPE_AROUND;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("evt.around", val, NULL);
 	}
-	else if(string(val, 0, sizeof("evt.latency") - 1) == "evt.latency" ||
-		string(val, 0, sizeof("evt.latency.s") - 1) == "evt.latency.s" ||
-		string(val, 0, sizeof("evt.latency.ns") - 1) == "evt.latency.ns" ||
-		string(val, 0, sizeof("evt.latency.quantized") - 1) == "evt.latency.quantized" ||
-		string(val, 0, sizeof("evt.latency.human") - 1) == "evt.latency.human")
+	else if(STR_MATCH("evt.latency") ||
+		STR_MATCH("evt.latency.s") ||
+		STR_MATCH("evt.latency.ns") ||
+		STR_MATCH("evt.latency.quantized") ||
+		STR_MATCH("evt.latency.human"))
 	{
 		//
 		// These fields need to store the previous event type in the thread state
@@ -3184,17 +3295,17 @@ int32_t sinsp_filter_check_event::parse_field_name(const char* str, bool alloc_s
 
 		res = sinsp_filter_check::parse_field_name(str, alloc_state, needed_for_filtering);
 	}
-	else if(string(val, 0, sizeof("evt.abspath") - 1) == "evt.abspath")
+	else if(STR_MATCH("evt.abspath"))
 	{
 		m_field_id = TYPE_ABSPATH;
 		m_field = &m_info.m_fields[m_field_id];
 
-		if(string(val, 0, sizeof("evt.abspath.src") - 1) == "evt.abspath.src")
+		if(STR_MATCH("evt.abspath.src"))
 		{
 			m_argid = 1;
 			res = sizeof("evt.abspath.src") - 1;
 		}
-		else if(string(val, 0, sizeof("evt.abspath.dst") - 1) == "evt.abspath.dst")
+		else if(STR_MATCH("evt.abspath.dst"))
 		{
 			m_argid = 2;
 			res = sizeof("evt.abspath.dst") - 1;
@@ -3205,7 +3316,7 @@ int32_t sinsp_filter_check_event::parse_field_name(const char* str, bool alloc_s
 			res = sizeof("evt.abspath") - 1;
 		}
 	}
-	else if(string(val, 0, sizeof("evt.type.is") - 1) == "evt.type.is")
+	else if(STR_MATCH("evt.type.is"))
 	{
 		m_field_id = TYPE_TYPE_IS;
 		m_field = &m_info.m_fields[m_field_id];
@@ -3242,8 +3353,6 @@ size_t sinsp_filter_check_event::parse_filter_value(const char* str, uint32_t le
 
 void sinsp_filter_check_event::validate_filter_value(const char* str, uint32_t len)
 {
-	string val(str);
-
 	if(m_field_id == TYPE_TYPE)
 	{
 		sinsp_evttables* einfo = m_inspector->get_event_info_tables();
@@ -3346,6 +3455,32 @@ uint8_t *sinsp_filter_check_event::extract_abspath(sinsp_evt *evt, OUT uint32_t 
 	{
 		dirfdarg = "dirfd";
 		patharg = "name";
+	}
+	else if(etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X)
+	{
+		int fd = 0;
+		char fullname[SCAP_MAX_PATH_SIZE];
+
+		//
+		// We can extract the file path only in case of a successful file opening (fd>0).
+		//
+		parinfo = evt->get_param(0);
+		ASSERT(parinfo->m_len == sizeof(int64_t));
+		fd = *(int64_t *)parinfo->m_val;
+
+		if(fd>0)
+		{
+			//
+			// Get the file path directly from the ring buffer.
+			//
+			parinfo = evt->get_param(3);
+
+			sinsp_utils::concatenate_paths(fullname, SCAP_MAX_PATH_SIZE, "", 0,
+				parinfo->m_val, parinfo->m_len, m_inspector->m_is_windows);
+
+			m_strstorage = fullname;
+			RETURN_EXTRACT_STRING(m_strstorage);
+		}
 	}
 	else if(etype == PPME_SYSCALL_LINKAT_E || etype == PPME_SYSCALL_LINKAT_2_X)
 	{
@@ -3555,7 +3690,7 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 
 			if(evt->m_tinfo != NULL)
 			{
-				ppm_event_category ecat = evt->get_info_category();
+				ppm_event_category ecat = evt->get_category();
 				if(ecat & EC_INTERNAL)
 				{
 					return NULL;
@@ -3572,7 +3707,7 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 
 			if(evt->m_tinfo != NULL)
 			{
-				ppm_event_category ecat = evt->get_info_category();
+				ppm_event_category ecat = evt->get_category();
 				if(ecat & EC_INTERNAL)
 				{
 					return NULL;
@@ -3596,7 +3731,7 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 
 			if(evt->m_tinfo != NULL)
 			{
-				ppm_event_category ecat = evt->get_info_category();
+				ppm_event_category ecat = evt->get_category();
 				if(ecat & EC_INTERNAL)
 				{
 					return NULL;
@@ -3620,7 +3755,7 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 		{
 			if(evt->m_tinfo != NULL)
 			{
-				ppm_event_category ecat = evt->get_info_category();
+				ppm_event_category ecat = evt->get_category();
 				if(ecat & EC_INTERNAL)
 				{
 					return NULL;
@@ -3786,10 +3921,7 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 		{
 			uint8_t* evname;
 			uint16_t etype = evt->m_pevt->type;
-			enum ppm_event_flags flags = g_infotables.m_event_info[etype].flags;
-
-			if(etype == PPME_SCHEDSWITCH_6_E ||
-				(flags & EC_INTERNAL) || (flags & EF_SKIPPARSERESET))
+			if(!sinsp::is_syscall_event(etype))
 			{
 				return NULL;
 			}
@@ -4073,25 +4205,27 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 				if((evt->get_info_flags() & EF_CREATES_FD) && PPME_IS_EXIT(evt->get_type()))
 				{
 					pi = evt->get_param_value_raw("fd");
-
-					int64_t res = *(int64_t*)pi->m_val;
-
-					if(res >= 0)
+					if (pi)
 					{
-						RETURN_EXTRACT_CSTR("SUCCESS");
-					}
-					else
-					{
-						argstr = evt->get_param_value_str("fd", &resolved_argstr);
-						ASSERT(resolved_argstr != NULL && resolved_argstr[0] != 0);
+						int64_t res = *(int64_t*)pi->m_val;
 
-						if(resolved_argstr != NULL && resolved_argstr[0] != 0)
+						if(res >= 0)
 						{
-							RETURN_EXTRACT_CSTR(resolved_argstr);
+							RETURN_EXTRACT_CSTR("SUCCESS");
 						}
-						else if(argstr != NULL)
+						else
 						{
-							RETURN_EXTRACT_CSTR(argstr);
+							argstr = evt->get_param_value_str("fd", &resolved_argstr);
+							ASSERT(resolved_argstr != NULL && resolved_argstr[0] != 0);
+
+							if(resolved_argstr != NULL && resolved_argstr[0] != 0)
+							{
+								RETURN_EXTRACT_CSTR(resolved_argstr);
+							}
+							else if(argstr != NULL)
+							{
+								RETURN_EXTRACT_CSTR(argstr);
+							}
 						}
 					}
 				}
@@ -4273,7 +4407,8 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 					etype == PPME_SYSCALL_CREAT_X ||
 					etype == PPME_SYSCALL_OPENAT_X ||
 					etype == PPME_SYSCALL_OPENAT_2_X ||
-					etype == PPME_SYSCALL_OPENAT2_X)
+					etype == PPME_SYSCALL_OPENAT2_X ||
+					etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X)
 				{
 					return extract_error_count(evt, len);
 				}
@@ -4350,6 +4485,7 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 					etype == PPME_SYSCALL_OPENAT_X ||
 					etype == PPME_SYSCALL_OPENAT_2_X ||
 					etype == PPME_SYSCALL_OPENAT2_X ||
+					etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X ||
 					etype == PPME_SOCKET_ACCEPT_X ||
 					etype == PPME_SOCKET_ACCEPT_5_X ||
 					etype == PPME_SOCKET_ACCEPT4_X ||
@@ -4498,7 +4634,8 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 			if(etype == PPME_SYSCALL_OPEN_X ||
 			   etype == PPME_SYSCALL_OPENAT_E ||
 			   etype == PPME_SYSCALL_OPENAT_2_X ||
-			   etype == PPME_SYSCALL_OPENAT2_X)
+			   etype == PPME_SYSCALL_OPENAT2_X ||
+			   etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X)
 			{
 				bool is_new_version = etype == PPME_SYSCALL_OPENAT_2_X || etype == PPME_SYSCALL_OPENAT2_X;
 				// For both OPEN_X and OPENAT_E,
@@ -4521,8 +4658,9 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 				{
 					m_u32val = 1;
 				}
-
-				if(m_field_id == TYPE_ISOPEN_EXEC && (flags & (PPM_O_TMPFILE | PPM_O_CREAT)))
+				
+				/* `open_by_handle_at` exit event has no `mode` parameter. */
+				if(m_field_id == TYPE_ISOPEN_EXEC && (flags & (PPM_O_TMPFILE | PPM_O_CREAT) && etype != PPME_SYSCALL_OPEN_BY_HANDLE_AT_X))
 				{
 					parinfo = evt->get_param(is_new_version ? 4 : 3);
 					ASSERT(parinfo->m_len == sizeof(uint32_t));
@@ -4623,80 +4761,6 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 	return NULL;
 }
 
-const std::set<uint16_t> &sinsp_filter_check_event::evttypes()
-{
-	bool should_match = true;
-
-	if(m_field_id == TYPE_TYPE)
-	{
-		// The only meaningful comparison operators for this
-		// filter check should be direct comparisons and not
-		// LT/GE/CONTAINS/etc.
-		if(!(m_cmpop == CO_EQ || m_cmpop == CO_NE || m_cmpop == CO_IN))
-		{
-			m_event_types = possible_evttypes();
-			return m_event_types;
-		}
-
-		// If the comparison operator is !=, we need to invert
-		// the set. "not" is handled in
-		// gen_event_filter_expression::evttypes().
-		if(m_cmpop == CO_NE)
-		{
-			should_match = false;
-		}
-	}
-	else
-	{
-		// Should run for all event types
-		m_event_types = possible_evttypes();
-		return m_event_types;
-	}
-
-	// If here, we know we can find a more specific set of event types.
-	m_event_types.clear();
-
-	sinsp_evttables* einfo = m_inspector->get_event_info_tables();
-	const struct ppm_event_info* etable = einfo->m_event_info;
-
-	// This skips PPME_EVENT_GENERIC_{E,X} as the logical
-	// operators/inverse don't work for these values.
-	for(uint32_t i = 2; i < PPM_EVENT_MAX; i++)
-	{
-		// Skip "old" event versions that have been replaced
-		// by newer event versions, or events that are unused.
-		if(etable[i].flags & (EF_OLD_VERSION | EF_UNUSED))
-		{
-			continue;
-		}
-
-		// The values are held as strings, so we need to
-		// convert them back to numbers.
-		bool found = false;
-		for (uint16_t j=0; j < m_val_storages.size(); j++)
-		{
-			std::string evttype_str((char *) filter_value_p(j));
-
-			if(etable[i].name == evttype_str)
-			{
-				found = true;
-				break;
-			}
-		}
-
-		// We add to m_event_types if:
-		//  - was found and should_match == true, or
-		//  - was not found and should_match == false
-		// so found == should_match
-		if(found == should_match)
-		{
-			m_event_types.insert(i);
-		}
-	}
-
-	return m_event_types;
-}
-
 bool sinsp_filter_check_event::compare(sinsp_evt *evt)
 {
 	bool res;
@@ -4707,6 +4771,8 @@ bool sinsp_filter_check_event::compare(sinsp_evt *evt)
 	{
 		uint32_t len;
 		bool sanitize_strings = false;
+		// note: this uses the single-value extract because this filtercheck
+		// class does not support multi-valued extraction
 		uint8_t* extracted_val = extract(evt, &len, sanitize_strings);
 
 		if(extracted_val == NULL)
@@ -4779,44 +4845,41 @@ uint8_t* sinsp_filter_check_user::extract(sinsp_evt *evt, OUT uint32_t* len, boo
 {
 	*len = 0;
 	sinsp_threadinfo* tinfo = evt->get_thread_info();
-	scap_userinfo* uinfo = nullptr;
 
 	if(tinfo == NULL)
 	{
 		return NULL;
 	}
 
-	if(m_field_id != TYPE_UID && m_field_id != TYPE_LOGINUID && m_field_id != TYPE_LOGINNAME)
+	// For container events, use the user from the container metadata instead.
+	if(m_field_id == TYPE_NAME &&
+	   (evt->get_type() == PPME_CONTAINER_JSON_E || evt->get_type() == PPME_CONTAINER_JSON_2_E))
 	{
-		ASSERT(m_inspector != NULL);
-		uinfo = m_inspector->get_user(tinfo->m_uid);
-		ASSERT(uinfo != NULL);
-		if(uinfo == NULL)
+		const sinsp_container_info::ptr_t container_info =
+			m_inspector->m_container_manager.get_container(tinfo->m_container_id);
+
+		if(!container_info)
 		{
 			return NULL;
 		}
+
+		RETURN_EXTRACT_STRING(container_info->m_container_user);
 	}
 
 	switch(m_field_id)
 	{
 	case TYPE_UID:
-		RETURN_EXTRACT_VAR(tinfo->m_uid);
+		RETURN_EXTRACT_VAR(tinfo->m_user.uid);
 	case TYPE_NAME:
-		RETURN_EXTRACT_CSTR(uinfo->name);
+		RETURN_EXTRACT_CSTR(tinfo->m_user.name);
 	case TYPE_HOMEDIR:
-		RETURN_EXTRACT_CSTR(uinfo->homedir);
+		RETURN_EXTRACT_CSTR(tinfo->m_user.homedir);
 	case TYPE_SHELL:
-		RETURN_EXTRACT_CSTR(uinfo->shell);
+		RETURN_EXTRACT_CSTR(tinfo->m_user.shell);
 	case TYPE_LOGINUID:
-		RETURN_EXTRACT_VAR(tinfo->m_loginuid);
+		RETURN_EXTRACT_VAR(tinfo->m_loginuser.uid);
 	case TYPE_LOGINNAME:
-		ASSERT(m_inspector != NULL);
-		uinfo = m_inspector->get_user(tinfo->m_loginuid);
-		if(uinfo == NULL)
-		{
-			return NULL;
-		}
-		RETURN_EXTRACT_CSTR(uinfo->name);
+		RETURN_EXTRACT_CSTR(tinfo->m_loginuser.name);
 	default:
 		ASSERT(false);
 		break;
@@ -4830,7 +4893,7 @@ uint8_t* sinsp_filter_check_user::extract(sinsp_evt *evt, OUT uint32_t* len, boo
 ///////////////////////////////////////////////////////////////////////////////
 const filtercheck_field_info sinsp_filter_check_group_fields[] =
 {
-	{PT_UINT64, EPF_NONE, PF_ID, "group.gid", "Group ID", "group ID."},
+	{PT_UINT32, EPF_NONE, PF_ID, "group.gid", "Group ID", "group ID."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "group.name", "Group Name", "group name."},
 };
 
@@ -4861,19 +4924,9 @@ uint8_t* sinsp_filter_check_group::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 	switch(m_field_id)
 	{
 	case TYPE_GID:
-		RETURN_EXTRACT_VAR(tinfo->m_gid);
+		RETURN_EXTRACT_VAR(tinfo->m_group.gid);
 	case TYPE_NAME:
-		{
-			unordered_map<uint32_t, scap_groupinfo*>::iterator it;
-
-			ASSERT(m_inspector != NULL);
-			auto ginfo = m_inspector->get_group(tinfo->m_gid);
-			if (ginfo == NULL)
-			{
-				return NULL;
-			}
-			RETURN_EXTRACT_CSTR(ginfo->name);
-		}
+		RETURN_EXTRACT_CSTR(tinfo->m_group.name);
 	default:
 		ASSERT(false);
 		break;
@@ -4892,19 +4945,19 @@ const filtercheck_field_info sinsp_filter_check_tracer_fields[] =
 	{PT_UINT32, EPF_NONE, PF_DEC, "span.ntags", "Tag Count", "number of tags that this span has."},
 	{PT_UINT32, EPF_NONE, PF_DEC, "span.nargs", "Argument Count", "number of arguments that this span has."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "span.tags", "Tags", "dot-separated list of all of the span's tags."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "span.tag", "Tag", "one of the span's tags, specified by 0-based offset, e.g. 'span.tag[1]'. You can use a negative offset to pick elements from the end of the tag list. For example, 'span.tag[-1]' returns the last tag."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "span.tag", "Tag", "one of the span's tags, specified by 0-based offset, e.g. 'span.tag[1]'. You can use a negative offset to pick elements from the end of the tag list. For example, 'span.tag[-1]' returns the last tag."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "span.args", "Arguments", "comma-separated list of the span's arguments." },
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "span.arg", "Argument", "one of the span arguments, specified by name or by 0-based offset. E.g. 'span.arg.xxx' or 'span.arg[1]'. You can use a negative offset to pick elements from the end of the tag list. For example, 'span.arg[-1]' returns the last argument." },
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "span.arg", "Argument", "one of the span arguments, specified by name or by 0-based offset. E.g. 'span.arg.xxx' or 'span.arg[1]'. You can use a negative offset to pick elements from the end of the tag list. For example, 'span.arg[-1]' returns the last argument." },
 	{PT_CHARBUF, EPF_NONE, PF_NA, "span.enterargs", "Enter Arguments", "comma-separated list of the span's enter tracer event arguments. For enter tracers, this is the same as evt.args. For exit tracers, this is the evt.args of the corresponding enter tracer." },
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "span.enterarg", "Enter Argument", "one of the span's enter arguments, specified by name or by 0-based offset. For enter tracer events, this is the same as evt.arg. For exit tracer events, this is the evt.arg of the corresponding enter event." },
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "span.enterarg", "Enter Argument", "one of the span's enter arguments, specified by name or by 0-based offset. For enter tracer events, this is the same as evt.arg. For exit tracer events, this is the evt.arg of the corresponding enter event." },
 	{PT_RELTIME, EPF_NONE, PF_DEC, "span.duration", "Duration", "delta between this span's exit tracer event and the enter tracer event."},
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "span.duration.quantized", "Quantized Duration", "10-base log of the delta between an exit tracer event and the correspondent enter event."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "span.duration.human", "Human-Readable Duration", "delta between this span's exit tracer event and the enter event, as a human readable string (e.g. 10.3ms)."},
-	{PT_RELTIME, (filtercheck_field_flags) (EPF_TABLE_ONLY | EPF_REQUIRES_ARGUMENT), PF_DEC, "span.duration.fortag", "Duration For Tag", "duration of the span if the number of tags matches the field argument, otherwise 0. For example, span.duration.fortag[1] returns the duration of all the spans with 1 tag, and zero for all the other ones."},
+	{PT_RELTIME, (filtercheck_field_flags) (EPF_TABLE_ONLY | EPF_ARG_REQUIRED), PF_DEC, "span.duration.fortag", "Duration For Tag", "duration of the span if the number of tags matches the field argument, otherwise 0. For example, span.duration.fortag[1] returns the duration of all the spans with 1 tag, and zero for all the other ones."},
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "span.count", "Span Count", "1 for span exit events."},
-	{PT_UINT64, (filtercheck_field_flags) (EPF_TABLE_ONLY | EPF_REQUIRES_ARGUMENT), PF_DEC, "span.count.fortag", "Count For Tag", "1 if the span's number of tags matches the field argument, and zero for all the other ones."},
-	{PT_UINT64, (filtercheck_field_flags) (EPF_TABLE_ONLY | EPF_REQUIRES_ARGUMENT), PF_DEC, "span.childcount.fortag", "Child Count For Tag", "1 if the span's number of tags is greater than the field argument, and zero for all the other ones."},
-	{PT_CHARBUF, (filtercheck_field_flags) (EPF_TABLE_ONLY | EPF_REQUIRES_ARGUMENT), PF_NA, "span.idtag", "List View ID", "id used by the span list view."},
+	{PT_UINT64, (filtercheck_field_flags) (EPF_TABLE_ONLY | EPF_ARG_REQUIRED), PF_DEC, "span.count.fortag", "Count For Tag", "1 if the span's number of tags matches the field argument, and zero for all the other ones."},
+	{PT_UINT64, (filtercheck_field_flags) (EPF_TABLE_ONLY | EPF_ARG_REQUIRED), PF_DEC, "span.childcount.fortag", "Child Count For Tag", "1 if the span's number of tags is greater than the field argument, and zero for all the other ones."},
+	{PT_CHARBUF, (filtercheck_field_flags) (EPF_TABLE_ONLY | EPF_ARG_REQUIRED), PF_NA, "span.idtag", "List View ID", "id used by the span list view."},
 	{PT_CHARBUF, EPF_TABLE_ONLY, PF_NA, "span.rawtime", "List View Time", "id used by the span list view."},
 	{PT_CHARBUF, EPF_TABLE_ONLY, PF_NA, "span.rawparenttime", "List View Parent Time", "id used by the span list view."},
 };
@@ -4997,52 +5050,52 @@ int32_t sinsp_filter_check_tracer::parse_field_name(const char* str, bool alloc_
 	//
 	// A couple of fields are handled in a custom way
 	//
-	if(string(val, 0, sizeof("span.tag") - 1) == "span.tag" &&
-		string(val, 0, sizeof("span.tags") - 1) != "span.tags")
+	if(STR_MATCH("span.tag") &&
+		!STR_MATCH("span.tags"))
 	{
 		m_field_id = TYPE_TAG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("span.tag", val, NULL);
 	}
-	else if(string(val, 0, sizeof("span.arg") - 1) == "span.arg" &&
-		string(val, 0, sizeof("span.args") - 1) != "span.args")
+	else if(STR_MATCH("span.arg") &&
+		!STR_MATCH("span.args"))
 	{
 		m_field_id = TYPE_ARG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("span.arg", val, NULL);
 	}
-	else if(string(val, 0, sizeof("span.enterarg") - 1) == "span.enterarg" &&
-		string(val, 0, sizeof("span.enterargs") - 1) != "span.enterargs")
+	else if(STR_MATCH("span.enterarg") &&
+		!STR_MATCH("span.enterargs"))
 	{
 		m_field_id = TYPE_ENTERARG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("span.enterarg", val, NULL);
 	}
-	else if(string(val, 0, sizeof("span.duration.fortag") - 1) == "span.duration.fortag")
+	else if(STR_MATCH("span.duration.fortag"))
 	{
 		m_field_id = TYPE_TAGDURATION;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("span.duration.fortag", val, NULL);
 	}
-	else if(string(val, 0, sizeof("span.count.fortag") - 1) == "span.count.fortag")
+	else if(STR_MATCH("span.count.fortag"))
 	{
 		m_field_id = TYPE_TAGCOUNT;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("span.count.fortag", val, NULL);
 	}
-	else if(string(val, 0, sizeof("span.childcount.fortag") - 1) == "span.childcount.fortag")
+	else if(STR_MATCH("span.childcount.fortag"))
 	{
 		m_field_id = TYPE_TAGCHILDSCOUNT;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("span.childcount.fortag", val, NULL);
 	}
-	else if(string(val, 0, sizeof("span.idtag") - 1) == "span.idtag")
+	else if(STR_MATCH("span.idtag"))
 	{
 		m_field_id = TYPE_IDTAG;
 		m_field = &m_info.m_fields[m_field_id];
@@ -5486,30 +5539,30 @@ const filtercheck_field_info sinsp_filter_check_evtin_fields[] =
 	{ PT_UINT32, EPF_NONE, PF_DEC, "evtin.span.ntags", "In Span Tag Count", "accepts all the events that are between the enter and exit tracers of the spans with the given number of tags and are generated by the same thread that generated the tracers." },
 	{ PT_UINT32, EPF_NONE, PF_DEC, "evtin.span.nargs", "In Span Argument Count", "accepts all the events that are between the enter and exit tracers of the spans with the given number of arguments and are generated by the same thread that generated the tracers." },
 	{ PT_CHARBUF, EPF_NONE, PF_NA, "evtin.span.tags", "In Span Tags", "accepts all the events that are between the enter and exit tracers of the spans with the given tags and are generated by the same thread that generated the tracers." },
-	{ PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evtin.span.tag", "In Span Tag", "accepts all the events that are between the enter and exit tracers of the spans with the given tag and are generated by the same thread that generated the tracers. See the description of span.tag for information about the syntax accepted by this field." },
+	{ PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evtin.span.tag", "In Span Tag", "accepts all the events that are between the enter and exit tracers of the spans with the given tag and are generated by the same thread that generated the tracers. See the description of span.tag for information about the syntax accepted by this field." },
 	{ PT_CHARBUF, EPF_NONE, PF_NA, "evtin.span.args", "In Span Arguments", "accepts all the events that are between the enter and exit tracers of the spans with the given arguments and are generated by the same thread that generated the tracers." },
-	{ PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evtin.span.arg", "In Span Argument", "accepts all the events that are between the enter and exit tracers of the spans with the given argument and are generated by the same thread that generated the tracers. See the description of span.arg for information about the syntax accepted by this field." },
+	{ PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evtin.span.arg", "In Span Argument", "accepts all the events that are between the enter and exit tracers of the spans with the given argument and are generated by the same thread that generated the tracers. See the description of span.arg for information about the syntax accepted by this field." },
 	{ PT_INT64, EPF_NONE, PF_ID, "evtin.span.p.id", "In Parent ID", "same as evtin.span.id, but also accepts events generated by other threads in the same process that produced the span." },
 	{ PT_UINT32, EPF_NONE, PF_DEC, "evtin.span.p.ntags", "In Parent Tag Count", "same as evtin.span.ntags, but also accepts events generated by other threads in the same process that produced the span." },
 	{ PT_UINT32, EPF_NONE, PF_DEC, "evtin.span.p.nargs", "In Parent Argument Count", "same as evtin.span.nargs, but also accepts events generated by other threads in the same process that produced the span." },
 	{ PT_CHARBUF, EPF_NONE, PF_NA, "evtin.span.p.tags", "In Parent Tags", "same as evtin.span.tags, but also accepts events generated by other threads in the same process that produced the span." },
-	{ PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evtin.span.p.tag", "In Parent Tag", "same as evtin.span.tag, but also accepts events generated by other threads in the same process that produced the span." },
+	{ PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evtin.span.p.tag", "In Parent Tag", "same as evtin.span.tag, but also accepts events generated by other threads in the same process that produced the span." },
 	{ PT_CHARBUF, EPF_NONE, PF_NA, "evtin.span.p.args", "In Parent Arguments", "same as evtin.span.args, but also accepts events generated by other threads in the same process that produced the span." },
-	{ PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evtin.span.p.arg", "In Parent Argument", "same as evtin.span.arg, but also accepts events generated by other threads in the same process that produced the span." },
+	{ PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evtin.span.p.arg", "In Parent Argument", "same as evtin.span.arg, but also accepts events generated by other threads in the same process that produced the span." },
 	{ PT_INT64, EPF_NONE, PF_ID, "evtin.span.s.id", "In Script ID", "same as evtin.span.id, but also accepts events generated by the script that produced the span, i.e. by the processes whose parent PID is the same as the one of the process generating the span." },
 	{ PT_UINT32, EPF_NONE, PF_DEC, "evtin.span.s.ntags", "In Script Tag Count", "same as evtin.span.id, but also accepts events generated by the script that produced the span, i.e. by the processes whose parent PID is the same as the one of the process generating the span." },
 	{ PT_UINT32, EPF_NONE, PF_DEC, "evtin.span.s.nargs", "In Script Argument Count", "same as evtin.span.id, but also accepts events generated by the script that produced the span, i.e. by the processes whose parent PID is the same as the one of the process generating the span." },
 	{ PT_CHARBUF, EPF_NONE, PF_NA, "evtin.span.s.tags", "In Script Tags", "same as evtin.span.id, but also accepts events generated by the script that produced the span, i.e. by the processes whose parent PID is the same as the one of the process generating the span." },
-	{ PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evtin.span.s.tag", "In Script Tag", "same as evtin.span.id, but also accepts events generated by the script that produced the span, i.e. by the processes whose parent PID is the same as the one of the process generating the span." },
+	{ PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evtin.span.s.tag", "In Script Tag", "same as evtin.span.id, but also accepts events generated by the script that produced the span, i.e. by the processes whose parent PID is the same as the one of the process generating the span." },
 	{ PT_CHARBUF, EPF_NONE, PF_NA, "evtin.span.s.args", "In Script Arguments", "same as evtin.span.id, but also accepts events generated by the script that produced the span, i.e. by the processes whose parent PID is the same as the one of the process generating the span." },
-	{ PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evtin.span.s.arg", "In Script Argument", "same as evtin.span.id, but also accepts events generated by the script that produced the span, i.e. by the processes whose parent PID is the same as the one of the process generating the span." },
+	{ PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evtin.span.s.arg", "In Script Argument", "same as evtin.span.id, but also accepts events generated by the script that produced the span, i.e. by the processes whose parent PID is the same as the one of the process generating the span." },
 	{ PT_INT64, EPF_NONE, PF_ID, "evtin.span.m.id", "In Machine ID", "same as evtin.span.id, but accepts all the events generated on the machine during the span, including other threads and other processes." },
 	{ PT_UINT32, EPF_NONE, PF_DEC, "evtin.span.m.ntags", "In Machine Tag Count", "same as evtin.span.id, but accepts all the events generated on the machine during the span, including other threads and other processes." },
 	{ PT_UINT32, EPF_NONE, PF_DEC, "evtin.span.m.nargs", "In Machine Argument Count", "same as evtin.span.id, but accepts all the events generated on the machine during the span, including other threads and other processes." },
 	{ PT_CHARBUF, EPF_NONE, PF_NA, "evtin.span.m.tags", "In Machine Tags", "same as evtin.span.id, but accepts all the events generated on the machine during the span, including other threads and other processes." },
-	{ PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evtin.span.m.tag", "In Machine Tag", "same as evtin.span.id, but accepts all the events generated on the machine during the span, including other threads and other processes." },
+	{ PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evtin.span.m.tag", "In Machine Tag", "same as evtin.span.id, but accepts all the events generated on the machine during the span, including other threads and other processes." },
 	{ PT_CHARBUF, EPF_NONE, PF_NA, "evtin.span.m.args", "In Machine Arguments", "same as evtin.span.id, but accepts all the events generated on the machine during the span, including other threads and other processes." },
-	{ PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "evtin.span.m.arg", "In Machine Argument", "same as evtin.span.id, but accepts all the events generated on the machine during the span, including other threads and other processes." },
+	{ PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "evtin.span.m.arg", "In Machine Argument", "same as evtin.span.id, but accepts all the events generated on the machine during the span, including other threads and other processes." },
 };
 
 sinsp_filter_check_evtin::sinsp_filter_check_evtin()
@@ -5596,64 +5649,64 @@ int32_t sinsp_filter_check_evtin::parse_field_name(const char* str, bool alloc_s
 	//
 	// A couple of fields are handled in a custom way
 	//
-	if(string(val, 0, sizeof("evtin.span.tag") - 1) == "evtin.span.tag" &&
-		string(val, 0, sizeof("evtin.span.tags") - 1) != "evtin.span.tags")
+	if(STR_MATCH("evtin.span.tag") &&
+		!STR_MATCH("evtin.span.tags"))
 	{
 		m_field_id = TYPE_TAG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("evtin.span.tag", val);
 	}
-	else if(string(val, 0, sizeof("evtin.span.arg") - 1) == "evtin.span.arg" &&
-		string(val, 0, sizeof("evtin.span.args") - 1) != "evtin.span.args")
+	else if(STR_MATCH("evtin.span.arg") &&
+		!STR_MATCH("evtin.span.args"))
 	{
 		m_field_id = TYPE_ARG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("evtin.span.arg", val);
 	}
-	else if(string(val, 0, sizeof("evtin.span.p.tag") - 1) == "evtin.span.p.tag" &&
-		string(val, 0, sizeof("evtin.span.p.tags") - 1) != "evtin.span.p.tags")
+	else if(STR_MATCH("evtin.span.p.tag") &&
+		!STR_MATCH("evtin.span.p.tags"))
 	{
 		m_field_id = TYPE_P_TAG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("evtin.span.p.tag", val);
 	}
-	else if(string(val, 0, sizeof("evtin.span.p.arg") - 1) == "evtin.span.p.arg" &&
-		string(val, 0, sizeof("evtin.span.p.args") - 1) != "evtin.span.p.args")
+	else if(STR_MATCH("evtin.span.p.arg") &&
+		!STR_MATCH("evtin.span.p.args"))
 	{
 		m_field_id = TYPE_P_ARG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("evtin.span.p.arg", val);
 	}
-	else if(string(val, 0, sizeof("evtin.span.s.tag") - 1) == "evtin.span.s.tag" &&
-		string(val, 0, sizeof("evtin.span.s.tags") - 1) != "evtin.span.s.tags")
+	else if(STR_MATCH("evtin.span.s.tag") &&
+		!STR_MATCH("evtin.span.s.tags"))
 	{
 		m_field_id = TYPE_S_TAG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("evtin.span.s.tag", val);
 	}
-	else if(string(val, 0, sizeof("evtin.span.s.arg") - 1) == "evtin.span.s.arg" &&
-		string(val, 0, sizeof("evtin.span.s.args") - 1) != "evtin.span.s.args")
+	else if(STR_MATCH("evtin.span.s.arg") &&
+		!STR_MATCH("evtin.span.s.args"))
 	{
 		m_field_id = TYPE_S_ARG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("evtin.span.s.arg", val);
 	}
-	else if(string(val, 0, sizeof("evtin.span.m.tag") - 1) == "evtin.span.m.tag" &&
-		string(val, 0, sizeof("evtin.span.m.tags") - 1) != "evtin.span.m.tags")
+	else if(STR_MATCH("evtin.span.m.tag") &&
+		!STR_MATCH("evtin.span.m.tags"))
 	{
 		m_field_id = TYPE_M_TAG;
 		m_field = &m_info.m_fields[m_field_id];
 
 		res = extract_arg("evtin.span.m.tag", val);
 	}
-	else if(string(val, 0, sizeof("evtin.span.m.arg") - 1) == "evtin.span.m.arg" &&
-		string(val, 0, sizeof("evtin.span.m.args") - 1) != "evtin.span.m.args")
+	else if(STR_MATCH("evtin.span.m.arg") &&
+		!STR_MATCH("evtin.span.m.args"))
 	{
 		m_field_id = TYPE_M_ARG;
 		m_field = &m_info.m_fields[m_field_id];
@@ -6150,12 +6203,12 @@ const filtercheck_field_info sinsp_filter_check_container_fields[] =
 	{PT_CHARBUF, EPF_NONE, PF_NA, "container.type", "Type", "the container type, eg: docker or rkt"},
 	{PT_BOOL, EPF_NONE, PF_NA, "container.privileged", "Privileged", "true for containers running as privileged, false otherwise"},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "container.mounts", "Mounts", "A space-separated list of mount information. Each item in the list has the format <source>:<dest>:<mode>:<rdrw>:<propagation>"},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "container.mount", "Mount", "Information about a single mount, specified by number (e.g. container.mount[0]) or mount source (container.mount[/usr/local]). The pathname can be a glob (container.mount[/usr/local/*]), in which case the first matching mount will be returned. The information has the format <source>:<dest>:<mode>:<rdrw>:<propagation>. If there is no mount with the specified index or matching the provided source, returns the string \"none\" instead of a NULL value."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "container.mount.source", "Mount Source", "the mount source, specified by number (e.g. container.mount.source[0]) or mount destination (container.mount.source[/host/lib/modules]). The pathname can be a glob."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "container.mount.dest", "Mount Destination", "the mount destination, specified by number (e.g. container.mount.dest[0]) or mount source (container.mount.dest[/lib/modules]). The pathname can be a glob."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "container.mount.mode", "Mount Mode", "the mount mode, specified by number (e.g. container.mount.mode[0]) or mount source (container.mount.mode[/usr/local]). The pathname can be a glob."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "container.mount.rdwr", "Mount Read/Write", "the mount rdwr value, specified by number (e.g. container.mount.rdwr[0]) or mount source (container.mount.rdwr[/usr/local]). The pathname can be a glob."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "container.mount.propagation", "Mount Propagation", "the mount propagation value, specified by number (e.g. container.mount.propagation[0]) or mount source (container.mount.propagation[/usr/local]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount", "Mount", "Information about a single mount, specified by number (e.g. container.mount[0]) or mount source (container.mount[/usr/local]). The pathname can be a glob (container.mount[/usr/local/*]), in which case the first matching mount will be returned. The information has the format <source>:<dest>:<mode>:<rdrw>:<propagation>. If there is no mount with the specified index or matching the provided source, returns the string \"none\" instead of a NULL value."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.source", "Mount Source", "the mount source, specified by number (e.g. container.mount.source[0]) or mount destination (container.mount.source[/host/lib/modules]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.dest", "Mount Destination", "the mount destination, specified by number (e.g. container.mount.dest[0]) or mount source (container.mount.dest[/lib/modules]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.mode", "Mount Mode", "the mount mode, specified by number (e.g. container.mount.mode[0]) or mount source (container.mount.mode[/usr/local]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.rdwr", "Mount Read/Write", "the mount rdwr value, specified by number (e.g. container.mount.rdwr[0]) or mount source (container.mount.rdwr[/usr/local]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.propagation", "Mount Propagation", "the mount propagation value, specified by number (e.g. container.mount.propagation[0]) or mount source (container.mount.propagation[/usr/local]). The pathname can be a glob."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.repository", "Repository", "the container image repository (e.g. falcosecurity/falco)."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.tag", "Image Tag", "the container image tag (e.g. stable, latest)."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.digest", "Registry Digest", "the container image registry digest (e.g. sha256:d977378f890d445c15e51795296e4e5062f109ce6da83e0a355fc4ad8699d27)."},
@@ -6209,6 +6262,11 @@ int32_t sinsp_filter_check_container::extract_arg(const string &val, size_t base
 	}
 
 	return end+1;
+}
+
+const std::string &sinsp_filter_check_container::get_argstr()
+{
+	return m_argstr;
 }
 
 int32_t sinsp_filter_check_container::parse_field_name(const char* str, bool alloc_state, bool needed_for_filtering)
@@ -6936,6 +6994,8 @@ char* sinsp_filter_check_reference::tostring_nice(sinsp_evt* evt,
 	uint64_t time_delta)
 {
 	uint32_t len;
+	// note: this uses the single-value extract because this filtercheck
+	// class does not support multi-valued extraction
 	uint8_t* rawval = extract(evt, &len);
 
 	if(rawval == NULL)
@@ -6995,6 +7055,8 @@ Json::Value sinsp_filter_check_reference::tojson(sinsp_evt* evt,
 	uint64_t time_delta)
 {
 	uint32_t len;
+	// note: this uses the single-value extract because this filtercheck
+	// class does not support multi-valued extraction
 	uint8_t* rawval = extract(evt, &len);
 
 	if(rawval == NULL)
@@ -7290,34 +7352,34 @@ const filtercheck_field_info sinsp_filter_check_k8s_fields[] =
 {
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.pod.name", "Pod Name", "Kubernetes pod name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.pod.id", "Pod ID", "Kubernetes pod id."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "k8s.pod.label", "Pod Label", "Kubernetes pod label. E.g. 'k8s.pod.label.foo'."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "k8s.pod.label", "Pod Label", "Kubernetes pod label. E.g. 'k8s.pod.label.foo'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.pod.labels", "Pod Labels", "Kubernetes pod comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.rc.name", "Replication Controller Name", "Kubernetes replication controller name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.rc.id", "Replication Controller ID", "Kubernetes replication controller id."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "k8s.rc.label", "Replication Controller Label", "Kubernetes replication controller label. E.g. 'k8s.rc.label.foo'."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "k8s.rc.label", "Replication Controller Label", "Kubernetes replication controller label. E.g. 'k8s.rc.label.foo'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.rc.labels", "Replication Controller Labels", "Kubernetes replication controller comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.svc.name", "Service Name", "Kubernetes service name (can return more than one value, concatenated)."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.svc.id", "Service ID", "Kubernetes service id (can return more than one value, concatenated)."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "k8s.svc.label", "Service Label", "Kubernetes service label. E.g. 'k8s.svc.label.foo' (can return more than one value, concatenated)."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "k8s.svc.label", "Service Label", "Kubernetes service label. E.g. 'k8s.svc.label.foo' (can return more than one value, concatenated)."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.svc.labels", "Service Labels", "Kubernetes service comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.ns.name", "Namespace Name", "Kubernetes namespace name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.ns.id", "Namespace ID", "Kubernetes namespace id."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "k8s.ns.label", "Namespace Label", "Kubernetes namespace label. E.g. 'k8s.ns.label.foo'."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "k8s.ns.label", "Namespace Label", "Kubernetes namespace label. E.g. 'k8s.ns.label.foo'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.ns.labels", "Namespace Labels", "Kubernetes namespace comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.rs.name", "Replica Set Name", "Kubernetes replica set name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.rs.id", "Replica Set ID", "Kubernetes replica set id."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "k8s.rs.label", "Replica Set Label", "Kubernetes replica set label. E.g. 'k8s.rs.label.foo'."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "k8s.rs.label", "Replica Set Label", "Kubernetes replica set label. E.g. 'k8s.rs.label.foo'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.rs.labels", "Replica Set Labels", "Kubernetes replica set comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.deployment.name", "Deployment Name", "Kubernetes deployment name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.deployment.id", "Deployment ID", "Kubernetes deployment id."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "k8s.deployment.label", "Deployment Label", "Kubernetes deployment label. E.g. 'k8s.rs.label.foo'."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "k8s.deployment.label", "Deployment Label", "Kubernetes deployment label. E.g. 'k8s.rs.label.foo'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.deployment.labels", "Deployment Labels", "Kubernetes deployment comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
 };
 
 sinsp_filter_check_k8s::sinsp_filter_check_k8s()
 {
 	m_info.m_name = "k8s";
-	m_info.m_desc = "Kubernetes related context. Available when configured to fetch k8s meta-data from API Server.";
+	m_info.m_desc = "Kubernetes related context. When configured to fetch from the API server, all fields are available. Otherwise, only the `k8s.pod.*` and `k8s.ns.name` fields are populated with data gathered from the container runtime.";
 	m_info.m_fields = sinsp_filter_check_k8s_fields;
 	m_info.m_nfields = sizeof(sinsp_filter_check_k8s_fields) / sizeof(sinsp_filter_check_k8s_fields[0]);
 	m_info.m_flags = filter_check_info::FL_WORKS_ON_THREAD_TABLE;
@@ -7332,48 +7394,48 @@ int32_t sinsp_filter_check_k8s::parse_field_name(const char* str, bool alloc_sta
 {
 	string val(str);
 
-	if(string(val, 0, sizeof("k8s.pod.label") - 1) == "k8s.pod.label" &&
-		string(val, 0, sizeof("k8s.pod.labels") - 1) != "k8s.pod.labels")
+	if(STR_MATCH("k8s.pod.label") &&
+		!STR_MATCH("k8s.pod.labels"))
 	{
 		m_field_id = TYPE_K8S_POD_LABEL;
 		m_field = &m_info.m_fields[m_field_id];
 
 		return extract_arg("k8s.pod.label", val);
 	}
-	else if(string(val, 0, sizeof("k8s.rc.label") - 1) == "k8s.rc.label" &&
-		string(val, 0, sizeof("k8s.rc.labels") - 1) != "k8s.rc.labels")
+	else if(STR_MATCH("k8s.rc.label") &&
+		!STR_MATCH("k8s.rc.labels"))
 	{
 		m_field_id = TYPE_K8S_RC_LABEL;
 		m_field = &m_info.m_fields[m_field_id];
 
 		return extract_arg("k8s.rc.label", val);
 	}
-	else if(string(val, 0, sizeof("k8s.rs.label") - 1) == "k8s.rs.label" &&
-		string(val, 0, sizeof("k8s.rs.labels") - 1) != "k8s.rs.labels")
+	else if(STR_MATCH("k8s.rs.label") &&
+		!STR_MATCH("k8s.rs.labels"))
 	{
 		m_field_id = TYPE_K8S_RS_LABEL;
 		m_field = &m_info.m_fields[m_field_id];
 
 		return extract_arg("k8s.rs.label", val);
 	}
-	else if(string(val, 0, sizeof("k8s.svc.label") - 1) == "k8s.svc.label" &&
-		string(val, 0, sizeof("k8s.svc.labels") - 1) != "k8s.svc.labels")
+	else if(STR_MATCH("k8s.svc.label") &&
+		!STR_MATCH("k8s.svc.labels"))
 	{
 		m_field_id = TYPE_K8S_SVC_LABEL;
 		m_field = &m_info.m_fields[m_field_id];
 
 		return extract_arg("k8s.svc.label", val);
 	}
-	else if(string(val, 0, sizeof("k8s.ns.label") - 1) == "k8s.ns.label" &&
-		string(val, 0, sizeof("k8s.ns.labels") - 1) != "k8s.ns.labels")
+	else if(STR_MATCH("k8s.ns.label") &&
+		!STR_MATCH("k8s.ns.labels"))
 	{
 		m_field_id = TYPE_K8S_NS_LABEL;
 		m_field = &m_info.m_fields[m_field_id];
 
 		return extract_arg("k8s.ns.label", val);
 	}
-	else if(string(val, 0, sizeof("k8s.deployment.label") - 1) == "k8s.deployment.label" &&
-		string(val, 0, sizeof("k8s.deployment.labels") - 1) != "k8s.deployment.labels")
+	else if(STR_MATCH("k8s.deployment.label") &&
+		!STR_MATCH("k8s.deployment.labels"))
 	{
 		m_field_id = TYPE_K8S_DEPLOYMENT_LABEL;
 		m_field = &m_info.m_fields[m_field_id];
@@ -7956,13 +8018,13 @@ const filtercheck_field_info sinsp_filter_check_mesos_fields[] =
 {
 	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.task.name", "Task Name", "Mesos task name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.task.id", "Task ID", "Mesos task id."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "mesos.task.label", "Task Label", "Mesos task label. E.g. 'mesos.task.label.foo'."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "mesos.task.label", "Task Label", "Mesos task label. E.g. 'mesos.task.label.foo'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.task.labels", "Task Labels", "Mesos task comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.framework.name", "Framework Name", "Mesos framework name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.framework.id", "Framework ID", "Mesos framework id."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.app.name", "App Name", "Marathon app name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.app.id", "App ID", "Marathon app id."},
-	{PT_CHARBUF, EPF_REQUIRES_ARGUMENT, PF_NA, "marathon.app.label", "App Label", "Marathon app label. E.g. 'marathon.app.label.foo'."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "marathon.app.label", "App Label", "Marathon app label. E.g. 'marathon.app.label.foo'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.app.labels", "App Labels", "Marathon app comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.group.name", "Group Name", "Marathon group name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.group.id", "Group ID", "Marathon group id."},
@@ -7986,16 +8048,16 @@ int32_t sinsp_filter_check_mesos::parse_field_name(const char* str, bool alloc_s
 {
 	string val(str);
 
-	if(string(val, 0, sizeof("mesos.task.label") - 1) == "mesos.task.label" &&
-		string(val, 0, sizeof("mesos.task.labels") - 1) != "mesos.task.labels")
+	if(STR_MATCH("mesos.task.label") &&
+		!STR_MATCH("mesos.task.labels"))
 	{
 		m_field_id = TYPE_MESOS_TASK_LABEL;
 		m_field = &m_info.m_fields[m_field_id];
 
 		return extract_arg("mesos.task.label", val);
 	}
-	else if(string(val, 0, sizeof("marathon.app.label") - 1) == "marathon.app.label" &&
-		string(val, 0, sizeof("marathon.app.labels") - 1) != "marathon.app.labels")
+	else if(STR_MATCH("marathon.app.label") &&
+		!STR_MATCH("marathon.app.labels"))
 	{
 		m_field_id = TYPE_MARATHON_APP_LABEL;
 		m_field = &m_info.m_fields[m_field_id];
@@ -8257,5 +8319,3 @@ uint8_t* sinsp_filter_check_mesos::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 	return NULL;
 }
 #endif // !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-
-#endif // HAS_FILTERING

@@ -27,7 +27,6 @@ limitations under the License.
 #include <unistd.h>
 #include <sys/ioctl.h>
 #endif
-#include <third-party/tinydir.h>
 #include <json/json.h>
 
 #include "sinsp.h"
@@ -84,11 +83,13 @@ uint32_t lua_cbacks::rawval_to_lua_stack(lua_State *ls, uint8_t* rawval, ppm_par
 		case PT_L4PROTO: // This can be resolved in the future
 		case PT_FLAGS8:
 		case PT_UINT8:
+		case PT_ENUMFLAGS8:
 			lua_pushnumber(ls, *(uint8_t*)rawval);
 			return 1;
 		case PT_PORT: // This can be resolved in the future
 		case PT_FLAGS16:
 		case PT_UINT16:
+		case PT_ENUMFLAGS16:
 			lua_pushnumber(ls, *(uint16_t*)rawval);
 			return 1;
 		case PT_FLAGS32:
@@ -96,6 +97,7 @@ uint32_t lua_cbacks::rawval_to_lua_stack(lua_State *ls, uint8_t* rawval, ppm_par
 		case PT_MODE:
 		case PT_UID:
 		case PT_GID:
+		case PT_ENUMFLAGS32:
 			lua_pushnumber(ls, *(uint32_t*)rawval);
 			return 1;
 		case PT_UINT64:
@@ -348,18 +350,17 @@ int lua_cbacks::field(lua_State *ls)
 	{
 		//
 		// This happens if the lua code is calling field() without invoking
-		// sysdig.request_field() before.
+		// request_field() before.
 		//
 		lua_pushnil(ls);
 		return 1;
 	}
 
-	uint32_t vlen;
-	uint8_t* rawval = chk->extract(evt, &vlen);
-
-	if(rawval != NULL)
+	chk->m_extracted_values.clear();
+	if (chk->extract(evt, chk->m_extracted_values))
 	{
-		return rawval_to_lua_stack(ls, rawval, chk->get_field_info()->m_type, vlen);
+		// todo: Do something better here. For now, only support single-value extracted fields
+		return rawval_to_lua_stack(ls, chk->m_extracted_values[0].ptr, chk->get_field_info()->m_type, chk->m_extracted_values[0].len);
 	}
 	else
 	{
@@ -824,10 +825,10 @@ int lua_cbacks::get_thread_table_int(lua_State *ls, bool include_fds, bool bareb
 			lua_pushnumber(ls, (uint32_t)tinfo.m_fdlimit);
 			lua_settable(ls, -3);
 			lua_pushliteral(ls, "uid");
-			lua_pushnumber(ls, (uint32_t)tinfo.m_uid);
+			lua_pushnumber(ls, (uint32_t)tinfo.m_user.uid);
 			lua_settable(ls, -3);
 			lua_pushliteral(ls, "gid");
-			lua_pushnumber(ls, (uint32_t)tinfo.m_gid);
+			lua_pushnumber(ls, (uint32_t)tinfo.m_group.gid);
 			lua_settable(ls, -3);
 			lua_pushliteral(ls, "nchilds");
 			lua_pushnumber(ls, (uint32_t)tinfo.m_nchilds);
@@ -854,32 +855,8 @@ int lua_cbacks::get_thread_table_int(lua_State *ls, bool include_fds, bool bareb
 			//
 			// Extract the user name
 			//
-			string username;
-			unordered_map<uint32_t, scap_userinfo*>::const_iterator uit;
-
-			const unordered_map<uint32_t, scap_userinfo*>* userlist = ch->m_inspector->get_userlist();
-			ASSERT(userlist->size() != 0);
-
-			if(tinfo.m_uid == 0xffffffff)
-			{
-				username = "<NA>";
-			}
-			else
-			{
-				uit = userlist->find(tinfo.m_uid);
-				if(uit == userlist->end())
-				{
-					username = "<NA>";
-				}
-				else
-				{
-					ASSERT(uit->second != NULL);
-					username = uit->second->name;
-				}
-			}
-
 			lua_pushliteral(ls, "username");
-			lua_pushstring(ls, username.c_str());
+			lua_pushstring(ls, tinfo.m_user.name);
 			lua_settable(ls, -3);
 
 			//

@@ -35,7 +35,6 @@ limitations under the License.
 #include <arpa/inet.h>
 #include <errno.h>
 #else
-#define __STDC_FORMAT_MACROS
 #include <inttypes.h>
 #include <unistd.h>
 #include <sys/param.h>
@@ -62,137 +61,6 @@ limitations under the License.
 #endif
 
 #define SOCKET_SCAN_BUFFER_SIZE 1024 * 1024
-
-int32_t scap_fd_print_ipv6_socket_info(scap_t *handle, scap_fdinfo *fdi, OUT char *str, uint32_t stlen)
-{
-	char source_address[100];
-	char destination_address[100];
-	if(NULL == inet_ntop(AF_INET6,fdi->info.ipv6info.sip,source_address,100))
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE,
-			 "Could not convert IPv6 source address 0x%x%x%x%x (%s)",
-			 fdi->info.ipv6info.sip[0],
-			 fdi->info.ipv6info.sip[1],
-			 fdi->info.ipv6info.sip[2],
-			 fdi->info.ipv6info.sip[3],
-			 scap_strerror(handle, errno));
-		return SCAP_FAILURE;
-	}
-	if(NULL == inet_ntop(AF_INET6,fdi->info.ipv6info.dip,destination_address,100))
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE,
-			 "Could not convert IPv6 source address 0x%x%x%x%x (%s)",
-			 fdi->info.ipv6info.dip[0],
-			 fdi->info.ipv6info.dip[1],
-			 fdi->info.ipv6info.dip[2],
-			 fdi->info.ipv6info.dip[3],
-			 scap_strerror(handle, errno));
-		return SCAP_FAILURE;
-	}
-	snprintf(str,stlen,"%s:%u->%s:%u",source_address,fdi->info.ipv6info.sport,destination_address,fdi->info.ipv6info.dport);
-	return SCAP_SUCCESS;
-}
-
-int32_t scap_fd_print_ipv6_server_socket_info(scap_t *handle, scap_fdinfo *fdi, OUT char *str, uint32_t stlen)
-{
-	char address[100];
-	if(NULL == inet_ntop(AF_INET6,fdi->info.ipv6serverinfo.ip,address,100))
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE,
-			 "Could not convert IPv6 source address 0x%x%x%x%x (%s)",
-			 fdi->info.ipv6serverinfo.ip[0],
-			 fdi->info.ipv6serverinfo.ip[1],
-			 fdi->info.ipv6serverinfo.ip[2],
-			 fdi->info.ipv6serverinfo.ip[3],
-			 scap_strerror(handle, errno));
-		return SCAP_FAILURE;
-	}
-	snprintf(str,stlen,"%s:%u->:::*",address,fdi->info.ipv6serverinfo.port);
-	return SCAP_SUCCESS;
-}
-
-//
-// Convert an fd entry's info into a string
-//
-int32_t scap_fd_info_to_string(scap_t *handle, scap_fdinfo *fdi, OUT char *str, uint32_t stlen)
-{
-	//
-	// Input validation
-	//
-	if((fdi)->type == SCAP_FD_UNKNOWN)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "fd type unknown");
-		return SCAP_FAILURE;
-	}
-
-	switch(fdi->type)
-	{
-	case SCAP_FD_IPV4_SOCK:
-		snprintf(str, stlen, "%u.%u.%u.%u:%u->%u.%u.%u.%u:%u",
-		         fdi->info.ipv4info.sip >> 24,
-		         fdi->info.ipv4info.sip >> 16 & 0xff,
-		         fdi->info.ipv4info.sip >> 8 & 0xff,
-		         fdi->info.ipv4info.sip & 0xff,
-		         (uint32_t)fdi->info.ipv4info.sport,
-		         fdi->info.ipv4info.dip >> 24,
-		         fdi->info.ipv4info.dip >> 16 & 0xff,
-		         fdi->info.ipv4info.dip >> 8 & 0xff,
-		         fdi->info.ipv4info.dip & 0xff,
-		         (uint32_t)fdi->info.ipv4info.dport);
-		break;
-	case SCAP_FD_IPV4_SERVSOCK:
-		snprintf(str, stlen, "%u.%u.%u.%u:%u",
-		         fdi->info.ipv4serverinfo.ip >> 24,
-		         fdi->info.ipv4serverinfo.ip >> 16 & 0xff,
-		         fdi->info.ipv4serverinfo.ip >> 8 & 0xff,
-		         fdi->info.ipv4serverinfo.ip & 0xff,
-		         (uint32_t)fdi->info.ipv4serverinfo.port);
-		break;
-	case SCAP_FD_IPV6_SOCK:
-		return scap_fd_print_ipv6_socket_info(handle,fdi,str,stlen);
-		break;
-	case SCAP_FD_IPV6_SERVSOCK:
-		return scap_fd_print_ipv6_server_socket_info(handle,fdi,str,stlen);
-		break;
-	case SCAP_FD_FIFO:
-		snprintf(str, stlen, "<PIPE>");
-		break;
-	case SCAP_FD_SIGNALFD:
-		snprintf(str, stlen, "<SIGNAL>");
-		break;
-	case SCAP_FD_EVENTPOLL:
-		snprintf(str, stlen, "<POLL>");
-		break;
-	case SCAP_FD_TIMERFD:
-		snprintf(str, stlen, "<TIMER>");
-		break;
-	case SCAP_FD_EVENT:
-		snprintf(str, stlen, "<EVENT>");
-		break;
-	case SCAP_FD_INOTIFY:
-		snprintf(str, stlen, "<INOTIFY>");
-		break;
-	case SCAP_FD_UNIX_SOCK:
-		snprintf(str, stlen, "%"PRIi64" %"PRIu64" %"PRIX64"-> %"PRIX64" %s", fdi->fd,fdi->ino, fdi->info.unix_socket_info.source,fdi->info.unix_socket_info.destination, fdi->info.unix_socket_info.fname);
-		break;
-	case SCAP_FD_FILE_V2:
-	case SCAP_FD_FILE:
-	case SCAP_FD_DIRECTORY:
-		break;
- 	case SCAP_FD_UNSUPPORTED:
- 		snprintf(str, stlen, "<UNSUPPORTED>");
- 		break;
- 	case SCAP_FD_NETLINK:
- 		snprintf(str, stlen, "<NETLINK>");
- 		break;
-	default:
-		ASSERT(false);
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "fd type unrecognized");
-		return SCAP_FAILURE;
-	}
-
-	return SCAP_SUCCESS;
-}
 
 //
 // Calculate the length on disk of an fd entry's info
@@ -252,6 +120,9 @@ uint32_t scap_fd_info_len(scap_fdinfo *fdi)
 	case SCAP_FD_INOTIFY:
 	case SCAP_FD_TIMERFD:
 	case SCAP_FD_NETLINK:
+	case SCAP_FD_BPF:
+	case SCAP_FD_USERFAULTFD:
+	case SCAP_FD_IOURING:
 		res += (uint32_t)strnlen(fdi->info.fname, SCAP_MAX_PATH_SIZE) + 2;    // 2 is the length field before the string
 		break;
 	default:
@@ -365,6 +236,9 @@ int32_t scap_fd_write_to_disk(scap_t *handle, scap_fdinfo *fdi, scap_dumper_t *d
 	case SCAP_FD_INOTIFY:
 	case SCAP_FD_TIMERFD:
 	case SCAP_FD_NETLINK:
+	case SCAP_FD_BPF:
+	case SCAP_FD_USERFAULTFD:
+	case SCAP_FD_IOURING:
 		stlen = (uint16_t)strnlen(fdi->info.fname, SCAP_MAX_PATH_SIZE);
 		if(scap_dump_write(d, &stlen,  sizeof(uint16_t)) != sizeof(uint16_t) ||
 		        (stlen > 0 && scap_dump_write(d, fdi->info.fname, stlen) != stlen))
@@ -384,200 +258,6 @@ int32_t scap_fd_write_to_disk(scap_t *handle, scap_fdinfo *fdi, scap_dumper_t *d
 	}
 
 	return SCAP_SUCCESS;
-}
-
-uint32_t scap_fd_read_prop_from_disk(scap_t *handle, OUT void *target, size_t expected_size, OUT size_t *nbytes, scap_reader_t* r)
-{
-	size_t readsize;
-	readsize = scap_reader_read(r, target, (unsigned int)expected_size);
-	CHECK_READ_SIZE(readsize, expected_size);
-	(*nbytes) += readsize;
-	return SCAP_SUCCESS;
-}
-
-uint32_t scap_fd_read_fname_from_disk(scap_t* handle, char* fname,OUT size_t* nbytes, scap_reader_t* r)
-{
-	size_t readsize;
-	uint16_t stlen;
-
-	readsize = scap_reader_read(r, &(stlen), sizeof(uint16_t));
-	CHECK_READ_SIZE(readsize, sizeof(uint16_t));
-
-	if(stlen >= SCAP_MAX_PATH_SIZE)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "invalid filename len %"PRId32, stlen);
-		return SCAP_FAILURE;
-	}
-
-	(*nbytes) += readsize;
-
-	readsize = scap_reader_read(r, fname, stlen);
-	CHECK_READ_SIZE(readsize, stlen);
-
-	(*nbytes) += stlen;
-
-	// NULL-terminate the string
-	fname[stlen] = 0;
-	return SCAP_SUCCESS;
-}
-
-//
-// Populate the given fd by reading the info from disk
-// Returns the number of read bytes.
-//
-uint32_t scap_fd_read_from_disk(scap_t *handle, OUT scap_fdinfo *fdi, OUT size_t *nbytes, uint32_t block_type, scap_reader_t* r)
-{
-	uint8_t type;
-	uint32_t toread;
-	int fseekres;
-	uint32_t sub_len = 0;
-	uint32_t res = SCAP_SUCCESS;
-	*nbytes = 0;
-
-	if((block_type == FDL_BLOCK_TYPE_V2 && scap_fd_read_prop_from_disk(handle, &sub_len, sizeof(uint32_t), nbytes, r)) ||
-	        scap_fd_read_prop_from_disk(handle, &(fdi->fd), sizeof(fdi->fd), nbytes, r) ||
-	        scap_fd_read_prop_from_disk(handle, &(fdi->ino), sizeof(fdi->ino), nbytes, r) ||
-	        scap_fd_read_prop_from_disk(handle, &type, sizeof(uint8_t), nbytes, r))
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Could not read prop block for fd");
-		return SCAP_FAILURE;
-	}
-
-	// If new parameters are added, sub_len can be used to
-	// see if they are available in the current capture.
-	// For example, for a 32bit parameter:
-	//
-	// if(sub_len && (*nbytes + sizeof(uint32_t)) <= sub_len)
-	// {
-	//    ...
-	// }
-
-	fdi->type = (scap_fd_type)type;
-
-	switch(fdi->type)
-	{
-	case SCAP_FD_IPV4_SOCK:
-		if(scap_reader_read(r, &(fdi->info.ipv4info.sip), sizeof(uint32_t)) != sizeof(uint32_t) ||
-		        scap_reader_read(r, &(fdi->info.ipv4info.dip), sizeof(uint32_t)) != sizeof(uint32_t) ||
-		        scap_reader_read(r, &(fdi->info.ipv4info.sport), sizeof(uint16_t)) != sizeof(uint16_t) ||
-		        scap_reader_read(r, &(fdi->info.ipv4info.dport), sizeof(uint16_t)) != sizeof(uint16_t) ||
-		        scap_reader_read(r, &(fdi->info.ipv4info.l4proto), sizeof(uint8_t)) != sizeof(uint8_t))
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error reading the fd info from file (1)");
-			return SCAP_FAILURE;
-		}
-
-		(*nbytes) += (sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint16_t) + sizeof(uint16_t) + sizeof(uint8_t));
-
-		break;
-	case SCAP_FD_IPV4_SERVSOCK:
-		if(scap_reader_read(r, &(fdi->info.ipv4serverinfo.ip), sizeof(uint32_t)) != sizeof(uint32_t) ||
-		        scap_reader_read(r, &(fdi->info.ipv4serverinfo.port), sizeof(uint16_t)) != sizeof(uint16_t) ||
-		        scap_reader_read(r, &(fdi->info.ipv4serverinfo.l4proto), sizeof(uint8_t)) != sizeof(uint8_t))
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error reading the fd info from file (2)");
-			return SCAP_FAILURE;
-		}
-
-		(*nbytes) += (sizeof(uint32_t) + sizeof(uint16_t) + sizeof(uint8_t));
-		break;
-	case SCAP_FD_IPV6_SOCK:
-		if(scap_reader_read(r, (char*)fdi->info.ipv6info.sip, sizeof(uint32_t) * 4) != sizeof(uint32_t) * 4 ||
-		        scap_reader_read(r, (char*)fdi->info.ipv6info.dip, sizeof(uint32_t) * 4) != sizeof(uint32_t) * 4 ||
-		        scap_reader_read(r, &(fdi->info.ipv6info.sport), sizeof(uint16_t)) != sizeof(uint16_t) ||
-		        scap_reader_read(r, &(fdi->info.ipv6info.dport), sizeof(uint16_t)) != sizeof(uint16_t) ||
-		        scap_reader_read(r, &(fdi->info.ipv6info.l4proto), sizeof(uint8_t)) != sizeof(uint8_t))
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error writing to file (fi3)");
-		}
-		(*nbytes) += (sizeof(uint32_t) * 4 + // sip
-				sizeof(uint32_t) * 4 + // dip
-				sizeof(uint16_t) + // sport
-				sizeof(uint16_t) + // dport
-				sizeof(uint8_t)); // l4proto
-		break;
-	case SCAP_FD_IPV6_SERVSOCK:
-		if(scap_reader_read(r, (char*)fdi->info.ipv6serverinfo.ip, sizeof(uint32_t) * 4) != sizeof(uint32_t) * 4||
-		        scap_reader_read(r, &(fdi->info.ipv6serverinfo.port), sizeof(uint16_t)) != sizeof(uint16_t) ||
-		        scap_reader_read(r, &(fdi->info.ipv6serverinfo.l4proto), sizeof(uint8_t)) != sizeof(uint8_t))
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error writing to file (fi4)");
-		}
-		(*nbytes) += (sizeof(uint32_t) * 4 + // ip
-				sizeof(uint16_t) + // port
-				sizeof(uint8_t)); // l4proto
-		break;
-	case SCAP_FD_UNIX_SOCK:
-		if(scap_reader_read(r, &(fdi->info.unix_socket_info.source), sizeof(uint64_t)) != sizeof(uint64_t) ||
-		        scap_reader_read(r, &(fdi->info.unix_socket_info.destination), sizeof(uint64_t)) != sizeof(uint64_t))
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error reading the fd info from file (fi5)");
-			return SCAP_FAILURE;
-		}
-
-		(*nbytes) += (sizeof(uint64_t) + sizeof(uint64_t));
-		res = scap_fd_read_fname_from_disk(handle, fdi->info.unix_socket_info.fname, nbytes, r);
-		break;
-	case SCAP_FD_FILE_V2:
-		if(scap_reader_read(r, &(fdi->info.regularinfo.open_flags), sizeof(uint32_t)) != sizeof(uint32_t))
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error reading the fd info from file (fi1)");
-			return SCAP_FAILURE;
-		}
-
-		(*nbytes) += sizeof(uint32_t);
-		res = scap_fd_read_fname_from_disk(handle, fdi->info.regularinfo.fname, nbytes, r);
-		if (!sub_len || (sub_len < *nbytes + sizeof(uint32_t)))
-		{
-			break;
-		}
-		if(scap_reader_read(r, &(fdi->info.regularinfo.dev), sizeof(uint32_t)) != sizeof(uint32_t))
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error reading the fd info from file (dev)");
-			return SCAP_FAILURE;
-		}
-		(*nbytes) += sizeof(uint32_t);
-		break;
-	case SCAP_FD_FIFO:
-	case SCAP_FD_FILE:
-	case SCAP_FD_DIRECTORY:
-	case SCAP_FD_UNSUPPORTED:
-	case SCAP_FD_EVENT:
-	case SCAP_FD_SIGNALFD:
-	case SCAP_FD_EVENTPOLL:
-	case SCAP_FD_INOTIFY:
-	case SCAP_FD_TIMERFD:
-	case SCAP_FD_NETLINK:
-		res = scap_fd_read_fname_from_disk(handle, fdi->info.fname,nbytes, r);
-		break;
-	case SCAP_FD_UNKNOWN:
-		ASSERT(false);
-		break;
-	default:
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "error reading the fd info from file, wrong fd type %u", (uint32_t)fdi->type);
-		return SCAP_FAILURE;
-	}
-
-	if(sub_len && *nbytes != sub_len)
-	{
-		if(*nbytes > sub_len)
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "corrupted input file. Had read %zu bytes, but fdlist entry have length %u.",
-				 *nbytes, sub_len);
-			return SCAP_FAILURE;
-		}
-		toread = (uint32_t)(sub_len - *nbytes);
-		fseekres = (int)scap_reader_seek(r, (long)toread, SEEK_CUR);
-		if(fseekres == -1)
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "corrupted input file. Can't skip %u bytes.",
-				 (unsigned int)toread);
-			return SCAP_FAILURE;
-		}
-		*nbytes = sub_len;
-	}
-
-	return res;
 }
 
 void scap_fd_free_ns_sockets_list(scap_t *handle, struct scap_ns_socket_list **sockets)
@@ -678,7 +358,7 @@ int32_t scap_add_fd_to_proc_table(scap_t *handle, scap_threadinfo *tinfo, scap_f
 	//
 	// Add the fd to the table, or fire the notification callback
 	//
-	if(handle->m_proc_callback == NULL)
+	if(handle->m_proclist.m_proc_callback == NULL)
 	{
 		HASH_ADD_INT64(tinfo->fdlist, fd, fdi);
 		if(uth_status != SCAP_SUCCESS)
@@ -689,7 +369,9 @@ int32_t scap_add_fd_to_proc_table(scap_t *handle, scap_threadinfo *tinfo, scap_f
 	}
 	else
 	{
-		handle->m_proc_callback(handle->m_proc_callback_context, handle, tinfo->tid, tinfo, fdi);
+		handle->m_proclist.m_proc_callback(
+			handle->m_proclist.m_proc_callback_context,
+			handle->m_proclist.m_main_handle, tinfo->tid, tinfo, fdi);
 	}
 
 	return SCAP_SUCCESS;
@@ -965,7 +647,22 @@ int32_t scap_fd_handle_regular_file(scap_t *handle, char *fname, scap_threadinfo
 		{
 			fdi->type = SCAP_FD_TIMERFD;
 		}
-
+		else if (0 == strcmp(link_name, "anon_inode:[io_uring]"))
+		{
+			fdi->type = SCAP_FD_IOURING;
+		}
+		else if (0 == strcmp(link_name, "anon_inode:[userfaultfd]"))
+		{
+			fdi->type = SCAP_FD_USERFAULTFD;
+		}
+		// anon_inode:bpf-map
+		// anon_inode:bpf_link
+		// anon_inode:bpf-prog
+		// anon_inode:bpf_iter
+		else if (0 == strncmp(link_name, "anon_inode:[bpf", strlen("anon_inode:[bpf")))
+		{
+			fdi->type = SCAP_FD_BPF;
+		}
 
 		if(SCAP_FD_UNSUPPORTED == fdi->type)
 		{
@@ -1983,7 +1680,7 @@ int32_t scap_fd_scan_fd_dir(scap_t *handle, char *procdir, scap_threadinfo *tinf
 				break;
 			}
 			res = scap_fd_handle_socket(handle, f_name, tinfo, fdi, procdir, net_ns, sockets_by_ns, error);
-			if(handle->m_proc_callback == NULL)
+			if(handle->m_proclist.m_proc_callback == NULL)
 			{
 				// we can land here if we've got a netlink socket
 				if(fdi->type == SCAP_FD_UNKNOWN)
@@ -2004,7 +1701,7 @@ int32_t scap_fd_scan_fd_dir(scap_t *handle, char *procdir, scap_threadinfo *tinf
 			break;
 		}
 
-		if(handle->m_proc_callback != NULL)
+		if(handle->m_proclist.m_proc_callback != NULL)
 		{
 			if(fdi)
 			{
@@ -2025,29 +1722,3 @@ int32_t scap_fd_scan_fd_dir(scap_t *handle, char *procdir, scap_threadinfo *tinf
 
 
 #endif // HAS_CAPTURE
-
-//
-// Internal helper function to output the fd table of a process
-//
-void scap_fd_print_table(scap_t *handle, scap_threadinfo *tinfo)
-{
-	scap_fd_print_fd_table(handle, tinfo->fdlist);
-}
-
-void scap_fd_print_fd_table(scap_t *handle, scap_fdinfo *fds)
-{
-	scap_fdinfo *fdi;
-	scap_fdinfo *tfdi;
-	char str[SCAP_MAX_PATH_SIZE];
-
-	HASH_ITER(hh, fds, fdi, tfdi)
-	{
-		if(scap_fd_info_to_string(handle, fdi, str, SCAP_MAX_PATH_SIZE) != SCAP_SUCCESS)
-		{
-			ASSERT(false);
-			snprintf(str, SCAP_MAX_PATH_SIZE, "N.A.");
-		}
-		fprintf(stderr, "  %"PRIu64") %s\n", fdi->fd, str);
-	}
-}
-

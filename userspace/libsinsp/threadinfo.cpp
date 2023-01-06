@@ -16,7 +16,6 @@ limitations under the License.
 */
 
 #ifndef _WIN32
-#define __STDC_FORMAT_MACROS
 #include <inttypes.h>
 #include <unistd.h>
 #endif
@@ -45,6 +44,7 @@ static void copy_ipv6_address(uint32_t* dest, uint32_t* src)
 // sinsp_threadinfo implementation
 ///////////////////////////////////////////////////////////////////////////////
 sinsp_threadinfo::sinsp_threadinfo(sinsp* inspector) :
+	m_cgroups(new cgroups_t),
 	m_tracer_parser(NULL),
 	m_inspector(inspector),
 	m_fdtable(inspector)
@@ -56,6 +56,7 @@ void sinsp_threadinfo::init()
 {
 	m_pid = (uint64_t) - 1LL;
 	m_sid = (uint64_t) - 1LL;
+	m_ptid = (uint64_t) - 1LL;
 	m_vpgid = (uint64_t) - 1LL;
 	set_lastevent_data_validity(false);
 	m_lastevent_type = -1;
@@ -76,10 +77,8 @@ void sinsp_threadinfo::init()
 	m_vpid = -1;
 	m_main_thread.reset();
 	m_lastevent_fd = 0;
-#ifdef HAS_FILTERING
 	m_last_latency_entertime = 0;
 	m_latency = 0;
-#endif
 	m_program_hash = 0;
 	m_program_hash_scripts = 0;
 	m_lastevent_data = NULL;
@@ -87,7 +86,13 @@ void sinsp_threadinfo::init()
 	m_tty = 0;
 	m_category = CAT_NONE;
 	m_blprogram = NULL;
-	m_loginuid = 0;
+	m_cap_inheritable = 0;
+	m_cap_permitted = 0;
+	m_cap_effective = 0;
+
+	memset(&m_user, 0, sizeof(scap_userinfo));
+	memset(&m_group, 0, sizeof(scap_groupinfo));
+	memset(&m_loginuser, 0, sizeof(scap_userinfo));
 }
 
 sinsp_threadinfo::~sinsp_threadinfo()
@@ -336,6 +341,9 @@ void sinsp_threadinfo::add_fd_from_scap(scap_fdinfo *fdi, OUT sinsp_fdinfo_t *re
 	case SCAP_FD_INOTIFY:
 	case SCAP_FD_TIMERFD:
 	case SCAP_FD_NETLINK:
+	case SCAP_FD_BPF:
+	case SCAP_FD_USERFAULTFD:
+	case SCAP_FD_IOURING:
 		newfdi->m_name = fdi->info.fname;
 
 		if(newfdi->m_name == USER_EVT_DEVICE_NAME)
@@ -392,6 +400,7 @@ void sinsp_threadinfo::init(scap_threadinfo* pi)
 	m_exe = pi->exe;
 	m_exepath = pi->exepath;
 	m_exe_writable = pi->exe_writable;
+
 	set_args(pi->args, pi->args_len);
 	if(is_main_thread())
 	{
@@ -403,8 +412,11 @@ void sinsp_threadinfo::init(scap_threadinfo* pi)
 	m_fdtable.clear();
 	m_fdtable.m_tid = m_tid;
 	m_fdlimit = pi->fdlimit;
-	m_uid = pi->uid;
-	m_gid = pi->gid;
+
+	m_cap_permitted = pi->cap_permitted;
+	m_cap_effective = pi->cap_effective;
+	m_cap_inheritable = pi->cap_inheritable;
+
 	m_vmsize_kb = pi->vmsize_kb;
 	m_vmrss_kb = pi->vmrss_kb;
 	m_vmswap_kb = pi->vmswap_kb;
@@ -415,13 +427,17 @@ void sinsp_threadinfo::init(scap_threadinfo* pi)
 	m_vpid = pi->vpid;
 	m_clone_ts = pi->clone_ts;
 	m_tty = pi->tty;
-	m_loginuid = pi->loginuid;
 	m_category = CAT_NONE;
 
 	set_cgroups(pi->cgroups, pi->cgroups_len);
 	m_root = pi->root;
 	ASSERT(m_inspector);
 	m_inspector->m_container_manager.resolve_container(this, !m_inspector->is_capture());
+
+	set_group(pi->gid);
+	set_user(pi->uid);
+	set_loginuser((uint32_t)pi->loginuid);
+
 	//
 	// Prepare for filtering
 	//
@@ -482,6 +498,85 @@ void sinsp_threadinfo::init(scap_threadinfo* pi)
 			pi->filtered_out = 1;
 		}
 	}
+}
+
+void sinsp_threadinfo::set_user(uint32_t uid)
+{
+	scap_userinfo *user = m_inspector->m_usergroup_manager.get_user(m_container_id, uid);
+	if (!user)
+	{
+		// this can fail if import_user is disabled
+		user = m_inspector->m_usergroup_manager.add_user(m_container_id, uid, m_group.gid, NULL, NULL, NULL, m_inspector->is_live());
+	}
+
+	if (user)
+	{
+		memcpy(&m_user, user, sizeof(scap_userinfo));
+	}
+	else
+	{
+		m_user.uid = uid;
+		m_user.gid = m_group.gid;
+		strcpy(m_user.name, "<NA>");
+		strcpy(m_user.homedir, "<NA>");
+		strcpy(m_user.shell, "<NA>");
+	}
+}
+
+void sinsp_threadinfo::set_group(uint32_t gid)
+{
+	scap_groupinfo *group = m_inspector->m_usergroup_manager.get_group(m_container_id, gid);
+	if (!group)
+	{
+		// this can fail if import_user is disabled
+		group = m_inspector->m_usergroup_manager.add_group(m_container_id, gid, NULL, m_inspector->is_live());
+	}
+
+	if (group)
+	{
+		memcpy(&m_group, group, sizeof(scap_groupinfo));
+	}
+	else
+	{
+		m_group.gid = gid;
+		strcpy(m_group.name, "<NA>");
+	}
+	// Force-sync user.gid and group id
+	m_user.gid = m_group.gid;
+}
+
+void sinsp_threadinfo::set_loginuser(uint32_t loginuid)
+{
+	scap_userinfo *login_user = m_inspector->m_usergroup_manager.get_user(m_container_id, loginuid);
+	if (!login_user)
+	{
+		// this can fail if import_user is disabled
+		login_user = m_inspector->m_usergroup_manager.get_user(m_container_id, loginuid);
+	}
+
+	if (login_user)
+	{
+		memcpy(&m_loginuser, login_user, sizeof(scap_userinfo));
+	}
+	else
+	{
+		m_loginuser.uid = loginuid;
+		m_loginuser.gid = m_group.gid;
+		strcpy(m_loginuser.name, "<NA>");
+		strcpy(m_loginuser.homedir, "<NA>");
+		strcpy(m_loginuser.shell, "<NA>");
+	}
+}
+
+sinsp_threadinfo::cgroups_t& sinsp_threadinfo::cgroups() const
+{
+	if(m_cgroups)
+	{
+		return *m_cgroups;
+	}
+
+	static cgroups_t empty;
+	return empty;
 }
 
 std::string sinsp_threadinfo::get_comm() const
@@ -620,7 +715,7 @@ string sinsp_threadinfo::get_env(const string& name)
 
 void sinsp_threadinfo::set_cgroups(const char* cgroups, size_t len)
 {
-	m_cgroups.clear();
+	decltype(m_cgroups) tmp_cgroups(new cgroups_t);
 
 	size_t offset = 0;
 	while(offset < len)
@@ -659,9 +754,11 @@ void sinsp_threadinfo::set_cgroups(const char* cgroups, size_t len)
 			subsys = "blkio";
 		}
 
-		m_cgroups.push_back(std::make_pair(subsys, cgroup));
+		tmp_cgroups->push_back(std::make_pair(subsys, cgroup));
 		offset += subsys_length + 1 + cgroup.length() + 1;
 	}
+
+	m_cgroups.swap(tmp_cgroups);
 }
 
 sinsp_threadinfo* sinsp_threadinfo::get_parent_thread()
@@ -889,7 +986,7 @@ const std::string& sinsp_threadinfo::get_cgroup(const std::string& subsys) const
 {
 	static const std::string notfound = "/";
 
-	for(const auto& it : m_cgroups)
+	for(const auto& it : cgroups())
 	{
 		if(it.first == subsys)
 		{
@@ -949,6 +1046,28 @@ void sinsp_threadinfo::traverse_parent_state(visitor_func_t &visitor)
 	}
 }
 
+void sinsp_threadinfo::set_exec_enter_tid(int64_t tid)
+{
+	m_exec_enter_tid.reset(new int64_t(tid));
+}
+
+bool sinsp_threadinfo::get_exec_enter_tid(int64_t* tid)
+{
+	if(m_exec_enter_tid == NULL)
+	{
+		return false;
+	}
+
+	*tid = *(m_exec_enter_tid.get());
+
+	return true;
+}
+
+void sinsp_threadinfo::clear_exec_enter_tid()
+{
+	m_exec_enter_tid = NULL;
+}
+
 void sinsp_threadinfo::populate_cmdline(string &cmdline, const sinsp_threadinfo *tinfo)
 {
 	cmdline = tinfo->get_comm();
@@ -972,7 +1091,7 @@ string sinsp_threadinfo::get_path_for_dir_fd(int64_t dir_fd)
 	sinsp_fdinfo_t* dir_fdinfo = get_fd(dir_fd);
 	if (!dir_fdinfo || dir_fdinfo->m_name.empty())
 	{
-#ifndef WIN32 // we will have to implement this for Windows
+#ifndef _WIN32 // we will have to implement this for Windows
 #ifdef HAS_CAPTURE
 		// Sad day; we don't have the directory in the tinfo's fd cache.
 		// Must manually look it up so we can resolve filenames correctly.
@@ -1004,7 +1123,7 @@ string sinsp_threadinfo::get_path_for_dir_fd(int64_t dir_fd)
 		             sinsp_logger::SEV_INFO);
 		return "";
 #endif
-#endif // WIN32
+#endif // _WIN32
 	}
 	return dir_fdinfo->m_name;
 }
@@ -1028,7 +1147,7 @@ size_t sinsp_threadinfo::cgroups_len() const
 {
 	size_t totlen = 0;
 
-	for(auto &cgroup : m_cgroups)
+	for(auto &cgroup : cgroups())
 	{
 		totlen += cgroup.first.size() + 1 + cgroup.second.size();
 		totlen++; // Trailing NULL
@@ -1084,7 +1203,7 @@ void sinsp_threadinfo::add_to_iovec(const string &str,
 // iov will be allocated and must be freed. rem is used to hold a
 // possibly truncated final argument.
 void sinsp_threadinfo::cgroups_to_iovec(struct iovec **iov, int *iovcnt,
-				       std::string &rem) const
+				       std::string &rem, const cgroups_t& cgroups) const
 {
 	uint32_t alen = SCAP_MAX_ARGS_SIZE;
 	static const string eq = "=";
@@ -1092,11 +1211,11 @@ void sinsp_threadinfo::cgroups_to_iovec(struct iovec **iov, int *iovcnt,
 	// We allocate an iovec big enough to hold all the cgroups and
 	// intermediate '=' signs. Based on alen, we might not use all
 	// of the iovec.
-	*iov = (struct iovec *) malloc((3 * m_cgroups.size()) * sizeof(struct iovec));
+	*iov = (struct iovec *) malloc((3 * cgroups.size()) * sizeof(struct iovec));
 
 	*iovcnt = 0;
 
-	for(auto it = m_cgroups.begin(); it != m_cgroups.end() && alen > 0; ++it)
+	for(auto it = cgroups.begin(); it != cgroups.end() && alen > 0; ++it)
 	{
 		add_to_iovec(it->first, false, (*iov)[(*iovcnt)++], alen, rem);
 		if(alen > 0)
@@ -1197,6 +1316,9 @@ void sinsp_threadinfo::fd_to_scap(scap_fdinfo *dst, sinsp_fdinfo_t* src)
 	case SCAP_FD_INOTIFY:
 	case SCAP_FD_TIMERFD:
 	case SCAP_FD_NETLINK:
+	case SCAP_FD_BPF:
+	case SCAP_FD_USERFAULTFD:
+	case SCAP_FD_IOURING:
 		strlcpy(dst->info.fname, src->m_name.c_str(), sizeof(dst->info.fname));
 		break;
 	default:
@@ -1327,6 +1449,15 @@ void sinsp_thread_manager::remove_thread(int64_t tid, bool force)
 				else
 				{
 					ASSERT(false);
+				}
+
+				// If the main thread has already been
+				// closed and now has no children,
+				// remove it now.
+				if((main_thread->m_flags & PPM_CL_CLOSED) &&
+				   main_thread->m_nchilds == 0)
+				{
+					m_inspector->m_tid_to_remove = main_thread->m_tid;
 				}
 			}
 			else
@@ -1485,8 +1616,8 @@ void sinsp_thread_manager::thread_to_scap(sinsp_threadinfo& tinfo, 	scap_threadi
 
 	sctinfo->flags = tinfo.m_flags ;
 	sctinfo->fdlimit = tinfo.m_fdlimit;
-	sctinfo->uid = tinfo.m_uid;
-	sctinfo->gid = tinfo.m_gid;
+	sctinfo->uid = tinfo.m_user.uid;
+	sctinfo->gid = tinfo.m_group.gid;
 	sctinfo->vmsize_kb = tinfo.m_vmsize_kb;
 	sctinfo->vmrss_kb = tinfo.m_vmrss_kb;
 	sctinfo->vmswap_kb = tinfo.m_vmswap_kb;
@@ -1495,81 +1626,40 @@ void sinsp_thread_manager::thread_to_scap(sinsp_threadinfo& tinfo, 	scap_threadi
 	sctinfo->vtid = tinfo.m_vtid;
 	sctinfo->vpid = tinfo.m_vpid;
 	sctinfo->fdlist = NULL;
-	sctinfo->loginuid = tinfo.m_loginuid;
+	sctinfo->loginuid = tinfo.m_loginuser.uid;
 	sctinfo->filtered_out = false;
 }
 
 void sinsp_thread_manager::dump_threads_to_file(scap_dumper_t* dumper)
 {
-	//
-	// First pass of the table to calculate the lengths
-	//
-	uint32_t totlen = 0;
-
-	vector<uint32_t> lengths;
-
-	m_threadtable.loop([&] (sinsp_threadinfo& tinfo) {
-		uint32_t il = (uint32_t)
-			(sizeof(uint32_t) +     // len
-			sizeof(uint64_t) +	// tid
-			sizeof(uint64_t) +	// pid
-			sizeof(uint64_t) +	// ptid
-			sizeof(uint64_t) +	// sid
-			sizeof(uint64_t) +  // pgid
-			2 + MIN(tinfo.m_comm.size(), SCAP_MAX_PATH_SIZE) +
-			2 + MIN(tinfo.m_exe.size(), SCAP_MAX_PATH_SIZE) +
-			2 + MIN(tinfo.m_exepath.size(), SCAP_MAX_PATH_SIZE) +
-                        2 + MIN(tinfo.args_len(), SCAP_MAX_ARGS_SIZE) +
-                        // 1 is sizeof("/")
-                        2 + MIN((tinfo.m_cwd == "")? 1 : tinfo.m_cwd.size(), SCAP_MAX_PATH_SIZE) +
-			sizeof(uint64_t) +	// fdlimit
-			sizeof(uint32_t) +	// flags
-			sizeof(uint32_t) +	// uid
-			sizeof(uint32_t) +	// gid
-			sizeof(uint32_t) +  // vmsize_kb
-			sizeof(uint32_t) +  // vmrss_kb
-			sizeof(uint32_t) +  // vmswap_kb
-			sizeof(uint64_t) +  // pfmajor
-			sizeof(uint64_t) +  // pfminor
-                        2 + MIN(tinfo.env_len(), SCAP_MAX_ENV_SIZE) +
-			sizeof(int64_t) +  // vtid
-			sizeof(int64_t) +  // vpid
-                        2 + MIN(tinfo.cgroups_len(), SCAP_MAX_CGROUPS_SIZE) +
-			2 + MIN(tinfo.m_root.size(), SCAP_MAX_PATH_SIZE)) +
-			sizeof(int32_t) + // loginuid;
-			sizeof(uint8_t); // exe_writable
-
-		lengths.push_back(il);
-		totlen += il;
-		return true;
-	});
-
-	//
-	// Second pass of the table to dump the Threads
-	//
-	if(scap_write_proclist_header(m_inspector->m_h, dumper, totlen) != SCAP_SUCCESS)
+	if(m_threadtable.size() == 0)
 	{
-		throw sinsp_exception(scap_getlasterr(m_inspector->m_h));
+		return;
 	}
 
-	uint32_t idx = 0;
+	scap_dumper_t *proclist_dumper = scap_write_proclist_begin(m_inspector->m_h);
+
+	uint32_t totlen = 0;
 	m_threadtable.loop([&] (sinsp_threadinfo& tinfo) {
 		scap_threadinfo *sctinfo;
 		struct iovec *args_iov, *envs_iov, *cgroups_iov;
 		int argscnt, envscnt, cgroupscnt;
 		string argsrem, envsrem, cgroupsrem;
+		uint32_t entrylen = 0;
+		auto cg = tinfo.cgroups();
 
 		if((sctinfo = scap_proc_alloc(m_inspector->m_h)) == NULL)
 		{
+			scap_dump_close(proclist_dumper);
 			throw sinsp_exception(scap_getlasterr(m_inspector->m_h));
 		}
 
 		thread_to_scap(tinfo, sctinfo);
 		tinfo.args_to_iovec(&args_iov, &argscnt, argsrem);
 		tinfo.env_to_iovec(&envs_iov, &envscnt, envsrem);
-		tinfo.cgroups_to_iovec(&cgroups_iov, &cgroupscnt, cgroupsrem);
+		tinfo.cgroups_to_iovec(&cgroups_iov, &cgroupscnt, cgroupsrem, cg);
 
-		if(scap_write_proclist_entry_bufs(m_inspector->m_h, dumper, sctinfo, lengths[idx++],
+		if(scap_write_proclist_entry_bufs(m_inspector->m_h, proclist_dumper, sctinfo, &entrylen,
 						  tinfo.m_comm.c_str(),
 						  tinfo.m_exe.c_str(),
 						  tinfo.m_exepath.c_str(),
@@ -1579,8 +1669,11 @@ void sinsp_thread_manager::dump_threads_to_file(scap_dumper_t* dumper)
 						  cgroups_iov, cgroupscnt,
 						  tinfo.m_root.c_str()) != SCAP_SUCCESS)
 		{
+			scap_dump_close(proclist_dumper);
 			throw sinsp_exception(scap_getlasterr(m_inspector->m_h));
 		}
+
+		totlen += entrylen;
 
 		free(args_iov);
 		free(envs_iov);
@@ -1590,13 +1683,13 @@ void sinsp_thread_manager::dump_threads_to_file(scap_dumper_t* dumper)
 		return true;
 	});
 
-	if(scap_write_proclist_trailer(m_inspector->m_h, dumper, totlen) != SCAP_SUCCESS)
+	if(scap_write_proclist_end(m_inspector->m_h, dumper, proclist_dumper, totlen) != SCAP_SUCCESS)
 	{
 		throw sinsp_exception(scap_getlasterr(m_inspector->m_h));
 	}
 
 	//
-	// Third pass of the table to dump the FDs
+	// Dump the FDs
 	//
 
 	m_threadtable.loop([&] (sinsp_threadinfo& tinfo) {
@@ -1744,10 +1837,10 @@ threadinfo_map_t::ptr_t sinsp_thread_manager::get_thread_ref(int64_t tid, bool q
             newti->m_ptid = -1;
             newti->m_comm = "<NA>";
             newti->m_exe = "<NA>";
-            newti->m_uid = 0xffffffff;
-            newti->m_gid = 0xffffffff;
+            newti->m_user.uid = 0xffffffff;
+            newti->m_group.gid = 0xffffffff;
             newti->m_nchilds = 0;
-            newti->m_loginuid = 0xffffffff;
+            newti->m_loginuser.uid = 0xffffffff;
         }
 
         //

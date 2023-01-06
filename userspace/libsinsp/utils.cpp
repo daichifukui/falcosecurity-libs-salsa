@@ -67,9 +67,7 @@ limitations under the License.
 sinsp_evttables g_infotables;
 sinsp_logger g_logger;
 sinsp_initializer g_initializer;
-#ifdef HAS_FILTERING
 sinsp_filter_check_list g_filterlist;
-#endif
 sinsp_protodecoder_list g_decoderlist;
 
 //
@@ -816,7 +814,8 @@ bool sinsp_utils::is_ipv4_mapped_ipv6(uint8_t* paddr)
 const struct ppm_param_info* sinsp_utils::find_longest_matching_evt_param(string name)
 {
 	uint32_t maxlen = 0;
-	const struct ppm_param_info* res = NULL;
+	const struct ppm_param_info* res = nullptr;
+	const auto name_len = name.size();
 
 	for(uint32_t j = 0; j < PPM_EVENT_MAX; j++)
 	{
@@ -824,18 +823,19 @@ const struct ppm_param_info* sinsp_utils::find_longest_matching_evt_param(string
 
 		for(uint32_t k = 0; k < ei->nparams; k++)
 		{
-			const struct ppm_param_info* pi = &ei->params[k];
+			const ppm_param_info* pi = &ei->params[k];
 			const char* an = pi->name;
-			uint32_t alen = (uint32_t)strlen(an);
-			string subs = string(name, 0, alen);
+			const auto alen = strlen(an);
 
-			if(subs == an)
+			if (alen > name_len || alen <= maxlen)
 			{
-				if(alen > maxlen)
-				{
-					res = pi;
-					maxlen = alen;
-				}
+				continue;
+			}
+
+			if (name.compare(0, alen, pi->name) == 0)
+			{
+				res = pi;
+				maxlen = alen;
 			}
 		}
 	}
@@ -843,12 +843,10 @@ const struct ppm_param_info* sinsp_utils::find_longest_matching_evt_param(string
 	return res;
 }
 
-#ifdef HAS_FILTERING
 void sinsp_utils::get_filtercheck_fields_info(OUT vector<const filter_check_info*>& list)
 {
 	g_filterlist.get_all_fields(list);
 }
-#endif
 
 uint64_t sinsp_utils::get_current_time_ns()
 {
@@ -1386,6 +1384,12 @@ const char* param_type_to_string(ppm_param_type pt)
 		return "FLAGS16";
 	case PT_FLAGS32:
 		return "FLAGS32";
+	case PT_ENUMFLAGS8:
+		return "ENUMFLAGS8";
+	case PT_ENUMFLAGS16:
+		return "ENUMFLAGS16";
+	case PT_ENUMFLAGS32:
+		return "ENUMFLAGS32";
 	case PT_MODE:
 		return "MODE";
 	case PT_UID:
@@ -1537,6 +1541,98 @@ bool sinsp_utils::startswith(const std::string& s, const std::string& prefix)
 	return strncmp(s.c_str(), prefix.c_str(), prefix_len) == 0;
 }
 
+bool sinsp_utils::unhex(const std::vector<char> &hex_chars, std::vector<char> &hex_bytes)
+{
+	if(hex_chars.size() % 2 != 0 || 
+		!std::all_of(hex_chars.begin(), hex_chars.end(), [](unsigned char c){ return std::isxdigit(c); }))
+	{
+		return false;
+	}
+
+	std::stringstream ss;
+	for(size_t i = 0; i < hex_chars.size(); i += 2)
+	{
+		int byte;
+		ss << std::hex << hex_chars.at(i) << hex_chars.at(i + 1);
+		ss >> byte;
+		hex_bytes.push_back(byte & 0xff);
+		ss.str(std::string());
+		ss.clear();
+	}
+	
+	return true;
+}
+
+const vector<string> capabilities {
+	{"CAP_CHOWN"},
+	{"CAP_DAC_OVERRIDE"},
+	{"CAP_DAC_READ_SEARCH"},
+	{"CAP_FOWNER"},
+	{"CAP_FSETID"},
+	{"CAP_KILL"},
+	{"CAP_SETGID"},
+	{"CAP_SETUID"},
+	{"CAP_SETPCAP"},
+	{"CAP_LINUX_IMMUTABLE"},
+	{"CAP_NET_BIND_SERVICE"},
+	{"CAP_NET_BROADCAST"},
+	{"CAP_NET_ADMIN"},
+	{"CAP_NET_RAW"},
+	{"CAP_IPC_LOCK"},
+	{"CAP_IPC_OWNER"},
+	{"CAP_SYS_MODULE"},
+	{"CAP_SYS_RAWIO"},
+	{"CAP_SYS_CHROOT"},
+	{"CAP_SYS_PTRACE"},
+	{"CAP_SYS_PACCT"},
+	{"CAP_SYS_ADMIN"},
+	{"CAP_SYS_BOOT"},
+	{"CAP_SYS_NICE"},
+	{"CAP_SYS_RESOURCE"},
+	{"CAP_SYS_TIME"},
+	{"CAP_SYS_TTY_CONFIG"},
+	{"CAP_MKNOD"},
+	{"CAP_LEASE"},
+	{"CAP_AUDIT_WRITE"},
+	{"CAP_AUDIT_CONTROL"},
+	{"CAP_SETFCAP"},
+	{"CAP_MAC_OVERRIDE"},
+	{"CAP_MAC_ADMIN"},
+	{"CAP_SYSLOG"},
+	{"CAP_WAKE_ALARM"},
+	{"CAP_BLOCK_SUSPEND"},
+	{"CAP_AUDIT_READ"},
+	{"CAP_PERFMON"},
+	{"CAP_BPF"},
+	{"CAP_CHECKPOINT_RESTORE"},
+};
+
+std::string sinsp_utils::caps_to_string(const uint64_t caps)
+{
+	std::string res;
+
+	for(size_t i = 0; i < capabilities.size(); ++i)
+	{
+		uint64_t current_cap = (uint64_t)1 << i; 
+		if(caps & current_cap)
+		{
+			res += capabilities[i];
+			res += " ";
+		}
+	}
+
+	if(res.length() > 0)
+	{
+		res = res.substr(0, res.length() - 1);
+	}
+
+	return res;
+}
+
+uint64_t sinsp_utils::get_max_caps()
+{
+	return ((uint64_t)1 << capabilities.size()) - 1;
+}
 
 ///////////////////////////////////////////////////////////////////////////////
 // sinsp_numparser implementation

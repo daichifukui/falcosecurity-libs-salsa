@@ -6,8 +6,8 @@ This file is dual licensed under either the MIT or GPL 2. See MIT.txt
 or GPL2.txt for full copies of the license.
 
 */
-#ifndef __SYSDIGBPF_HELPERS_H
-#define __SYSDIGBPF_HELPERS_H
+#ifndef __FILLER_HELPERS_H
+#define __FILLER_HELPERS_H
 
 #include <linux/compat.h>
 #include <net/compat.h>
@@ -20,6 +20,10 @@ or GPL2.txt for full copies of the license.
 
 #include "../ppm_flag_helpers.h"
 #include "builtins.h"
+
+// Old kernels (like 4.14) have too strict limits on the bpf program length to support 32 path components. For the moment we decrease the limit to 16.
+#define MAX_PATH_COMPONENTS 16
+#define MAX_PATH_LENGTH 4096
 
 static __always_inline bool in_port_range(uint16_t port, uint16_t min, uint16_t max)
 {
@@ -57,6 +61,57 @@ static __always_inline struct file *bpf_fget(int fd)
 	return fil;
 }
 
+// Kernel 5.10 introduced a new bpf_helper called `bpf_d_path` to extract a file path starting from a file descriptor.
+// Libscap loads our bpf programs as `BPF_PROG_TYPE_RAW_TRACEPOINT` programs. This type of program doesn't seem able to call this new helper because it is out of its scope. For more details see here https://github.com/torvalds/linux/blob/58e1100fdc5990b0cc0d4beaf2562a92e621ac7d/kernel/trace/bpf_trace.c#L1574
+static __always_inline char *bpf_get_path(struct filler_data *data, int fd)
+{
+	struct file *f = bpf_fget(fd);
+	const unsigned char** pointers_buf = (const unsigned char**)data->tmp_scratch;
+	char *filepath = (char *)&data->tmp_scratch[(MAX_PATH_COMPONENTS* sizeof(const unsigned char*)) & SCRATCH_SIZE_HALF];
+
+	struct dentry *de_p = _READ(f->f_path.dentry); 
+	if(!de_p)
+	{
+		return NULL;
+	}
+	struct dentry de = _READ(*de_p); 
+	uint16_t i = 0;
+	pointers_buf[i & (MAX_PATH_COMPONENTS-1)] = de.d_name.name;
+	uint16_t nreads = 1;
+
+	# pragma unroll MAX_PATH_COMPONENTS
+	for(i = 1; i < MAX_PATH_COMPONENTS && de.d_parent != de_p; i++)
+	{
+		de_p = de.d_parent;
+		de = _READ(*de.d_parent);
+		pointers_buf[i & (MAX_PATH_COMPONENTS-1)] = de.d_name.name;
+		nreads++;
+	}
+
+	uint32_t curoff_bounded = 0;
+	uint16_t path_level = 0;
+	int res = 0;
+
+	# pragma unroll MAX_PATH_COMPONENTS
+	for(i = 1; i < MAX_PATH_COMPONENTS && i <= nreads && res >= 0; i++)
+	{
+		path_level = (nreads-i) & (MAX_PATH_COMPONENTS-1);	
+		res = bpf_probe_read_str(&filepath[curoff_bounded], MAX_PATH_LENGTH,
+				(const void*)pointers_buf[path_level]);	
+		curoff_bounded = (curoff_bounded+res-1) & SCRATCH_SIZE_HALF;
+		if(i>1 && i<nreads && res>0)
+		{
+			filepath[curoff_bounded] = '/';
+			curoff_bounded = (curoff_bounded+1) & SCRATCH_SIZE_HALF;
+		}
+	}
+	if(res<0)
+	{
+		return NULL;
+	}
+	return filepath;
+}
+
 static __always_inline struct socket *bpf_sockfd_lookup(struct filler_data *data,
 							int fd)
 {
@@ -87,31 +142,32 @@ static __always_inline unsigned long bpf_encode_dev(dev_t dev)
 	return (minor & 0xff) | (major << 8) | ((minor & ~0xff) << 12);
 }
 
-static __always_inline bool bpf_get_fd_dev_ino(int fd, unsigned long *dev, unsigned long *ino)
+static __always_inline void bpf_get_fd_dev_ino(int fd, unsigned long *dev, unsigned long *ino)
 {
 	struct super_block *sb;
 	struct inode *inode;
 	struct file *file;
 	dev_t kdev;
 
+	if (fd < 0)
+		return;
+
 	file = bpf_fget(fd);
 	if (!file)
-		return false;
+		return;
 
 	inode = _READ(file->f_inode);
 	if (!inode)
-		return false;
+		return;
 
 	sb = _READ(inode->i_sb);
 	if (!sb)
-		return false;
+		return;
 
 	kdev = _READ(sb->s_dev);
 	*dev = bpf_encode_dev(kdev);
 
 	*ino = _READ(inode->i_ino);
-
-	return true;
 }
 
 static __always_inline bool bpf_ipv6_addr_any(const struct in6_addr *a)
@@ -741,8 +797,8 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 					     bool enforce_snaplen)
 {
 	unsigned int len_dyn = 0;
-	unsigned int len;
-	unsigned long curoff_bounded;
+	unsigned int len = 0;
+	unsigned long curoff_bounded = 0;
 
 	curoff_bounded = data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF;
 	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
@@ -767,56 +823,86 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 	case PT_CHARBUF:
 	case PT_FSPATH:
 	case PT_FSRELPATH: {
-		if (!data->curarg_already_on_frame) {
+		if (!data->curarg_already_on_frame) 
+		{
 			int res;
-
-			res = bpf_probe_read_str(&data->buf[curoff_bounded],
-						 PPM_MAX_ARG_SIZE,
-						 (const void *)val);
-			if (res == -EFAULT)
-				return PPM_FAILURE_INVALID_USER_MEMORY;
-			len = res;
-		} else {
+			/* Return `res<0` only in case of error. */ 
+			res = bpf_probe_read_str(&data->buf[curoff_bounded], 
+						PPM_MAX_ARG_SIZE,
+						(const void *)val);
+			if(res >= 0)
+			{
+				len = res;
+			}
+			else
+			{
+				/* This should be already `0`, but just to be future-proof. */
+				len = 0;
+			}
+		} 
+		else
+		{
 			len = val_len;
 		}
 		break;
 	}
 	case PT_BYTEBUF: {
-		if (val_len) {
+		if(data->curarg_already_on_frame || (val && val_len))
+		{
 			len = val_len;
 
-			if (enforce_snaplen) {
+			if(enforce_snaplen) 
+			{
 				u32 dpi_lookahead_size = DPI_LOOKAHEAD_SIZE;
 				unsigned int sl;
 
-				if (dpi_lookahead_size > len)
+				if(dpi_lookahead_size > len)
+				{
 					dpi_lookahead_size = len;
+				}
 
-				if (!data->curarg_already_on_frame) {
+				if(!data->curarg_already_on_frame) 
+				{
+					/* We need to read the first `dpi_lookahead_size` bytes. 
+					 * If we are not able to read at least `dpi_lookahead_size` 
+					 * we send an empty param `len=0`.
+					 */
 					volatile u16 read_size = dpi_lookahead_size;
 
 #ifdef BPF_FORBIDS_ZERO_ACCESS
-					if (read_size)
-						if (bpf_probe_read(&data->buf[curoff_bounded],
-								   ((read_size - 1) & SCRATCH_SIZE_HALF) + 1,
-								   (void *)val))
+					if(!read_size || bpf_probe_read(&data->buf[curoff_bounded],
+								((read_size - 1) & SCRATCH_SIZE_HALF) + 1,
+								(void *)val))
+					{
+						len=0;
+						break;
+					}
 #else
-					if (bpf_probe_read(&data->buf[curoff_bounded],
-							   read_size & SCRATCH_SIZE_HALF,
-							   (void *)val))
-#endif
-						return PPM_FAILURE_INVALID_USER_MEMORY;
+					if(bpf_probe_read(&data->buf[curoff_bounded],
+								read_size & SCRATCH_SIZE_HALF,
+								(void *)val))
+					{
+						len=0;
+						break;
+					}
+#endif /* BPF_FORBIDS_ZERO_ACCESS */
 				}
 
+				/* If `curarg` was already on frame, we are interested only in this computation,
+				 * so we can understand how many bytes of the `curarg` we have to consider.
+				 */
 				sl = bpf_compute_snaplen(data, dpi_lookahead_size);
-				if (len > sl)
+				if(len > sl)
+				{
 					len = sl;
+				}
 			}
 
 			if (len > PPM_MAX_ARG_SIZE)
 				len = PPM_MAX_ARG_SIZE;
 
-			if (!data->curarg_already_on_frame) {
+			if(!data->curarg_already_on_frame)
+			{
 				volatile u16 read_size = len;
 
 				curoff_bounded = data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF;
@@ -826,18 +912,28 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 				}
 
 #ifdef BPF_FORBIDS_ZERO_ACCESS
-				if (read_size)
-					if (bpf_probe_read(&data->buf[curoff_bounded],
-							   ((read_size - 1) & SCRATCH_SIZE_HALF) + 1,
-							   (void *)val))
+
+				if (!read_size || bpf_probe_read(&data->buf[curoff_bounded],
+							((read_size - 1) & SCRATCH_SIZE_HALF) + 1,
+							(void *)val))
+				{
+					len=0;
+					break;
+				}
 #else
 				if (bpf_probe_read(&data->buf[curoff_bounded],
-						   read_size & SCRATCH_SIZE_HALF,
-						   (void *)val))
-#endif
-					return PPM_FAILURE_INVALID_USER_MEMORY;
+							read_size & SCRATCH_SIZE_HALF,
+							(void *)val))
+				{
+					len=0;
+					break;
+				}
+#endif /* BPF_FORBIDS_ZERO_ACCESS */
 			}
-		} else {
+		} 
+		else 
+		{
+			/* Handle NULL pointers */
 			len = 0;
 		}
 		break;
@@ -855,12 +951,14 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 		len = val_len;
 		break;
 	case PT_FLAGS8:
+	case PT_ENUMFLAGS8:
 	case PT_UINT8:
 	case PT_SIGTYPE:
 		*((u8 *)&data->buf[curoff_bounded]) = val;
 		len = sizeof(u8);
 		break;
 	case PT_FLAGS16:
+	case PT_ENUMFLAGS16:
 	case PT_UINT16:
 	case PT_SYSCALLID:
 		*((u16 *)&data->buf[curoff_bounded]) = val;
@@ -872,6 +970,7 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 	case PT_UID:
 	case PT_GID:
 	case PT_SIGSET:
+	case PT_ENUMFLAGS32:
 		*((u32 *)&data->buf[curoff_bounded]) = val;
 		len = sizeof(u32);
 		break;
@@ -969,11 +1068,10 @@ static __always_inline int bpf_val_to_ring_type(struct filler_data *data,
 
 static __always_inline bool bpf_in_ia32_syscall()
 {
-#if (defined(__i386__) || defined(__x86_64__)  || defined(_M_IX86))
-	struct task_struct *task;
-	u32 status;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	u32 status = 0;
 
-	task = (struct task_struct *)bpf_get_current_task();
+#ifdef CONFIG_X86_64
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 18)
 	status = _READ(task->thread.status);
@@ -983,12 +1081,35 @@ static __always_inline bool bpf_in_ia32_syscall()
 	status = _READ(task->thread.status);
 #else
 	status = _READ(task->thread_info.status);
-#endif
+#endif /* LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 18) */
 
+	/* See here for the definition:
+	 * https://github.com/torvalds/linux/blob/69cb6c6556ad89620547318439d6be8bb1629a5a/arch/x86/include/asm/thread_info.h#L212
+	 */
 	return status & TS_COMPAT;
-#else /* X86 */
-	return 0;
-#endif /* X86 */
+
+#elif defined(CONFIG_ARM64)
+
+	/* See here for the definition:
+	 * https://github.com/torvalds/linux/blob/69cb6c6556ad89620547318439d6be8bb1629a5a/arch/arm64/include/asm/thread_info.h#L99
+	 */
+	status = _READ(task->thread_info.flags);
+	return status & _TIF_32BIT;
+
+#elif defined(CONFIG_S390)
+
+	/* See here for the definition: 
+	 * https://github.com/torvalds/linux/blob/69cb6c6556ad89620547318439d6be8bb1629a5a/arch/s390/include/asm/thread_info.h#L101
+	 */
+	status = _READ(task->thread_info.flags);
+	return status & _TIF_31BIT;
+
+#else
+
+	/* Unknown architecture. */
+	return false;
+
+#endif /* CONFIG_X86_64 */
 }
 
 #endif

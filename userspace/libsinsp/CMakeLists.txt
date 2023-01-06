@@ -21,6 +21,22 @@ include_directories(./include)
 
 option(USE_BUNDLED_DEPS "Enable bundled dependencies instead of using the system ones" ON)
 
+if(NOT MSVC)
+	if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+		add_definitions(-DHAS_CAPTURE)
+	endif()
+	add_definitions(-DHAVE_PWD_H)
+	add_definitions(-DHAVE_GRP_H)
+else() # MSVC
+	# todo(leogr): this should be removed - double check
+	add_definitions(-DHAS_CAPTURE)
+endif()
+
+if(NOT DEFINED CHISEL_TOOL_LIBRARY_NAME)
+	set(CHISEL_TOOL_LIBRARY_NAME "sinsp")
+endif()
+add_definitions(-DCHISEL_TOOL_LIBRARY_NAME="${CHISEL_TOOL_LIBRARY_NAME}")
+
 include(ExternalProject)
 
 if(NOT WIN32 AND NOT APPLE)
@@ -35,6 +51,9 @@ endif()
 
 if(NOT MINIMAL_BUILD)
 	include(cares)
+	if (NOT WIN32)
+		include(curl)
+	endif() # NOT WIN32
 endif()
 
 if(NOT WIN32 AND NOT APPLE)
@@ -42,7 +61,6 @@ if(NOT WIN32 AND NOT APPLE)
 		include(grpc)
 		include(protobuf)
 		include(openssl)
-		include(curl)
 	endif() # NOT MINIMAL_BUILD
 	include(jq)
 	include_directories("${CMAKE_CURRENT_BINARY_DIR}")
@@ -53,6 +71,9 @@ if(NOT WIN32)
 endif()
 
 set(SINSP_SOURCES
+	filter/ast.cpp
+	filter/escaping.cpp
+	filter/parser.cpp
 	container.cpp
 	container_engine/container_engine_base.cpp
 	container_engine/static_container.cpp
@@ -79,14 +100,16 @@ set(SINSP_SOURCES
 	"${JSONCPP_LIB_SRC}"
 	logger.cpp
 	parsers.cpp
+	../plugin/plugin_loader.c
 	plugin.cpp
+	plugin_manager.cpp
+	plugin_filtercheck.cpp
 	prefix_search.cpp
 	protodecoder.cpp
 	threadinfo.cpp
 	tuples.cpp
 	sinsp.cpp
 	stats.cpp
-	table.cpp
 	token_bucket.cpp
 	stopwatch.cpp
 	uri_parser.c
@@ -95,8 +118,9 @@ set(SINSP_SOURCES
 	utils.cpp
 	user_event.cpp
 	value_parser.cpp
-	viewinfo.cpp
-)
+	user.cpp
+	gvisor_config.cpp
+	sinsp_ppm_sc.cpp)
 
 if(WITH_CHISEL)
 	list(APPEND SINSP_SOURCES
@@ -104,8 +128,8 @@ if(WITH_CHISEL)
 		../chisel/chisel_fields_info.cpp
 		../chisel/chisel_utils.cpp
 		../chisel/chisel.cpp
-		../chisel/lua_parser_api.cpp
-		../chisel/lua_parser.cpp)
+		../chisel/chisel_viewinfo.cpp
+		../chisel/chisel_table.cpp)
 endif()
 
 if(NOT MINIMAL_BUILD)
@@ -177,9 +201,11 @@ set(SINSP_LIBRARIES
 	scap
 	"${CURL_LIBRARIES}"
 	"${JSONCPP_LIB}"
-	"${CARES_LIB}")
+	"${CARES_LIB}"
+	"${RE2_LIB}")
 
 add_dependencies(sinsp valijson)
+add_dependencies(sinsp re2)
 
 if(WITH_CHISEL AND USE_BUNDLED_LUAJIT)
 	add_dependencies(sinsp luajit)
@@ -274,6 +300,12 @@ endif() # NOT WIN32
 
 target_link_libraries(sinsp ${SINSP_LIBRARIES})
 
+if(APPLE)
+	target_link_libraries(sinsp "-framework CoreFoundation")
+	target_link_libraries(sinsp "-framework SystemConfiguration")
+	set_target_properties(sinsp PROPERTIES LINK_FLAGS "-Wl,-F/Library/Frameworks")
+endif()
+
 option(CREATE_TEST_TARGETS "Enable make-targets for unit testing" ON)
 
 if(CREATE_TEST_TARGETS AND NOT WIN32)
@@ -281,11 +313,8 @@ if(CREATE_TEST_TARGETS AND NOT WIN32)
 		add_subdirectory(test)
 endif()
 
-if(CMAKE_SYSTEM_NAME MATCHES "Linux")
-    option(BUILD_LIBSINSP_EXAMPLES "Build libsinsp examples" ON)
-
-    if (BUILD_LIBSINSP_EXAMPLES)
-        add_subdirectory(examples)
-    endif()
+option(BUILD_LIBSINSP_EXAMPLES "Build libsinsp examples" ON)
+if (BUILD_LIBSINSP_EXAMPLES)
+	add_subdirectory(examples)
 endif()
 

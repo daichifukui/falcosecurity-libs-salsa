@@ -105,7 +105,7 @@ void sinsp_parser::init_metaevt(metaevents_state& evt_state, uint16_t evt_type, 
 	evt_state.m_piscapevt = 0;
 	init_scapevt(evt_state, evt_type, buf_size);
 	evt_state.m_metaevt.m_inspector = m_inspector;
-	evt_state.m_metaevt.m_info = &(g_infotables.m_event_info[PPME_SYSDIGEVENT_X]);
+	evt_state.m_metaevt.m_info = &(g_infotables.m_event_info[PPME_SCAPEVENT_X]);
 	evt_state.m_metaevt.m_cpuid = 0;
 	evt_state.m_metaevt.m_evtnum = 0;
 	evt_state.m_metaevt.m_fdinfo = NULL;
@@ -140,7 +140,7 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 		   etype != PPME_SCHEDSWITCH_6_E &&
 		   etype != PPME_DROP_E &&
 		   etype != PPME_DROP_X &&
-		   etype != PPME_SYSDIGEVENT_E &&
+		   etype != PPME_SCAPEVENT_E &&
 		   etype != PPME_PROCINFO_E &&
 		   etype != PPME_CPU_HOTPLUG_E &&
 		   m_inspector->m_self_pid)
@@ -176,7 +176,6 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 	//
 	// Filtering
 	//
-#if defined(HAS_FILTERING) && defined(HAS_CAPTURE_FILTERING)
 	bool do_filter_later = false;
 
 	if(m_inspector->m_filter)
@@ -236,7 +235,6 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 	}
 
 	evt->m_filtered_out = false;
-#endif
 
 	//
 	// Route the event to the proper function
@@ -269,11 +267,13 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 	case PPME_SYSCALL_SETRESGID_E:
 	case PPME_SYSCALL_SETUID_E:
 	case PPME_SYSCALL_SETGID_E:
+	case PPME_SYSCALL_SETPGID_E:
+		store_event(evt);
+		break;
 	case PPME_SYSCALL_EXECVE_18_E:
 	case PPME_SYSCALL_EXECVE_19_E:
 	case PPME_SYSCALL_EXECVEAT_E:
-	case PPME_SYSCALL_SETPGID_E:
-		store_event(evt);
+		parse_execve_enter(evt);
 		break;
 	case PPME_SYSCALL_WRITE_E:
 		if(!m_inspector->m_is_dumping && evt->m_tinfo != nullptr)
@@ -313,6 +313,7 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 	case PPME_SYSCALL_OPENAT_X:
 	case PPME_SYSCALL_OPENAT_2_X:
 	case PPME_SYSCALL_OPENAT2_X:
+	case PPME_SYSCALL_OPEN_BY_HANDLE_AT_X:
 		parse_open_openat_creat_exit(evt);
 		break;
 	case PPME_SYSCALL_SELECT_E:
@@ -320,6 +321,14 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 	case PPME_SYSCALL_PPOLL_E:
 	case PPME_SYSCALL_EPOLLWAIT_E:
 		parse_select_poll_epollwait_enter(evt);
+		break;
+	case PPME_SYSCALL_UNSHARE_E:
+	case PPME_SYSCALL_SETNS_E:
+		store_event(evt);
+		break;
+	case PPME_SYSCALL_UNSHARE_X:
+	case PPME_SYSCALL_SETNS_X:
+		parse_unshare_setns_exit(evt);
 		break;
 	case PPME_SYSCALL_CLONE_11_X:
 	case PPME_SYSCALL_CLONE_16_X:
@@ -399,16 +408,28 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 		parse_shutdown_exit(evt);
 		break;
 	case PPME_SYSCALL_DUP_X:
+	case PPME_SYSCALL_DUP_1_X:
+	case PPME_SYSCALL_DUP2_X:
+	case PPME_SYSCALL_DUP3_X:
 		parse_dup_exit(evt);
 		break;
 	case PPME_SYSCALL_SIGNALFD_X:
-		parse_signalfd_exit(evt);
+		parse_single_param_fd_exit(evt, SCAP_FD_SIGNALFD);
 		break;
 	case PPME_SYSCALL_TIMERFD_CREATE_X:
-		parse_timerfd_create_exit(evt);
+		parse_single_param_fd_exit(evt, SCAP_FD_TIMERFD);
 		break;
 	case PPME_SYSCALL_INOTIFY_INIT_X:
-		parse_inotify_init_exit(evt);
+		parse_single_param_fd_exit(evt, SCAP_FD_INOTIFY);
+		break;
+	case PPME_SYSCALL_BPF_2_X:
+		parse_single_param_fd_exit(evt, SCAP_FD_BPF);
+		break;
+	case PPME_SYSCALL_USERFAULTFD_X:
+		parse_single_param_fd_exit(evt, SCAP_FD_USERFAULTFD);
+		break;
+	case PPME_SYSCALL_IO_URING_SETUP_X:
+		parse_single_param_fd_exit(evt, SCAP_FD_IOURING);
 		break;
 	case PPME_SYSCALL_GETRLIMIT_X:
 	case PPME_SYSCALL_SETRLIMIT_X:
@@ -478,6 +499,17 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 			parse_getsockopt_exit(evt);
 		}
 		break;
+	case PPME_SYSCALL_CAPSET_X:
+		parse_capset_exit(evt);
+		break;
+	case PPME_USER_ADDED_E:
+	case PPME_USER_DELETED_E:
+		parse_user_evt(evt);
+		break;
+	case PPME_GROUP_ADDED_E:
+	case PPME_GROUP_DELETED_E:
+		parse_group_evt(evt);
+		break;
 	default:
 		break;
 	}
@@ -486,7 +518,6 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 	// With some state-changing events like clone, execve and open, we do the
 	// filtering after having updated the state
 	//
-#if defined(HAS_FILTERING) && defined(HAS_CAPTURE_FILTERING)
 	if(do_filter_later)
 	{
 		if(m_inspector->run_filters_on_evt(evt) == false)
@@ -496,7 +527,6 @@ void sinsp_parser::process_event(sinsp_evt *evt)
 		}
 		evt->m_filtered_out = false;
 	}
-#endif
 	//
 	// Offline captures can produce events with the SCAP_DF_STATE_ONLY. They are
 	// supposed to go through the engine, but they must be filtered out before
@@ -619,7 +649,12 @@ bool sinsp_parser::reset(sinsp_evt *evt)
 		query_os = true;
 	}
 
-	if(etype == PPME_CONTAINER_JSON_E || etype == PPME_CONTAINER_JSON_2_E)
+	if(etype == PPME_CONTAINER_JSON_E ||
+	   etype == PPME_CONTAINER_JSON_2_E ||
+	   etype == PPME_USER_ADDED_E ||
+	   etype == PPME_USER_DELETED_E ||
+	   etype == PPME_GROUP_ADDED_E ||
+	   etype == PPME_GROUP_DELETED_E)
 	{
 		evt->m_tinfo = nullptr;
 		return true;
@@ -702,7 +737,14 @@ bool sinsp_parser::reset(sinsp_evt *evt)
 			ASSERT((int64_t)tinfo->m_latency >= 0);
 		}
 
-		if(etype == tinfo->m_lastevent_type + 1)
+		if((etype==PPME_SYSCALL_EXECVE_18_X ||
+		   etype==PPME_SYSCALL_EXECVE_19_X)
+		   &&
+		   tinfo->m_lastevent_type == PPME_SYSCALL_EXECVEAT_E)
+		{
+			tinfo->set_lastevent_data_validity(true);
+		}
+		else if(etype == tinfo->m_lastevent_type + 1)
 		{
 			tinfo->set_lastevent_data_validity(true);
 		}
@@ -868,6 +910,26 @@ bool sinsp_parser::retrieve_enter_event(sinsp_evt *enter_evt, sinsp_evt *exit_ev
 	}
 
 	enter_evt->init(exit_evt->m_tinfo->m_lastevent_data, exit_evt->m_tinfo->m_lastevent_cpuid);
+
+	/* The `execveat` syscall is a wrapper of `execve`, when the call 
+	 * succeeds the event returned is simply an `execve` exit event. 
+	 * So if an `execveat` is correctly executed we will have, a 
+	 * `PPME_SYSCALL_EXECVEAT_E` as enter event and a 
+	 * `PPME_SYSCALL_EXECVE_..._X` as exit one. So when we retrieve 
+	 * the enter event in the `parse_execve_exit` method  we cannot 
+	 * only check for the same syscall event, so `PPME_SYSCALL_EXECVE_..._E`, 
+	 * we have also to check for the `PPME_SYSCALL_EXECVEAT_E`.
+	 */
+	if((exit_evt->get_type() == PPME_SYSCALL_EXECVE_18_X ||
+		exit_evt->get_type() == PPME_SYSCALL_EXECVE_19_X)
+		&& 
+		enter_evt->get_type() == PPME_SYSCALL_EXECVEAT_E)
+	{
+#ifdef GATHER_INTERNAL_STATS
+		m_inspector->m_stats.m_n_retrieved_evts++;
+#endif
+		return true;
+	}
 
 	//
 	// Make sure that we're using the right enter event, to prevent inconsistencies when events
@@ -1140,7 +1202,7 @@ void sinsp_parser::parse_clone_exit(sinsp_evt *evt)
 		return;
 	}
 
-	if(ptinfo->m_comm == "<NA>" && ptinfo->m_uid == 0xffffffff)
+	if(ptinfo->m_comm == "<NA>" && ptinfo->m_user.uid == 0xffffffff)
 	{
 		valid_parent = false;
 	}
@@ -1209,7 +1271,14 @@ void sinsp_parser::parse_clone_exit(sinsp_evt *evt)
 
 		tinfo->m_tty = ptinfo->m_tty;
 
-		tinfo->m_loginuid = ptinfo->m_loginuid;
+		tinfo->m_loginuser = ptinfo->m_loginuser;
+
+		// Copy the full sets of capabilities from the parent
+		tinfo->m_cap_permitted = ptinfo->m_cap_permitted;
+
+		tinfo->m_cap_inheritable = ptinfo->m_cap_inheritable;
+
+		tinfo->m_cap_effective = ptinfo->m_cap_effective;
 
 		if(!(flags & PPM_CL_CLONE_THREAD))
 		{
@@ -1237,7 +1306,7 @@ void sinsp_parser::parse_clone_exit(sinsp_evt *evt)
 			return;
 		}
 
-		if(ptinfo->m_comm != "<NA>" && ptinfo->m_uid != 0xffffffff)
+		if(ptinfo->m_comm != "<NA>" && ptinfo->m_user.uid != 0xffffffff)
 		{
 			//
 			// Parent found in proc, use its data
@@ -1250,7 +1319,7 @@ void sinsp_parser::parse_clone_exit(sinsp_evt *evt)
 			tinfo->m_sid = ptinfo->m_sid;
 			tinfo->m_vpgid = ptinfo->m_vpgid;
 			tinfo->m_tty = ptinfo->m_tty;
-			tinfo->m_loginuid = ptinfo->m_loginuid;
+			tinfo->m_loginuser = ptinfo->m_loginuser;
 			if(!(flags & PPM_CL_CLONE_THREAD))
 			{
 				tinfo->m_env = ptinfo->m_env;
@@ -1482,7 +1551,7 @@ void sinsp_parser::parse_clone_exit(sinsp_evt *evt)
 		ASSERT(false);
 	}
 	ASSERT(parinfo->m_len == sizeof(int32_t));
-	tinfo->m_uid = *(int32_t *)parinfo->m_val;
+	tinfo->set_user(*(int32_t *)parinfo->m_val);
 
 	// Copy the gid
 	switch(etype)
@@ -1510,7 +1579,7 @@ void sinsp_parser::parse_clone_exit(sinsp_evt *evt)
 		ASSERT(false);
 	}
 	ASSERT(parinfo->m_len == sizeof(int32_t));
-	tinfo->m_gid = *(int32_t *)parinfo->m_val;
+	tinfo->set_group(*(int32_t *)parinfo->m_val);
 
 	//
 	// If we're in a container, vtid and vpid are
@@ -1558,6 +1627,16 @@ void sinsp_parser::parse_clone_exit(sinsp_evt *evt)
 	bool thread_added = m_inspector->add_thread(tinfo);
 
 	//
+	// Refresh user / loginuser / group
+	//
+	if(tinfo->m_container_id.empty() == false)
+	{
+		tinfo->set_user(tinfo->m_user.uid);
+		tinfo->set_loginuser(tinfo->m_loginuser.uid);
+		tinfo->set_group(tinfo->m_group.gid);
+	}
+
+	//
 	// If there's a listener, invoke it
 	//
 	if(m_fd_listener)
@@ -1588,6 +1667,38 @@ void sinsp_parser::parse_clone_exit(sinsp_evt *evt)
 	return;
 }
 
+void sinsp_parser::parse_execve_enter(sinsp_evt *evt)
+{
+	store_event(evt);
+
+	if(!evt->m_tinfo)
+	{
+		// Should be impossible
+		ASSERT(false);
+
+		return;
+	}
+
+	// Find the main thread for this pid and note that this tid
+	// was an an exec enter event. When parsing the exit event,
+	// the threadinfo for the tid will be removed, as it no longer
+	// exists.
+	sinsp_threadinfo* main_thread = m_inspector->get_thread_ref(evt->m_tinfo->m_pid, true, true).get();
+
+	if(!main_thread)
+	{
+		return;
+	}
+
+	// Only set the exec enter tid for non-main threads
+	if(main_thread->m_tid == evt->m_tinfo->m_tid)
+	{
+		return;
+	}
+
+	main_thread->set_exec_enter_tid(evt->m_tinfo->m_tid);
+}
+
 void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 {
 	sinsp_evt_param *parinfo;
@@ -1600,13 +1711,17 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 	ASSERT(parinfo->m_len == sizeof(int64_t));
 	retval = *(int64_t *)parinfo->m_val;
 
+	/* Please note here we will never parse an `PPME_SYSCALL_EXECVEAT_X` event since it is 
+	 * generated only in case of failure, here if `retval<0` we return immediately.
+	 * If we remove this `if` we need to support also the `PPME_SYSCALL_EXECVEAT_X` event.
+	 */
 	if(retval < 0)
 	{
 		return;
 	}
 
 	//
-	// We get here when execve or execveat return. The thread has already been added by a previous fork or clone,
+	// We get here when `execve` return. The thread has already been added by a previous fork or clone,
 	// and we just update the entry with the new information.
 	//
 	if(!evt->m_tinfo)
@@ -1624,6 +1739,8 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 	parinfo = evt->get_param(1);
 	evt->m_tinfo->m_exe = parinfo->m_val;
 
+	auto container_id = evt->m_tinfo->m_container_id;
+
 	switch(etype)
 	{
 	case PPME_SYSCALL_EXECVE_8_X:
@@ -1637,7 +1754,6 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 	case PPME_SYSCALL_EXECVE_17_X:
 	case PPME_SYSCALL_EXECVE_18_X:
 	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
 		// Get the comm
 		parinfo = evt->get_param(13);
 		evt->m_tinfo->m_comm = parinfo->m_val;
@@ -1683,7 +1799,6 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 	case PPME_SYSCALL_EXECVE_17_X:
 	case PPME_SYSCALL_EXECVE_18_X:
 	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
 		// Get the pgflt_maj
 		parinfo = evt->get_param(8);
 		ASSERT(parinfo->m_len == sizeof(uint64_t));
@@ -1732,7 +1847,6 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 	case PPME_SYSCALL_EXECVE_17_X:
 	case PPME_SYSCALL_EXECVE_18_X:
 	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
 		// Get the environment
 		parinfo = evt->get_param(15);
 		evt->m_tinfo->set_env(parinfo->m_val, parinfo->m_len);
@@ -1770,7 +1884,6 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 	case PPME_SYSCALL_EXECVE_17_X:
 	case PPME_SYSCALL_EXECVE_18_X:
 	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
 		// Get the tty
 		parinfo = evt->get_param(16);
 		ASSERT(parinfo->m_len == sizeof(int32_t));
@@ -1780,38 +1893,54 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 		ASSERT(false);
 	}
 
-	switch(etype)
+	/*
+	 * Get `exepath`
+	 */
+
+	/* We introduced the `filename` argument in the enter event
+	 * only from version `EXECVE_18_E`.
+	 * Moreover if we are not able to retrieve the enter event 
+	 * we can do nothing.
+	 */
+	if((etype == PPME_SYSCALL_EXECVE_18_X ||
+	    etype == PPME_SYSCALL_EXECVE_19_X)
+		&&
+		retrieve_enter_event(enter_evt, evt))
 	{
-	case PPME_SYSCALL_EXECVE_8_X:
-	case PPME_SYSCALL_EXECVE_13_X:
-	case PPME_SYSCALL_EXECVE_14_X:
-	case PPME_SYSCALL_EXECVE_15_X:
-	case PPME_SYSCALL_EXECVE_16_X:
-	case PPME_SYSCALL_EXECVE_17_X:
-		break;
-	case PPME_SYSCALL_EXECVE_18_X:
-	case PPME_SYSCALL_EXECVE_19_X:
-		// Get exepath
-		if (retrieve_enter_event(enter_evt, evt))
+		char fullpath[SCAP_MAX_PATH_SIZE] = {0};
+	
+		/* We need to manage the 2 possible cases:
+		 * - enter event is an `EXECVE`
+		 * - enter event is an `EXECVEAT`
+		 */
+		if(enter_evt->get_type() == PPME_SYSCALL_EXECVE_18_E ||
+		   enter_evt->get_type() == PPME_SYSCALL_EXECVE_19_E)
 		{
-			char fullpath[SCAP_MAX_PATH_SIZE];
+			/*
+			 * Get filename
+			 */
 			parinfo = enter_evt->get_param(0);
-			if (strncmp(parinfo->m_val, "<NA>", 4) == 0)
+			/* This could happen only if we are not able to get the info from the kernel,
+			 * because if the syscall was successful the pathname was surely here the problem
+			 * is that for some reason we were not able to get it with our instrumentation, 
+			 * for example when the `bpf_probe_read()` call fails in BPF.
+			 */
+			if(strncmp(parinfo->m_val, "<NA>", 5) == 0)
 			{
-				evt->m_tinfo->m_exepath = "<NA>";
+				strncpy(fullpath, "<NA>", 5);
 			}
 			else
 			{
+				/* Here the filename can be relative or absolute. */
 				sinsp_utils::concatenate_paths(fullpath, SCAP_MAX_PATH_SIZE,
-											   evt->m_tinfo->m_cwd.c_str(), (uint32_t)evt->m_tinfo->m_cwd.size(),
-											   parinfo->m_val, (uint32_t)parinfo->m_len, m_inspector->m_is_windows);
-				evt->m_tinfo->m_exepath = fullpath;
+												evt->m_tinfo->m_cwd.c_str(),
+												(uint32_t)evt->m_tinfo->m_cwd.size(),
+												parinfo->m_val,
+												(uint32_t)parinfo->m_len,
+												m_inspector->m_is_windows);
 			}
 		}
-		break;
-	case PPME_SYSCALL_EXECVEAT_X:
-		// Get exepath
-		if (retrieve_enter_event(enter_evt, evt))
+		else if(enter_evt->get_type() == PPME_SYSCALL_EXECVEAT_E)
 		{
 			/*
 			 * Get dirfd
@@ -1819,49 +1948,81 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 			parinfo = enter_evt->get_param(0);
 			ASSERT(parinfo->m_len == sizeof(int64_t));
 			int64_t dirfd = *(int64_t *)parinfo->m_val;
-
-			/*
-			 * Get pathname
-			 */
-			parinfo = enter_evt->get_param(1);
-			if (strncmp(parinfo->m_val, "<NA>", 4) == 0)
-			{
-				evt->m_tinfo->m_exepath = "<NA>";
-				break;
-			}
-			char *pathname = parinfo->m_val;
-			uint32_t namelen = parinfo->m_len;
-
+			
 			/*
 			 * Get flags
 			 */
 			parinfo = enter_evt->get_param(2);
-			ASSERT(parinfo->m_len == sizeof(int32_t));
-			uint32_t flags = *(int32_t *)parinfo->m_val;
-
-			string sdir;
-			parse_dirfd(enter_evt, pathname, dirfd, &sdir);
+			ASSERT(parinfo->m_len == sizeof(uint32_t));
+			uint32_t flags = *(uint32_t *)parinfo->m_val;
 
 			/*
-			 *  If pathname is an empty string and the AT_EMPTY_PATH flag is specified then the file descriptor dirfd specifies the file to be executed (i.e., dirfd refers to an executable file, rather than a directory).
+			 * Get pathname
 			 */
-			if(flags & PPM_EXVAT_AT_EMPTY_PATH && strlen(pathname)==0)
+
+			/* The pathname could be:
+			 * - (1) relative (to dirfd).
+			 * - (2) absolute.
+			 * - (3) empty in the kernel because the user specified the `AT_EMPTY_PATH` flag.
+			 *   In this case, `dirfd` must refer to a file.
+			 *   Please note:
+			 *   The path is empty in the kernel but in userspace, we will obtain a `<NA>`.
+			 * - (4) empty in the kernel because we fail to recover it from the registries.
+			 * 	 Please note:
+			 *   The path is empty in the kernel but in userspace, we will obtain a `<NA>`.
+			 */
+			parinfo = enter_evt->get_param(1);
+			char *pathname = parinfo->m_val;
+			uint32_t namelen = parinfo->m_len;
+
+			/* If the pathname is `<NA>` here we shouldn't have problems during `parse_dirfd`.
+			 * It doesn't start with "/" so it is not considered an absolute path.
+			 */
+			string sdir;
+			parse_dirfd(evt, pathname, dirfd, &sdir);
+
+			/* (4) In this case, we were not able to recover the pathname from the kernel or 
+			 * we are not able to recover information about `dirfd` in our `sinsp` state.
+			 * Fallback to `<NA>`.
+			 */
+			if((!(flags & PPM_EXVAT_AT_EMPTY_PATH) && strncmp(pathname, "<NA>", 5) == 0) ||
+			   sdir.compare("<UNKNOWN>") == 0)
 			{
-				// In this way, the pathname becomes an absolute path and in the 'concatenate_paths' function the dirfd value is not considered.
-				strcpy(pathname, sdir.c_str());
+				/* we copy also the string terminator `\0`. */
+				strncpy(fullpath, "<NA>", 5);
+			} 
+			/* (3) In this case we have already obtained the `exepath` and it is `sdir`, we just need
+			 * to sanitize it. 
+			 */
+			else if(flags & PPM_EXVAT_AT_EMPTY_PATH)
+			{
+				/* We explicitly set the `pathlen` to `0`, since `pathname` is `<NA>` 
+				 * as we said in case (3), and we don't want to consider it as a valid
+				 * part of the final path. In this case `sdir` will always be 
+				 * an absolute path.
+				 */
+				sinsp_utils::concatenate_paths(fullpath, SCAP_MAX_PATH_SIZE,
+								"\0", 
+								0,
+								sdir.c_str(), 
+								(uint32_t)sdir.length(), 
+								m_inspector->m_is_windows);
+
 			}
-			char fullpath[SCAP_MAX_PATH_SIZE];
-			sinsp_utils::concatenate_paths(fullpath, SCAP_MAX_PATH_SIZE,
-										   sdir.c_str(), 
-										   (uint32_t)sdir.length(),
-										   pathname, 
-										   namelen, 
-										   m_inspector->m_is_windows);
-			evt->m_tinfo->m_exepath = fullpath;
+			/* (2)/(1) If it is relative or absolute we craft the `fullpath` as usual:
+			 * - `sdir` + `pathname`
+			 */
+			else
+			{
+				sinsp_utils::concatenate_paths(fullpath, SCAP_MAX_PATH_SIZE,
+											sdir.c_str(), 
+											(uint32_t)sdir.length(),
+											pathname, 
+											namelen, 
+											m_inspector->m_is_windows);
+			}
 		}
-		break;
-	default:
-		ASSERT(false);
+		evt->m_tinfo->m_exepath = fullpath;
 	}
 
 	switch(etype)
@@ -1875,7 +2036,6 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 	case PPME_SYSCALL_EXECVE_18_X:
 		break;
 	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
 		// Get the vpgid
 		parinfo = evt->get_param(17);
 		ASSERT(parinfo->m_len == sizeof(int64_t));
@@ -1901,7 +2061,7 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 	{
 		parinfo = evt->get_param(18);
 		ASSERT(parinfo->m_len == sizeof(uint32_t));
-		evt->m_tinfo->m_loginuid = *(uint32_t *) parinfo->m_val;
+		evt->m_tinfo->set_loginuser(*(uint32_t *) parinfo->m_val);
 	}
 
 	// Get execve flags
@@ -1912,6 +2072,25 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 		uint32_t flags = *(uint32_t *) parinfo->m_val;
 
 		evt->m_tinfo->m_exe_writable = ((flags & PPM_EXE_WRITABLE) != 0);
+	}
+
+	// Get capabilities
+	if(evt->get_num_params() > 22)
+	{
+		if(etype == PPME_SYSCALL_EXECVE_19_X)
+		{
+			parinfo = evt->get_param(20);
+			ASSERT(parinfo->m_len == sizeof(uint64_t));
+			evt->m_tinfo->m_cap_inheritable = *(uint64_t *)parinfo->m_val;
+
+			parinfo = evt->get_param(21);
+			ASSERT(parinfo->m_len == sizeof(uint64_t));
+			evt->m_tinfo->m_cap_permitted = *(uint64_t *)parinfo->m_val;
+
+			parinfo = evt->get_param(22);
+			ASSERT(parinfo->m_len == sizeof(uint64_t));
+			evt->m_tinfo->m_cap_effective = *(uint64_t *)parinfo->m_val;
+		}
 	}
 
 	//
@@ -1948,6 +2127,17 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 	evt->m_tinfo->compute_program_hash();
 
 	//
+	// Refresh user / loginuser / group
+	// if we happen to change container id
+	//
+	if(container_id != evt->m_tinfo->m_container_id)
+	{
+		evt->m_tinfo->set_user(evt->m_tinfo->m_user.uid);
+		evt->m_tinfo->set_loginuser(evt->m_tinfo->m_loginuser.uid);
+		evt->m_tinfo->set_group(evt->m_tinfo->m_group.gid);
+	}
+
+	//
 	// If there's a listener, invoke it
 	//
 	if(m_fd_listener)
@@ -1955,12 +2145,43 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt)
 		m_fd_listener->on_execve(evt);
 	}
 
+	// The exec may have been performed by a thread other than the
+	// main thread. If that occurred, remove the threadinfo for
+	// the now-nonexistent thread.
+	int64_t exec_enter_tid;
+	if(evt->m_tinfo->get_exec_enter_tid(&exec_enter_tid))
+	{
+		m_inspector->m_tid_to_remove = exec_enter_tid;
+
+		evt->m_tinfo->clear_exec_enter_tid();
+	}
+
+	// This may have been a multithreaded program that exec()ed
+	// into a new process. In any case, all the other threads were
+	// destroyed by doing the exec, so reset the child thread
+	// count.
+	evt->m_tinfo->m_nchilds = 0;
+
 	return;
 }
 
+/* Different possible cases:
+ * - the pathname is absolute:
+ *	 sdir = "."
+ * - the pathname is relative:
+ *   - if `dirfd` is `PPM_AT_FDCWD` -> sdir = cwd.
+ *   - if we have no information about `dirfd` -> sdir = "<UNKNOWN>".
+ *   - if `dirfd` has a valid vaule for us -> sdir = path + "/" at the end. 
+ */
 void sinsp_parser::parse_dirfd(sinsp_evt *evt, char* name, int64_t dirfd, OUT string* sdir)
 {
-	bool is_absolute = (name[0] == '/');
+	bool is_absolute = false;
+	/* This should never happen but just to be sure. */
+	if(name != NULL)
+	{
+		is_absolute = (name[0] == '/');
+	}
+
 	string tdirstr;
 
 	if(is_absolute)
@@ -2130,7 +2351,8 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 	string sdir;
 	uint16_t etype = evt->get_type();
 	uint32_t dev = 0;
-	bool lastevent_retrieved;
+	uint64_t ino = 0;
+	bool lastevent_retrieved = false;
 
 	ASSERT(evt->m_tinfo);
 	if(evt->m_tinfo == nullptr)
@@ -2138,10 +2360,13 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 		return;
 	}
 
-	//
-	// Load the enter event so we can access its arguments
-	//
-	lastevent_retrieved = retrieve_enter_event(enter_evt, evt);
+	if(etype != PPME_SYSCALL_OPEN_BY_HANDLE_AT_X)
+	{
+		//
+		// Load the enter event so we can access its arguments
+		//
+		lastevent_retrieved = retrieve_enter_event(enter_evt, evt);
+	}
 
 	//
 	// Check the return value
@@ -2168,6 +2393,12 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 			parinfo = evt->get_param(4);
 			ASSERT(parinfo->m_len == sizeof(uint32_t));
 			dev = *(uint32_t *)parinfo->m_val;
+			if (evt->get_num_params() > 5)
+			{
+				parinfo = evt->get_param(5);
+				ASSERT(parinfo->m_len == sizeof(uint64_t));
+				ino = *(uint64_t *)parinfo->m_val;
+			}
 		}
 
 		//
@@ -2183,7 +2414,7 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 			ASSERT(parinfo->m_len == sizeof(uint32_t));
 			enter_evt_flags = *(uint32_t *)parinfo->m_val;
 
-			if(enter_evt_namelen != 0 && strcmp(enter_evt_name, "(NULL)") != 0)
+			if(enter_evt_namelen != 0 && strncmp(enter_evt_name, "<NA>", 5) != 0)
 			{
 				name = enter_evt_name;
 				namelen = enter_evt_namelen;
@@ -2206,6 +2437,12 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 			parinfo = evt->get_param(3);
 			ASSERT(parinfo->m_len == sizeof(uint32_t));
 			dev = *(uint32_t *)parinfo->m_val;
+			if (evt->get_num_params() > 4)
+			{
+				parinfo = evt->get_param(4);
+				ASSERT(parinfo->m_len == sizeof(uint64_t));
+				ino = *(uint64_t *)parinfo->m_val;
+			}
 		}
 
 		if(lastevent_retrieved && enter_evt->get_num_params() >= 1)
@@ -2216,7 +2453,7 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 
 			enter_evt_flags = 0;
 
-			if(enter_evt_namelen != 0 && strcmp(enter_evt_name, "(NULL)") != 0)
+			if(enter_evt_namelen != 0 && strncmp(enter_evt_name, "<NA>", 5) != 0)
 			{
 				name = enter_evt_name;
 				namelen = enter_evt_namelen;
@@ -2261,6 +2498,12 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 			parinfo = evt->get_param(5);
 			ASSERT(parinfo->m_len == sizeof(uint32_t));
 			dev = *(uint32_t *)parinfo->m_val;
+			if (evt->get_num_params() > 6)
+			{
+				parinfo = evt->get_param(6);
+				ASSERT(parinfo->m_len == sizeof(uint64_t));
+				ino = *(uint64_t *)parinfo->m_val;
+			}
 		}
 
 		//
@@ -2280,7 +2523,7 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 			ASSERT(parinfo->m_len == sizeof(int64_t));
 			int64_t enter_evt_dirfd = *(int64_t *)parinfo->m_val;
 
-			if(enter_evt_namelen != 0 && strcmp(enter_evt_name, "(NULL)") != 0)
+			if(enter_evt_namelen != 0 && strncmp(enter_evt_name, "<NA>", 5) != 0)
 			{
 				name = enter_evt_name;
 				namelen = enter_evt_namelen;
@@ -2290,6 +2533,25 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 		}
 
 		parse_dirfd(evt, name, dirfd, &sdir);
+	}
+	else if (etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X)
+	{
+		/*
+		 * Flags
+		 */
+		parinfo = evt->get_param(2);
+		ASSERT(parinfo->m_len == sizeof(uint32_t));
+		flags = *(uint32_t *)parinfo->m_val;
+
+		/*
+		 * Path
+		 */
+		parinfo = evt->get_param(3);
+		name = parinfo->m_val;
+		namelen = parinfo->m_len;
+
+		// since open_by_handle_at returns an absolute path we will always start at /
+		sdir = "";
 	}
 	else
 	{
@@ -2303,7 +2565,8 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 	//mode = *(uint32_t*)parinfo->m_val;
 
 	char fullpath[SCAP_MAX_PATH_SIZE];
-	sinsp_utils::concatenate_paths(fullpath, SCAP_MAX_PATH_SIZE, sdir.c_str(), (uint32_t)sdir.length(), 
+
+	sinsp_utils::concatenate_paths(fullpath, SCAP_MAX_PATH_SIZE, sdir.c_str(), (uint32_t)sdir.length(),
 		name, namelen, m_inspector->m_is_windows);
 
 	if(fd >= 0)
@@ -2323,6 +2586,8 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt)
 		fdi.m_openflags = flags;
 		fdi.m_mount_id = 0;
 		fdi.m_dev = dev;
+		fdi.m_ino = ino;
+		fdi.add_filename_raw(name);
 		fdi.add_filename(fullpath);
 
 		//
@@ -2707,6 +2972,25 @@ void sinsp_parser::parse_connect_enter(sinsp_evt *evt){
 
 	if(evt->get_num_params() < 2)
 	{
+		switch(evt->m_fdinfo->m_type)
+		{
+		case SCAP_FD_IPV4_SOCK:
+			evt->m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip = 0;
+			evt->m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport = 0;
+			break;
+		case SCAP_FD_IPV6_SOCK:
+			evt->m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip = ipv6addr::empty_address;
+			evt->m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport = 0;
+			break;
+		default:
+			break;
+		}
+		sinsp_utils::sockinfo_to_str(&evt->m_fdinfo->m_sockinfo,
+					     evt->m_fdinfo->m_type, &evt->m_paramstr_storage[0],
+					     (uint32_t)evt->m_paramstr_storage.size(),
+					     m_inspector->m_hostname_and_port_resolution_enabled);
+
+		evt->m_fdinfo->m_name = &evt->m_paramstr_storage[0];
 		return;
 	}
 
@@ -2800,12 +3084,12 @@ inline void sinsp_parser::fill_client_socket_info(sinsp_evt *evt, uint8_t *packe
             if(!(sinsp_utils::is_ipv4_mapped_ipv6(sip) && sinsp_utils::is_ipv4_mapped_ipv6(dip)))
             {
                 evt->m_fdinfo->m_type = SCAP_FD_IPV6_SOCK;
-                changed = m_inspector->m_parser->set_ipv6_addresses_and_ports(evt->m_fdinfo, packed_data);
+                changed = m_inspector->m_parser->set_ipv6_addresses_and_ports(evt->m_fdinfo, packed_data, false);
             }
             else
             {
                 evt->m_fdinfo->m_type = SCAP_FD_IPV4_SOCK;
-                changed = m_inspector->m_parser->set_ipv4_mapped_ipv6_addresses_and_ports(evt->m_fdinfo, packed_data);
+                changed = m_inspector->m_parser->set_ipv4_mapped_ipv6_addresses_and_ports(evt->m_fdinfo, packed_data, false);
             }
         }
         else
@@ -2815,7 +3099,7 @@ inline void sinsp_parser::fill_client_socket_info(sinsp_evt *evt, uint8_t *packe
             //
             // Update the FD info with this tuple
             //
-            changed = m_inspector->m_parser->set_ipv4_addresses_and_ports(evt->m_fdinfo, packed_data);
+            changed = m_inspector->m_parser->set_ipv4_addresses_and_ports(evt->m_fdinfo, packed_data, false);
         }
 
         if(changed && evt->m_fdinfo->is_role_server() && evt->m_fdinfo->is_udp_socket())
@@ -3312,7 +3596,7 @@ void sinsp_parser::parse_thread_exit(sinsp_evt *evt)
 }
 
 inline bool sinsp_parser::update_ipv4_addresses_and_ports(sinsp_fdinfo_t* fdinfo, 
-	uint32_t tsip, uint16_t tsport, uint32_t tdip, uint16_t tdport)
+	uint32_t tsip, uint16_t tsport, uint32_t tdip, uint16_t tdport, bool overwrite_dest)
 {
 	if(fdinfo->m_type == SCAP_FD_IPV4_SOCK)
 	{
@@ -3342,12 +3626,14 @@ inline bool sinsp_parser::update_ipv4_addresses_and_ports(sinsp_fdinfo_t* fdinfo
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip == 0) {
+	if(fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip == 0 || 
+		(overwrite_dest && fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip != tdip)) {
 		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip = tdip;
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport == 0) {
+	if(fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport == 0 ||
+		(overwrite_dest && fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport != tdport)) {
 		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport = tdport;
 		changed = true;
 	}
@@ -3355,7 +3641,7 @@ inline bool sinsp_parser::update_ipv4_addresses_and_ports(sinsp_fdinfo_t* fdinfo
 	return changed;
 }
 
-bool sinsp_parser::set_ipv4_addresses_and_ports(sinsp_fdinfo_t* fdinfo, uint8_t* packed_data)
+bool sinsp_parser::set_ipv4_addresses_and_ports(sinsp_fdinfo_t* fdinfo, uint8_t* packed_data, bool overwrite_dest)
 {
 	uint32_t tsip, tdip;
 	uint16_t tsport, tdport;
@@ -3365,10 +3651,10 @@ bool sinsp_parser::set_ipv4_addresses_and_ports(sinsp_fdinfo_t* fdinfo, uint8_t*
 	memcpy(&tdip, packed_data + 7, sizeof(uint32_t));
 	memcpy(&tdport, packed_data + 11, sizeof(uint16_t));
 
-	return update_ipv4_addresses_and_ports(fdinfo, tsip, tsport, tdip, tdport);
+	return update_ipv4_addresses_and_ports(fdinfo, tsip, tsport, tdip, tdport, overwrite_dest);
 }
 
-bool sinsp_parser::set_ipv4_mapped_ipv6_addresses_and_ports(sinsp_fdinfo_t* fdinfo, uint8_t* packed_data)
+bool sinsp_parser::set_ipv4_mapped_ipv6_addresses_and_ports(sinsp_fdinfo_t* fdinfo, uint8_t* packed_data, bool overwrite_dest)
 {
 	uint32_t tsip, tdip;
 	uint16_t tsport, tdport;
@@ -3378,10 +3664,10 @@ bool sinsp_parser::set_ipv4_mapped_ipv6_addresses_and_ports(sinsp_fdinfo_t* fdin
 	tdip = *(uint32_t *)(packed_data + 31);
 	tdport = *(uint16_t *)(packed_data + 35);
 
-	return update_ipv4_addresses_and_ports(fdinfo, tsip, tsport, tdip, tdport);
+	return update_ipv4_addresses_and_ports(fdinfo, tsip, tsport, tdip, tdport, overwrite_dest);
 }
 
-bool sinsp_parser::set_ipv6_addresses_and_ports(sinsp_fdinfo_t* fdinfo, uint8_t* packed_data)
+bool sinsp_parser::set_ipv6_addresses_and_ports(sinsp_fdinfo_t* fdinfo, uint8_t* packed_data, bool overwrite_dest)
 {
 	ipv6addr tsip, tdip;
 	uint16_t tsport, tdport;
@@ -3420,12 +3706,14 @@ bool sinsp_parser::set_ipv6_addresses_and_ports(sinsp_fdinfo_t* fdinfo, uint8_t*
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip == ipv6addr::empty_address) {
+	if(fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip == ipv6addr::empty_address ||
+		(overwrite_dest && fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip != tdip)) {
 		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip = tdip;
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport == 0) {
+	if(fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport == 0 ||
+		(overwrite_dest && fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport != tdport)) {
 		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport = tdport;
 		changed = true;
 	}
@@ -4285,9 +4573,14 @@ void sinsp_parser::parse_dup_exit(sinsp_evt *evt)
 		{
 			return;
 		}
-
 		//
-		// If the old FD is in the table, remove it properly
+		// If the old FD is in the table, remove it properly.
+		// The old FD is:
+		// 	- dup(): fd number of a previously closed fd that has not been removed from the fd_table
+		//		     and has been reassigned to the newly created fd by dup()(very rare condition);
+		//  - dup2(): fd number of an existing fd that we pass to the dup2() as the "newfd". dup2()
+	    //			  will close the existing one. So we need to clean it up / overwrite;
+		//  - dup3(): same as dup2().
 		//
 		sinsp_fdinfo_t* oldfdinfo = evt->m_tinfo->get_fd(retval);
 
@@ -4305,13 +4598,44 @@ void sinsp_parser::parse_dup_exit(sinsp_evt *evt)
 		}
 
 		//
+		// If we are handling the dup3() event exit then we add the flags to the new file descriptor.
+		//
+		if (evt->get_type() == PPME_SYSCALL_DUP3_X){
+			uint32_t flags;
+			
+			//
+			// Get the flags parameter.
+			//
+			parinfo = evt->get_param(3);
+			ASSERT(parinfo->m_len == sizeof(uint32_t));
+			flags = *(uint32_t *)parinfo->m_val;
+			
+			//
+			// We keep the previously flags that has been set on the original file descriptor and
+			// just set/reset O_CLOEXEC flag base on the value received by dup3() syscall.
+			//
+			if (flags){
+				//
+				// set the O_CLOEXEC flag.
+				//
+				evt->m_fdinfo->m_openflags |= flags;
+			}else{
+				//
+				// reset the O_CLOEXEC flag.
+				//
+				evt->m_fdinfo->m_openflags &= ~PPM_O_CLOEXEC;
+			}
+			
+		}
+
+		//
 		// Add the new fd to the table.
 		//
 		evt->m_fdinfo = evt->m_tinfo->add_fd(retval, evt->m_fdinfo);
 	}
 }
 
-void sinsp_parser::parse_signalfd_exit(sinsp_evt *evt)
+void sinsp_parser::parse_single_param_fd_exit(sinsp_evt* evt, scap_fd_type type)
 {
 	sinsp_evt_param *parinfo;
 	int64_t retval;
@@ -4338,81 +4662,7 @@ void sinsp_parser::parse_signalfd_exit(sinsp_evt *evt)
 		//
 		// Populate the new fdi
 		//
-		fdi.m_type = SCAP_FD_SIGNALFD;
-		fdi.m_name = "";
-
-		//
-		// Add the fd to the table.
-		//
-		evt->m_fdinfo = evt->m_tinfo->add_fd(retval, &fdi);
-	}
-}
-
-void sinsp_parser::parse_timerfd_create_exit(sinsp_evt *evt)
-{
-	sinsp_evt_param *parinfo;
-	int64_t retval;
-
-	//
-	// Extract the return value
-	//
-	parinfo = evt->get_param(0);
-	retval = *(int64_t *)parinfo->m_val;
-	ASSERT(parinfo->m_len == sizeof(int64_t));
-
-	if(evt->m_tinfo == nullptr)
-	{
-		return;
-	}
-
-	//
-	// Check if the syscall was successful
-	//
-	if(retval >= 0)
-	{
-		sinsp_fdinfo_t fdi;
-
-		//
-		// Populate the new fdi
-		//
-		fdi.m_type = SCAP_FD_TIMERFD;
-		fdi.m_name = "";
-
-		//
-		// Add the fd to the table.
-		//
-		evt->m_fdinfo = evt->m_tinfo->add_fd(retval, &fdi);
-	}
-}
-
-void sinsp_parser::parse_inotify_init_exit(sinsp_evt *evt)
-{
-	sinsp_evt_param *parinfo;
-	int64_t retval;
-
-	//
-	// Extract the return value
-	//
-	parinfo = evt->get_param(0);
-	retval = *(int64_t *)parinfo->m_val;
-	ASSERT(parinfo->m_len == sizeof(int64_t));
-
-	if(evt->m_tinfo == nullptr)
-	{
-		return;
-	}
-
-	//
-	// Check if the syscall was successful
-	//
-	if(retval >= 0)
-	{
-		sinsp_fdinfo_t fdi;
-
-		//
-		// Populate the new fdi
-		//
-		fdi.m_type = SCAP_FD_INOTIFY;
+		fdi.m_type = type;
 		fdi.m_name = "";
 
 		//
@@ -4713,7 +4963,7 @@ void sinsp_parser::parse_setresuid_exit(sinsp_evt *evt)
 		if(new_euid < std::numeric_limits<uint32_t>::max())
 		{
 			if (evt->get_thread_info()) {
-				evt->get_thread_info()->m_uid = new_euid;
+				evt->get_thread_info()->set_user(new_euid);
 			}
 		}
 	}
@@ -4741,7 +4991,7 @@ void sinsp_parser::parse_setresgid_exit(sinsp_evt *evt)
 		if(new_egid < std::numeric_limits<uint32_t>::max())
 		{
 			if (evt->get_thread_info()) {
-				evt->get_thread_info()->m_gid = new_egid;
+				evt->get_thread_info()->set_group(new_egid);
 			}
 		}
 	}
@@ -4766,7 +5016,7 @@ void sinsp_parser::parse_setuid_exit(sinsp_evt *evt)
 		ASSERT(parinfo->m_len == sizeof(uint32_t));
 		uint32_t new_euid = *(uint32_t *)parinfo->m_val;
 		if (evt->get_thread_info()) {
-			evt->get_thread_info()->m_uid = new_euid;
+			evt->get_thread_info()->set_user(new_euid);
 		}
 	}
 }
@@ -4790,7 +5040,7 @@ void sinsp_parser::parse_setgid_exit(sinsp_evt *evt)
 		ASSERT(parinfo->m_len == sizeof(uint32_t));
 		uint32_t new_egid = *(uint32_t *)parinfo->m_val;
 		if (evt->get_thread_info()) {
-			evt->get_thread_info()->m_gid = new_egid;
+			evt->get_thread_info()->set_group(new_egid);
 		}
 	}
 }
@@ -4928,24 +5178,24 @@ void sinsp_parser::parse_container_json_evt(sinsp_evt *evt)
 		const Json::Value& lookup_state = container["lookup_state"];
 		if(check_json_val_is_convertible(lookup_state, Json::uintValue, "lookup_state"))
 		{
-			container_info->m_lookup_state = static_cast<sinsp_container_lookup_state>(lookup_state.asUInt());
-			switch(container_info->m_lookup_state)
+			container_info->set_lookup_status(static_cast<sinsp_container_lookup::state>(lookup_state.asUInt()));
+			switch(container_info->get_lookup_status())
 			{
-			case sinsp_container_lookup_state::STARTED:
-			case sinsp_container_lookup_state::SUCCESSFUL:
-			case sinsp_container_lookup_state::FAILED:
+			case sinsp_container_lookup::state::STARTED:
+			case sinsp_container_lookup::state::SUCCESSFUL:
+			case sinsp_container_lookup::state::FAILED:
 				break;
 			default:
-				container_info->m_lookup_state = sinsp_container_lookup_state::SUCCESSFUL;
+				container_info->set_lookup_status(sinsp_container_lookup::state::SUCCESSFUL);
 			}
 
 			// state == STARTED doesn't make sense in a scap file
 			// as there's no actual lookup that would ever finish
-			if(!evt->m_tinfo_ref && container_info->m_lookup_state == sinsp_container_lookup_state::STARTED)
+			if(!evt->m_tinfo_ref && container_info->get_lookup_status() == sinsp_container_lookup::state::STARTED)
 			{
 				SINSP_DEBUG("Rewriting lookup_state = STARTED from scap file to FAILED for container %s",
 					container_info->m_id.c_str());
-				container_info->m_lookup_state = sinsp_container_lookup_state::FAILED;
+				container_info->set_lookup_status(sinsp_container_lookup::state::FAILED);
 			}
 		}
 
@@ -4955,9 +5205,21 @@ void sinsp_parser::parse_container_json_evt(sinsp_evt *evt)
 			container_info->m_created_time = created_time.asInt64();
 		}
 
+		const Json::Value& lowerdir = container["lowerdir"];
+		if(check_json_val_is_convertible(lowerdir, Json::stringValue, "lowerdir"))
+		{
+			container_info->m_overlayfs_root = lowerdir.asString();
+		}
+
 #if !defined(MINIMAL_BUILD) && !defined(_WIN32)
 		libsinsp::container_engine::docker_async_source::parse_json_mounts(container["Mounts"], container_info->m_mounts);
 #endif
+
+		const Json::Value& user = container["User"];
+		if(check_json_val_is_convertible(user, Json::stringValue, "User"))
+		{
+			container_info->m_container_user = user.asString();
+		}
 
 		sinsp_container_info::container_health_probe::parse_health_probes(container, container_info->m_health_probes);
 
@@ -5115,6 +5377,65 @@ void sinsp_parser::parse_container_evt(sinsp_evt *evt)
 	m_inspector->m_container_manager.add_container(container, evt->get_thread_info(true));
 }
 
+void sinsp_parser::parse_user_evt(sinsp_evt *evt)
+{
+	sinsp_evt_param *parinfo;
+	uint32_t uid, gid;
+	const char *name, *home, *shell, *container_id;
+
+	parinfo = evt->get_param(0);
+	ASSERT(parinfo->m_len == sizeof(uint32_t));
+	uid = *(uint32_t *)parinfo->m_val;
+
+	parinfo = evt->get_param(1);
+	ASSERT(parinfo->m_len == sizeof(uint32_t));
+	gid = *(uint32_t *)parinfo->m_val;
+
+	parinfo = evt->get_param(2);
+	name = parinfo->m_val;
+
+	parinfo = evt->get_param(3);
+	home = parinfo->m_val;
+
+	parinfo = evt->get_param(4);
+	shell = parinfo->m_val;
+
+	parinfo = evt->get_param(5);
+	container_id = parinfo->m_val;
+
+	if (evt->m_pevt->type == PPME_USER_ADDED_E)
+	{
+		m_inspector->m_usergroup_manager.add_user(container_id, uid, gid, name, home, shell);
+	} else
+	{
+		m_inspector->m_usergroup_manager.rm_user(container_id, uid);
+	}
+}
+
+void sinsp_parser::parse_group_evt(sinsp_evt *evt)
+{
+	sinsp_evt_param *parinfo;
+	uint32_t gid;
+	const char *name, *container_id;
+
+	parinfo = evt->get_param(0);
+	ASSERT(parinfo->m_len == sizeof(uint32_t));
+	gid = *(uint32_t *)parinfo->m_val;
+
+	parinfo = evt->get_param(1);
+	name = parinfo->m_val;
+	parinfo = evt->get_param(2);
+	container_id = parinfo->m_val;
+
+	if ( evt->m_pevt->type == PPME_GROUP_ADDED_E)
+	{
+		m_inspector->m_usergroup_manager.add_group(container_id, gid, name);
+	} else
+	{
+		m_inspector->m_usergroup_manager.rm_group(container_id, gid);
+	}
+}
+
 void sinsp_parser::parse_cpu_hotplug_enter(sinsp_evt *evt)
 {
 	if(m_inspector->is_live())
@@ -5236,7 +5557,18 @@ void sinsp_parser::parse_chroot_exit(sinsp_evt *evt)
 		}
 		// Root change, let's detect if we are on a container
 		ASSERT(m_inspector);
+		auto container_id = evt->m_tinfo->m_container_id;
 		m_inspector->m_container_manager.resolve_container(evt->m_tinfo, m_inspector->is_live());
+		//
+		// Refresh user / loginuser / group
+		// if we happen to change container id
+		//
+		if(container_id != evt->m_tinfo->m_container_id)
+		{
+			evt->m_tinfo->set_user(evt->m_tinfo->m_user.uid);
+			evt->m_tinfo->set_loginuser(evt->m_tinfo->m_loginuser.uid);
+			evt->m_tinfo->set_group(evt->m_tinfo->m_group.gid);
+		}
 	}
 }
 
@@ -5335,6 +5667,92 @@ void sinsp_parser::parse_getsockopt_exit(sinsp_evt *evt)
 		{
 			m_fd_listener->on_socket_status_changed(evt);
 		}
+	}
+}
+
+void sinsp_parser::parse_capset_exit(sinsp_evt *evt)
+{
+	sinsp_evt_param *parinfo;
+	sinsp_threadinfo *tinfo;
+	int64_t retval;
+
+	//
+	// Extract the return value
+	//
+	parinfo = evt->get_param(0);
+	retval = *(int64_t *)parinfo->m_val;
+	ASSERT(parinfo->m_len == sizeof(int64_t));
+
+	if(retval < 0)
+	{
+		return;
+	}
+
+	tinfo = evt->m_tinfo;
+
+	//
+	// Extract and update thread capabilities
+	//
+	parinfo = evt->get_param(1);
+	tinfo->m_cap_inheritable = *(uint64_t *)parinfo->m_val;
+	ASSERT(parinfo->m_len == sizeof(uint64_t));
+
+	parinfo = evt->get_param(2);
+	tinfo->m_cap_permitted = *(uint64_t *)parinfo->m_val;
+	ASSERT(parinfo->m_len == sizeof(uint64_t));
+
+	parinfo = evt->get_param(3);
+	tinfo->m_cap_effective = *(uint64_t *)parinfo->m_val;
+	ASSERT(parinfo->m_len == sizeof(uint64_t));
+}
+
+void sinsp_parser::parse_unshare_setns_exit(sinsp_evt *evt)
+{
+	sinsp_evt *enter_evt = &m_tmp_evt;
+	sinsp_evt_param *parinfo;
+	sinsp_threadinfo *tinfo;
+	int64_t retval;
+	uint32_t flags = 0;
+
+	retrieve_enter_event(enter_evt, evt);
+
+	parinfo = evt->get_param(0);
+	retval = *(int64_t *)parinfo->m_val;
+	ASSERT(parinfo->m_len == sizeof(int64_t));
+
+	if(!enter_evt || retval < 0)
+	{
+		return;
+	}
+
+	uint16_t etype = evt->m_pevt->type;
+
+	//
+	// Retrieve flags from enter event
+	//
+	if(etype == PPME_SYSCALL_UNSHARE_X)
+	{
+		parinfo = enter_evt->get_param(0);
+		flags = *(uint32_t *)parinfo->m_val;
+		ASSERT(parinfo->m_len == sizeof(uint32_t));
+	}
+	else if(etype == PPME_SYSCALL_SETNS_X)
+	{
+		parinfo = enter_evt->get_param(1);
+		flags = *(uint32_t *)parinfo->m_val;
+		ASSERT(parinfo->m_len == sizeof(uint32_t));
+	}
+
+	//
+	// Update capabilities
+	//
+	if(flags & PPM_CL_CLONE_NEWUSER)
+	{
+		tinfo = evt->m_tinfo;
+		uint64_t max_caps = sinsp_utils::get_max_caps();
+		tinfo->m_cap_inheritable = max_caps;
+		tinfo->m_cap_permitted = max_caps;
+		tinfo->m_cap_effective = max_caps;
 	}
 }
 

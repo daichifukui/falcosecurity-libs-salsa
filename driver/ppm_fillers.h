@@ -10,23 +10,6 @@ or GPL2.txt for full copies of the license.
 #ifndef PPM_FILLERS_H_
 #define PPM_FILLERS_H_
 
-/* This is described in syscall(2). Some syscalls take 64-bit arguments. On
- * arches that have 64-bit registers, these arguments are shipped in a register.
- * On 32-bit arches, however, these are split between two consecutive registers,
- * with some alignment requirements. Some require an odd/even pair while some
- * others require even/odd. For now I assume they all do what x86_32 does, and
- * we can handle the rest when we port those.
- */
-#ifdef __KERNEL__
-#ifdef CONFIG_64BIT
-#define _64BIT_ARGS_SINGLE_REGISTER
-#endif /* CONFIG_64BIT */
-#else
-#ifdef __x86_64__
-#define _64BIT_ARGS_SINGLE_REGISTER
-#endif /* __x86_64__ */
-#endif /* __KERNEL__ */
-
 #define FILLER_LIST_MAPPER(FN)			\
 	FN(sys_autofill)			\
 	FN(sys_generic)				\
@@ -94,7 +77,7 @@ or GPL2.txt for full copies of the license.
 	FN(sys_sendfile_x)			\
 	FN(sys_quotactl_e)			\
 	FN(sys_quotactl_x)			\
-	FN(sys_sysdigevent_e)			\
+	FN(sys_scapevent_e)			\
 	FN(sys_getresuid_and_gid_x)		\
 	FN(sys_signaldeliver_e)			\
 	FN(sys_pagefault_e)			\
@@ -127,6 +110,30 @@ or GPL2.txt for full copies of the license.
 	FN(sys_copy_file_range_e)	\
 	FN(sys_copy_file_range_x)	\
 	FN(sys_connect_e)			\
+	FN(sys_open_by_handle_at_x) \
+	FN(sys_io_uring_setup_x)		\
+	FN(sys_io_uring_enter_x)		\
+	FN(sys_io_uring_register_x)		\
+	FN(sys_mlock_x)                 	\
+	FN(sys_munlock_x)              		\
+	FN(sys_mlockall_x)			\
+	FN(sys_munlockall_x)			\
+	FN(sys_capset_x)			\
+	FN(sys_dup2_e)				\
+	FN(sys_dup2_x)				\
+	FN(sys_dup3_e)				\
+	FN(sys_dup3_x)				\
+	FN(sys_dup_e)				\
+	FN(sys_dup_x)				\
+	FN(sched_prog_exec)			\
+	FN(sched_prog_exec_2)		\
+	FN(sched_prog_exec_3)		\
+	FN(sched_prog_exec_4)		\
+	FN(sched_prog_fork)			\
+	FN(sched_prog_fork_2)		\
+	FN(sched_prog_fork_3)		\
+	FN(sys_mlock2_x)			\
+        FN(sys_fsconfig_x)			\
 	FN(terminate_filler)
 
 #define FILLER_ENUM_FN(x) PPM_FILLER_##x,

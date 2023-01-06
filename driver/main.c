@@ -10,14 +10,16 @@ or GPL2.txt for full copies of the license.
 #define pr_fmt(fmt)	KBUILD_MODNAME ": " fmt
 
 #include <linux/version.h>
+#include <trace/syscall.h>
+
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(2, 6, 20)
 #include <linux/kobject.h>
 #include <trace/sched.h>
 #include "ppm_syscall.h"
-#include <trace/syscall.h>
 #else
 #include <asm/syscall.h>
-#endif
+#endif /* LINUX_VERSION_CODE <= KERNEL_VERSION(2, 6, 20) */
+
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 37))
 #include <asm/atomic.h>
 #else
@@ -53,12 +55,21 @@ or GPL2.txt for full copies of the license.
 #include "ppm_events_public.h"
 #include "ppm_events.h"
 #include "ppm.h"
+#include "ppm_tp.h"
 #if defined(CONFIG_IA32_EMULATION) && !defined(__NR_ia32_socketcall)
 #include "ppm_compat_unistd_32.h"
 #endif
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("the Falco authors");
+
+#if defined(CAPTURE_SCHED_PROC_EXEC) && (LINUX_VERSION_CODE < KERNEL_VERSION(3, 4, 0))
+	#error The kernel module CAPTURE_SCHED_PROC_EXEC support requires kernel versions greater or equal than '3.4'.
+#endif
+
+#if defined(CAPTURE_SCHED_PROC_FORK) && (LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 0))
+	#error The kernel module CAPTURE_SCHED_PROC_FORK support requires kernel versions greater or equal than '2.6'.
+#endif
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 35))
     #define TRACEPOINT_PROBE_REGISTER(p1, p2) tracepoint_probe_register(p1, p2)
@@ -70,8 +81,9 @@ MODULE_AUTHOR("the Falco authors");
     #define TRACEPOINT_PROBE(probe, args...) static void probe(void *__data, args)
 #endif
 
-#ifndef pgprot_encrypted
-#define pgprot_encrypted(x) (x)
+// Allow build even on arch where PAGE_ENC is not implemented
+#ifndef _PAGE_ENC
+#define _PAGE_ENC 0
 #endif
 
 struct ppm_device {
@@ -89,7 +101,7 @@ struct event_data_t {
 		struct {
 			struct pt_regs *regs;
 			long id;
-			const enum ppm_syscall_code *cur_g_syscall_code_routing_table;
+			const struct syscall_evt_pair *cur_g_syscall_table;
 		} syscall_data;
 
 		struct {
@@ -103,6 +115,18 @@ struct event_data_t {
 			struct k_sigaction *ka;
 		} signal_data;
 
+#ifdef CAPTURE_SCHED_PROC_FORK
+		/* Here we save only the child task struct since it is the
+		 * unique parameter we will use in our `f_sched_prog_fork`
+		 * filler. On the other side the `f_sched_prog_exec` filler
+		 * won't need any tracepoint parameter so we don't need a 
+		 * internal struct here.
+		 */
+		struct {
+			struct task_struct *child;
+		} sched_proc_fork_data;
+#endif
+
 		struct fault_data_t fault_data;
 	} event_info;
 };
@@ -112,6 +136,7 @@ struct event_data_t {
  */
 static int ppm_open(struct inode *inode, struct file *filp);
 static int ppm_release(struct inode *inode, struct file *filp);
+static int force_tp_set(u32 new_tp_set, u32 max_val);
 static long ppm_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
 static int ppm_mmap(struct file *filp, struct vm_area_struct *vma);
 static int record_event_consumer(struct ppm_consumer_t *consumer,
@@ -122,7 +147,7 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 static void record_event_all_consumers(enum ppm_event_type event_type,
                                        enum syscall_flags drop_flags,
                                        struct event_data_t *event_datap);
-static int init_ring_buffer(struct ppm_ring_buffer_context *ring);
+static int init_ring_buffer(struct ppm_ring_buffer_context *ring, unsigned long buffer_bytes_dim);
 static void free_ring_buffer(struct ppm_ring_buffer_context *ring);
 static void reset_ring_buffer(struct ppm_ring_buffer_context *ring);
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
@@ -150,8 +175,17 @@ TRACEPOINT_PROBE(sched_switch_probe, bool preempt, struct task_struct *prev, str
 TRACEPOINT_PROBE(signal_deliver_probe, int sig, struct siginfo *info, struct k_sigaction *ka);
 #endif
 
+/* tracepoints `page_fault_user/kernel` don't exist on some architectures.*/
 #ifdef CAPTURE_PAGE_FAULTS
 TRACEPOINT_PROBE(page_fault_probe, unsigned long address, struct pt_regs *regs, unsigned long error_code);
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_FORK
+TRACEPOINT_PROBE(sched_proc_fork_probe, struct task_struct *parent, struct task_struct *child);
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_EXEC
+TRACEPOINT_PROBE(sched_proc_exec_probe, struct task_struct *p, pid_t old_pid, struct linux_binprm *bprm);
 #endif
 
 static struct ppm_device *g_ppm_devs;
@@ -159,7 +193,6 @@ static struct class *g_ppm_class;
 static unsigned int g_ppm_numdevs;
 static int g_ppm_major;
 bool g_tracers_enabled = false;
-bool g_simple_mode_enabled = false;
 static DEFINE_PER_CPU(long, g_n_tracepoint_hit);
 static const struct file_operations g_ppm_fops = {
 	.open = ppm_open,
@@ -172,10 +205,11 @@ static const struct file_operations g_ppm_fops = {
 /*
  * GLOBALS
  */
+#define DEFAULT_BUFFER_BYTES_DIM 8 * 1024 * 1024;
 LIST_HEAD(g_consumer_list);
 static DEFINE_MUTEX(g_consumer_mutex);
-static bool g_tracepoint_registered;
-
+static u32 g_tracepoints_attached; // list of attached tracepoints; bitmask using ppm_tp.h enum
+static unsigned long g_buffer_bytes_dim = DEFAULT_BUFFER_BYTES_DIM; // dimension of a single per-CPU buffer in bytes.
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 static struct tracepoint *tp_sys_enter;
 static struct tracepoint *tp_sys_exit;
@@ -193,8 +227,15 @@ static struct tracepoint *tp_signal_deliver;
 // disabled so check if g_fault_tracepoint_disabled is set.
 static struct tracepoint *tp_page_fault_user;
 static struct tracepoint *tp_page_fault_kernel;
-static bool g_fault_tracepoint_registered;
 static bool g_fault_tracepoint_disabled;
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_FORK
+static struct tracepoint *tp_sched_proc_fork;
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_EXEC
+static struct tracepoint *tp_sched_proc_exec;
 #endif
 
 #ifdef _DEBUG
@@ -308,6 +349,7 @@ static void check_remove_consumer(struct ppm_consumer_t *consumer, int remove_fr
 static int ppm_open(struct inode *inode, struct file *filp)
 {
 	int ret;
+	u32 val;
 	int in_list = false;
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	int ring_no = iminor(filp->f_path.dentry->d_inode);
@@ -354,6 +396,7 @@ static int ppm_open(struct inode *inode, struct file *filp)
 		}
 
 		consumer->consumer_id = consumer_id;
+		consumer->buffer_bytes_dim = g_buffer_bytes_dim;
 
 		/*
 		 * Initialize the ring buffers array
@@ -397,7 +440,7 @@ static int ppm_open(struct inode *inode, struct file *filp)
 
 			pr_info("initializing ring buffer for CPU %u\n", cpu);
 
-			if (!init_ring_buffer(ring)) {
+			if (!init_ring_buffer(ring, consumer->buffer_bytes_dim)) {
 				pr_err("can't initialize the ring buffer for CPU %u\n", cpu);
 				ret = -ENOMEM;
 				goto err_init_ring_buffer;
@@ -455,82 +498,29 @@ static int ppm_open(struct inode *inode, struct file *filp)
 	reset_ring_buffer(ring);
 	ring->open = true;
 
-	if (!g_tracepoint_registered) {
+	if (g_tracepoints_attached == 0) {
 		pr_info("starting capture\n");
+
 		/*
 		 * Enable the tracepoints
 		 */
-
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-		ret = compat_register_trace(syscall_exit_probe, "sys_exit", tp_sys_exit);
-#else
-		ret = register_trace_syscall_exit(syscall_exit_probe);
-#endif
-		if (ret) {
-			pr_err("can't create the sys_exit tracepoint\n");
-			goto err_sys_exit;
+		val = (1 << TP_VAL_MAX) - 1;
+		ret = force_tp_set(val, TP_VAL_MAX);
+		if (ret != 0)
+		{
+			goto err_tp_set;
 		}
-
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-		ret = compat_register_trace(syscall_enter_probe, "sys_enter", tp_sys_enter);
-#else
-		ret = register_trace_syscall_enter(syscall_enter_probe);
-#endif
-		if (ret) {
-			pr_err("can't create the sys_enter tracepoint\n");
-			goto err_sys_enter;
-		}
-
-		ret = compat_register_trace(syscall_procexit_probe, "sched_process_exit", tp_sched_process_exit);
-		if (ret) {
-			pr_err("can't create the sched_process_exit tracepoint\n");
-			goto err_sched_procexit;
-		}
-
-#ifdef CAPTURE_CONTEXT_SWITCHES
-		ret = compat_register_trace(sched_switch_probe, "sched_switch", tp_sched_switch);
-		if (ret) {
-			pr_err("can't create the sched_switch tracepoint\n");
-			goto err_sched_switch;
-		}
-#endif
-
-#ifdef CAPTURE_SIGNAL_DELIVERIES
-		ret = compat_register_trace(signal_deliver_probe, "signal_deliver", tp_signal_deliver);
-		if (ret) {
-			pr_err("can't create the signal_deliver tracepoint\n");
-			goto err_signal_deliver;
-		}
-#endif
-		g_tracepoint_registered = true;
 	}
 
 	ret = 0;
-
 	goto cleanup_open;
 
-#ifdef CAPTURE_SIGNAL_DELIVERIES
-err_signal_deliver:
-	compat_unregister_trace(sched_switch_probe, "sched_switch", tp_sched_switch);
-#endif
-err_sched_switch:
-	compat_unregister_trace(syscall_procexit_probe, "sched_process_exit", tp_sched_process_exit);
-err_sched_procexit:
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-	compat_unregister_trace(syscall_enter_probe, "sys_enter", tp_sys_enter);
-#else
-	unregister_trace_syscall_enter(syscall_enter_probe);
-#endif
-err_sys_enter:
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-	compat_unregister_trace(syscall_exit_probe, "sys_exit", tp_sys_exit);
-#else
-	unregister_trace_syscall_exit(syscall_exit_probe);
-#endif
-err_sys_exit:
+err_tp_set:
 	ring->open = false;
+
 err_init_ring_buffer:
 	check_remove_consumer(consumer, in_list);
+
 cleanup_open:
 	mutex_unlock(&g_consumer_mutex);
 
@@ -574,11 +564,23 @@ static int ppm_release(struct inode *inode, struct file *filp)
 
 	ring->capture_enabled = false;
 
-	vpr_info("closing ring %d, consumer:%p evt:%llu, dr_buf:%llu, dr_pf:%llu, pr:%llu, cs:%llu\n",
+	vpr_info("closing ring %d, consumer:%p evt:%llu, dr_buf:%llu, dr_buf_clone_fork_e:%llu, dr_buf_clone_fork_x:%llu, dr_buf_execve_e:%llu, dr_buf_execve_x:%llu, dr_buf_connect_e:%llu, dr_buf_connect_x:%llu, dr_buf_open_e:%llu, dr_buf_open_x:%llu, dr_buf_dir_file_e:%llu, dr_buf_dir_file_x:%llu, dr_buf_other_e:%llu, dr_buf_other_x:%llu, dr_pf:%llu, pr:%llu, cs:%llu\n",
 	       ring_no,
 	       consumer_id,
 	       ring->info->n_evts,
 	       ring->info->n_drops_buffer,
+	       ring->info->n_drops_buffer_clone_fork_enter,
+	       ring->info->n_drops_buffer_clone_fork_exit,
+	       ring->info->n_drops_buffer_execve_enter,
+	       ring->info->n_drops_buffer_execve_exit,
+	       ring->info->n_drops_buffer_connect_enter,
+	       ring->info->n_drops_buffer_connect_exit,
+	       ring->info->n_drops_buffer_open_enter,
+	       ring->info->n_drops_buffer_open_exit,
+	       ring->info->n_drops_buffer_dir_file_enter,
+	       ring->info->n_drops_buffer_dir_file_exit,
+	       ring->info->n_drops_buffer_other_interest_enter,
+	       ring->info->n_drops_buffer_other_interest_exit,
 	       ring->info->n_drops_pf,
 	       ring->info->n_preemptions,
 	       ring->info->n_context_switches);
@@ -591,41 +593,13 @@ static int ppm_release(struct inode *inode, struct file *filp)
 	 * The last closed device stops event collection
 	 */
 	if (list_empty(&g_consumer_list)) {
-		if (g_tracepoint_registered) {
+		if (g_tracepoints_attached != 0) {
 			pr_info("no more consumers, stopping capture\n");
 
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-			compat_unregister_trace(syscall_exit_probe, "sys_exit", tp_sys_exit);
-			compat_unregister_trace(syscall_enter_probe, "sys_enter", tp_sys_enter);
-#else
-			unregister_trace_syscall_exit(syscall_exit_probe);
-			unregister_trace_syscall_enter(syscall_enter_probe);
-#endif
-			compat_unregister_trace(syscall_procexit_probe, "sched_process_exit", tp_sched_process_exit);
-
-#ifdef CAPTURE_CONTEXT_SWITCHES
-			compat_unregister_trace(sched_switch_probe, "sched_switch", tp_sched_switch);
-#endif
-#ifdef CAPTURE_SIGNAL_DELIVERIES
-			compat_unregister_trace(signal_deliver_probe, "signal_deliver", tp_signal_deliver);
-#endif
-#ifdef CAPTURE_PAGE_FAULTS
-			if (g_fault_tracepoint_registered) {
-				compat_unregister_trace(page_fault_probe, "page_fault_user", tp_page_fault_user);
-				compat_unregister_trace(page_fault_probe, "page_fault_kernel", tp_page_fault_kernel);
-
-				g_fault_tracepoint_registered = false;
-			}
-#endif
+			force_tp_set(0, TP_VAL_MAX);
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 			tracepoint_synchronize_unregister();
 #endif
-			g_tracepoint_registered = false;
-
-			/*
-			 * While we're here, disable simple mode if it's active
-			 */
-			g_simple_mode_enabled = false;
 
 			/*
 			 * Reset tracepoint counter
@@ -643,6 +617,157 @@ static int ppm_release(struct inode *inode, struct file *filp)
 cleanup_release:
 	mutex_unlock(&g_consumer_mutex);
 
+	return ret;
+}
+
+static int compat_set_tracepoint(void *func, const char *probename, struct tracepoint *tp, bool enabled)
+{
+	int ret = 0;
+	if (enabled)
+	{
+		ret = compat_register_trace(func, probename, tp);
+	}
+	else
+	{
+		compat_unregister_trace(func, probename, tp);
+	}
+	return ret;
+}
+
+static int force_tp_set(u32 new_tp_set, u32 max_val)
+{
+	u32 idx;
+	u32 new_val;
+	u32 curr_val;
+	int ret = 0;
+
+	if (new_tp_set == g_tracepoints_attached)
+	{
+		// ok already equal
+		return ret;
+	}
+
+	for(idx = 0; idx < max_val && ret == 0; idx++)
+	{
+		new_val = new_tp_set & (1 << idx);
+		curr_val = g_tracepoints_attached & (1 << idx);
+		if(new_val == curr_val)
+		{
+			// no change needed
+			continue;
+		}
+
+		switch(idx)
+		{
+		case SYS_ENTER:
+			if(new_val)
+			{
+#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
+				ret = compat_register_trace(syscall_enter_probe, tp_names[idx], tp_sys_enter);
+#else
+				ret = register_trace_syscall_enter(syscall_enter_probe);
+#endif
+			}
+			else
+			{
+#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
+				compat_unregister_trace(syscall_enter_probe, tp_names[idx], tp_sys_enter);
+#else
+				unregister_trace_syscall_enter(syscall_enter_probe);
+#endif
+			}
+			break;
+		case SYS_EXIT:
+			if(new_val)
+			{
+#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
+				ret = compat_register_trace(syscall_exit_probe, tp_names[idx], tp_sys_exit);
+#else
+				ret = register_trace_syscall_exit(syscall_exit_probe);
+#endif
+			}
+			else
+			{
+#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
+				compat_unregister_trace(syscall_exit_probe, tp_names[idx], tp_sys_exit);
+#else
+				unregister_trace_syscall_exit(syscall_exit_probe);
+#endif
+			}
+			break;
+		case SCHED_PROC_EXIT:
+			ret = compat_set_tracepoint(syscall_procexit_probe, tp_names[idx], tp_sched_process_exit, new_val);
+			break;
+#ifdef CAPTURE_CONTEXT_SWITCHES
+		case SCHED_SWITCH:
+			ret = compat_set_tracepoint(sched_switch_probe, tp_names[idx], tp_sched_switch, new_val);
+			break;
+#endif
+#ifdef CAPTURE_PAGE_FAULTS
+		case PAGE_FAULT_USER:
+			if (!g_fault_tracepoint_disabled)
+			{
+				ret = compat_set_tracepoint(page_fault_probe, tp_names[idx], tp_page_fault_user, new_val);
+			}
+			break;
+		case PAGE_FAULT_KERN:
+			if (!g_fault_tracepoint_disabled)
+			{
+				ret = compat_set_tracepoint(page_fault_probe, tp_names[idx], tp_page_fault_kernel, new_val);
+			}
+			break;
+#endif
+#ifdef CAPTURE_SIGNAL_DELIVERIES
+		case SIGNAL_DELIVER:
+			ret = compat_set_tracepoint(signal_deliver_probe, tp_names[idx], tp_signal_deliver, new_val);
+			break;
+#endif
+#ifdef CAPTURE_SCHED_PROC_FORK
+		case SCHED_PROC_FORK:
+			ret = compat_set_tracepoint(sched_proc_fork_probe, tp_names[idx], tp_sched_proc_fork, new_val);
+			break;
+#endif
+#ifdef CAPTURE_SCHED_PROC_EXEC
+		case SCHED_PROC_EXEC:
+			ret = compat_set_tracepoint(sched_proc_exec_probe, tp_names[idx], tp_sched_proc_exec, new_val);
+			break;
+#endif
+		default:
+			// unmanaged idx
+			break;
+		}
+
+		if (new_val)
+		{
+			if (ret == 0)
+			{
+				g_tracepoints_attached |= 1 << idx;
+			}
+			else
+			{
+				pr_err("can't attach the %s tracepoint\n", tp_names[idx]);
+			}
+		}
+		else
+		{
+			if (ret == 0)
+			{
+				g_tracepoints_attached &= ~(1 << idx);
+			}
+			else
+			{
+				pr_err("can't detach the %s tracepoint\n", tp_names[idx]);
+			}
+		}
+	}
+
+	if (ret != 0)
+	{
+		// Error: reset first idx-1 bits to 0.
+		// This means that we are requesting to unregister first
+		// idx-1 tracepoints, that are the succedeed ones before the error.
+		force_tp_set(0, idx - 1);
+	}
 	return ret;
 }
 
@@ -868,7 +993,7 @@ cleanup_ioctl_procinfo:
 		event_data.event_info.context_data.sched_prev = (void *)DEI_DISABLE_DROPPING;
 		event_data.event_info.context_data.sched_next = (void *)0;
 
-		record_event_consumer(consumer, PPME_SYSDIGEVENT_E, UF_NEVER_DROP, ppm_nsecs(), &event_data);
+		record_event_consumer(consumer, PPME_SCAPEVENT_E, UF_NEVER_DROP, ppm_nsecs(), &event_data);
 
 		ret = 0;
 		goto cleanup_ioctl;
@@ -1058,24 +1183,6 @@ cleanup_ioctl_procinfo:
 		ret = task_tgid_nr(current);
 		goto cleanup_ioctl;
 #endif /* LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20) */
-#ifdef CAPTURE_SIGNAL_DELIVERIES
-	case PPM_IOCTL_DISABLE_SIGNAL_DELIVER:
-	{
-		vpr_info("PPM_IOCTL_DISABLE_SIGNAL_DELIVER\n");
-		if (g_tracepoint_registered)
-			compat_unregister_trace(signal_deliver_probe, "signal_deliver", tp_signal_deliver);
-		ret = 0;
-		goto cleanup_ioctl;
-	}
-	case PPM_IOCTL_ENABLE_SIGNAL_DELIVER:
-	{
-		vpr_info("PPM_IOCTL_ENABLE_SIGNAL_DELIVER\n");
-		if (g_tracepoint_registered)
-			compat_register_trace(signal_deliver_probe, "signal_deliver", tp_signal_deliver);
-		ret = 0;
-		goto cleanup_ioctl;
-	}
-#endif
 	case PPM_IOCTL_SET_TRACERS_CAPTURE:
 	{
 		vpr_info("PPM_IOCTL_SET_TRACERS_CAPTURE, consumer %p\n", consumer_id);
@@ -1083,60 +1190,16 @@ cleanup_ioctl_procinfo:
 		ret = 0;
 		goto cleanup_ioctl;
 	}
-	case PPM_IOCTL_SET_SIMPLE_MODE:
+	case PPM_IOCTL_MANAGE_TP:
 	{
-		vpr_info("PPM_IOCTL_SET_SIMPLE_MODE, consumer %p\n", consumer_id);
-		g_simple_mode_enabled = true;
-		ret = 0;
+		ret = force_tp_set((u32)arg, TP_VAL_MAX);
 		goto cleanup_ioctl;
-	}
-	case PPM_IOCTL_ENABLE_PAGE_FAULTS:
-	{
-		vpr_info("PPM_IOCTL_ENABLE_PAGE_FAULTS\n");
-#ifdef CAPTURE_PAGE_FAULTS
-		ASSERT(g_tracepoint_registered);
-
-		if (g_fault_tracepoint_disabled) {
-			pr_err("kernel page fault tracepoints are disabled\n");
-			ret = -EPERM;
-			goto cleanup_ioctl;
-		}
-
-		if (!g_fault_tracepoint_registered) {
-			ret = compat_register_trace(page_fault_probe, "page_fault_user", tp_page_fault_user);
-			if (ret) {
-				pr_err("can't create the page_fault_user tracepoint\n");
-				ret = -EINVAL;
-				goto cleanup_ioctl;
-			}
-
-			ret = compat_register_trace(page_fault_probe, "page_fault_kernel", tp_page_fault_kernel);
-			if (ret) {
-				pr_err("can't create the page_fault_kernel tracepoint\n");
-				ret = -EINVAL;
-				goto err_page_fault_kernel;
-			}
-
-			g_fault_tracepoint_registered = true;
-		}
-
-		ret = 0;
-		goto cleanup_ioctl;
-#else
-		pr_err("kernel doesn't support page fault tracepoints\n");
-		ret = -EINVAL;
-		goto cleanup_ioctl;
-#endif
 	}
 	default:
 		ret = -ENOTTY;
 		goto cleanup_ioctl;
 	}
 
-#ifdef CAPTURE_PAGE_FAULTS
-err_page_fault_kernel:
-	compat_unregister_trace(page_fault_probe, "page_fault_user", tp_page_fault_user);
-#endif
 cleanup_ioctl:
 	mutex_unlock(&g_consumer_mutex);
 cleanup_ioctl_nolock:
@@ -1179,23 +1242,6 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma)
 		       PAGE_SIZE);
 
 		/*
-		 * Enforce ring buffer size
-		 */
-		if (RING_BUF_SIZE < 2 * PAGE_SIZE) {
-			pr_err("Ring buffer size too small (%ld bytes, must be at least %ld bytes\n",
-			       (long)RING_BUF_SIZE,
-			       (long)PAGE_SIZE);
-			ret = -EIO;
-			goto cleanup_mmap;
-		}
-
-		if (RING_BUF_SIZE / PAGE_SIZE * PAGE_SIZE != RING_BUF_SIZE) {
-			pr_err("Ring buffer size is not a multiple of the page size\n");
-			ret = -EIO;
-			goto cleanup_mmap;
-		}
-
-		/*
 		 * Retrieve the ring structure for this CPU
 		 */
 		ring = per_cpu_ptr(consumer->ring_buffers, ring_no);
@@ -1217,8 +1263,9 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma)
 
 			pfn = vmalloc_to_pfn(vmalloc_area_ptr);
 
+			pgprot_val(vma->vm_page_prot) = pgprot_val(PAGE_SHARED) | _PAGE_ENC;
 			ret = remap_pfn_range(vma, useraddr, pfn,
-					      PAGE_SIZE, pgprot_encrypted(PAGE_SHARED));
+					      PAGE_SIZE, vma->vm_page_prot);
 			if (ret < 0) {
 				pr_err("remap_pfn_range failed (1)\n");
 				goto cleanup_mmap;
@@ -1226,7 +1273,9 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma)
 
 			ret = 0;
 			goto cleanup_mmap;
-		} else if (length == RING_BUF_SIZE * 2) {
+		}
+		else if(length == consumer->buffer_bytes_dim * 2)
+		{
 			long mlength;
 
 			/*
@@ -1255,8 +1304,9 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma)
 			while (mlength > 0) {
 				pfn = vmalloc_to_pfn(vmalloc_area_ptr);
 
+				pgprot_val(vma->vm_page_prot) = pgprot_val(PAGE_SHARED) | _PAGE_ENC;
 				ret = remap_pfn_range(vma, useraddr, pfn,
-						      PAGE_SIZE, pgprot_encrypted(PAGE_SHARED));
+						      PAGE_SIZE, vma->vm_page_prot);
 				if (ret < 0) {
 					pr_err("remap_pfn_range failed (1)\n");
 					goto cleanup_mmap;
@@ -1277,8 +1327,9 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma)
 			while (mlength > 0) {
 				pfn = vmalloc_to_pfn(vmalloc_area_ptr);
 
+				pgprot_val(vma->vm_page_prot) = pgprot_val(PAGE_SHARED) | _PAGE_ENC;
 				ret = remap_pfn_range(vma, useraddr, pfn,
-						      PAGE_SIZE, pgprot_encrypted(PAGE_SHARED));
+						      PAGE_SIZE, vma->vm_page_prot);
 				if (ret < 0) {
 					pr_err("remap_pfn_range failed (1)\n");
 					goto cleanup_mmap;
@@ -1431,6 +1482,147 @@ static inline void record_drop_e(struct ppm_consumer_t *consumer,
 		}
 
 		consumer->need_to_insert_drop_e = 0;
+	}
+}
+
+static inline void drops_buffer_syscall_categories_counters(enum ppm_event_type event_type,
+				    struct ppm_ring_buffer_info *ring_info)
+{
+	switch (event_type) {
+	// enter
+	case PPME_SYSCALL_OPEN_E:
+	case PPME_SYSCALL_CREAT_E:
+	case PPME_SYSCALL_OPENAT_E:
+	case PPME_SYSCALL_OPENAT_2_E:
+	case PPME_SYSCALL_OPENAT2_E:
+	case PPME_SYSCALL_OPEN_BY_HANDLE_AT_E:
+		ring_info->n_drops_buffer_open_enter++;
+		break;
+	case PPME_SYSCALL_DUP_E:
+	case PPME_SYSCALL_CHMOD_E:
+	case PPME_SYSCALL_FCHMOD_E:
+	case PPME_SYSCALL_FCHMODAT_E:
+	case PPME_SYSCALL_LINK_E:
+	case PPME_SYSCALL_LINK_2_E:
+	case PPME_SYSCALL_LINKAT_E:
+	case PPME_SYSCALL_LINKAT_2_E:
+	case PPME_SYSCALL_MKDIR_E:
+	case PPME_SYSCALL_MKDIR_2_E:
+	case PPME_SYSCALL_MKDIRAT_E:
+	case PPME_SYSCALL_MOUNT_E:
+	case PPME_SYSCALL_UMOUNT_E:
+	case PPME_SYSCALL_RENAME_E:
+	case PPME_SYSCALL_RENAMEAT_E:
+	case PPME_SYSCALL_RENAMEAT2_E:
+	case PPME_SYSCALL_RMDIR_E:
+	case PPME_SYSCALL_RMDIR_2_E:
+	case PPME_SYSCALL_SYMLINK_E:
+	case PPME_SYSCALL_SYMLINKAT_E:
+	case PPME_SYSCALL_UNLINK_E:
+	case PPME_SYSCALL_UNLINK_2_E:
+	case PPME_SYSCALL_UNLINKAT_E:
+	case PPME_SYSCALL_UNLINKAT_2_E:
+		ring_info->n_drops_buffer_dir_file_enter++;
+		break;
+	case PPME_SYSCALL_CLONE_11_E:
+	case PPME_SYSCALL_CLONE_16_E:
+	case PPME_SYSCALL_CLONE_17_E:
+	case PPME_SYSCALL_CLONE_20_E:
+	case PPME_SYSCALL_CLONE3_E:
+	case PPME_SYSCALL_FORK_E:
+	case PPME_SYSCALL_FORK_20_E:
+	case PPME_SYSCALL_VFORK_E:
+	case PPME_SYSCALL_VFORK_20_E:
+		ring_info->n_drops_buffer_clone_fork_enter++;
+		break;
+	case PPME_SYSCALL_EXECVE_19_E:
+	case PPME_SYSCALL_EXECVEAT_E:
+		ring_info->n_drops_buffer_execve_enter++;
+		break;
+	case PPME_SOCKET_CONNECT_E:
+		ring_info->n_drops_buffer_connect_enter++;
+		break;
+	case PPME_SYSCALL_BPF_E:
+	case PPME_SYSCALL_BPF_2_E:
+	case PPME_SYSCALL_SETPGID_E:
+	case PPME_SYSCALL_PTRACE_E:
+	case PPME_SYSCALL_SECCOMP_E:
+	case PPME_SYSCALL_SETNS_E:
+	case PPME_SYSCALL_SETRESGID_E:
+	case PPME_SYSCALL_SETRESUID_E:
+	case PPME_SYSCALL_SETSID_E:
+	case PPME_SYSCALL_UNSHARE_E:
+	case PPME_SYSCALL_CAPSET_E:
+		ring_info->n_drops_buffer_other_interest_enter++;
+		break;
+	// exit
+	case PPME_SYSCALL_OPEN_X:
+	case PPME_SYSCALL_CREAT_X:
+	case PPME_SYSCALL_OPENAT_X:
+	case PPME_SYSCALL_OPENAT_2_X:
+	case PPME_SYSCALL_OPENAT2_X:
+	case PPME_SYSCALL_OPEN_BY_HANDLE_AT_X:
+		ring_info->n_drops_buffer_open_exit++;
+		break;
+	case PPME_SYSCALL_DUP_X:
+	case PPME_SYSCALL_CHMOD_X:
+	case PPME_SYSCALL_FCHMOD_X:
+	case PPME_SYSCALL_FCHMODAT_X:
+	case PPME_SYSCALL_LINK_X:
+	case PPME_SYSCALL_LINK_2_X:
+	case PPME_SYSCALL_LINKAT_X:
+	case PPME_SYSCALL_LINKAT_2_X:
+	case PPME_SYSCALL_MKDIR_X:
+	case PPME_SYSCALL_MKDIR_2_X:
+	case PPME_SYSCALL_MKDIRAT_X:
+	case PPME_SYSCALL_MOUNT_X:
+	case PPME_SYSCALL_UMOUNT_X:
+	case PPME_SYSCALL_RENAME_X:
+	case PPME_SYSCALL_RENAMEAT_X:
+	case PPME_SYSCALL_RENAMEAT2_X:
+	case PPME_SYSCALL_RMDIR_X:
+	case PPME_SYSCALL_RMDIR_2_X:
+	case PPME_SYSCALL_SYMLINK_X:
+	case PPME_SYSCALL_SYMLINKAT_X:
+	case PPME_SYSCALL_UNLINK_X:
+	case PPME_SYSCALL_UNLINK_2_X:
+	case PPME_SYSCALL_UNLINKAT_X:
+	case PPME_SYSCALL_UNLINKAT_2_X:
+		ring_info->n_drops_buffer_dir_file_exit++;
+		break;
+	case PPME_SYSCALL_CLONE_11_X:
+	case PPME_SYSCALL_CLONE_16_X:
+	case PPME_SYSCALL_CLONE_17_X:
+	case PPME_SYSCALL_CLONE_20_X:
+	case PPME_SYSCALL_CLONE3_X:
+	case PPME_SYSCALL_FORK_X:
+	case PPME_SYSCALL_FORK_20_X:
+	case PPME_SYSCALL_VFORK_X:
+	case PPME_SYSCALL_VFORK_20_X:
+		ring_info->n_drops_buffer_clone_fork_exit++;
+		break;
+	case PPME_SYSCALL_EXECVE_19_X:
+	case PPME_SYSCALL_EXECVEAT_X:
+		ring_info->n_drops_buffer_execve_exit++;
+		break;
+	case PPME_SOCKET_CONNECT_X:
+		ring_info->n_drops_buffer_connect_exit++;
+		break;
+	case PPME_SYSCALL_BPF_X:
+	case PPME_SYSCALL_BPF_2_X:
+	case PPME_SYSCALL_SETPGID_X:
+	case PPME_SYSCALL_PTRACE_X:
+	case PPME_SYSCALL_SECCOMP_X:
+	case PPME_SYSCALL_SETNS_X:
+	case PPME_SYSCALL_SETRESGID_X:
+	case PPME_SYSCALL_SETRESUID_X:
+	case PPME_SYSCALL_SETSID_X:
+	case PPME_SYSCALL_UNSHARE_X:
+	case PPME_SYSCALL_CAPSET_X:
+		ring_info->n_drops_buffer_other_interest_exit++;
+		break;
+	default:
+		break;
 	}
 }
 
@@ -1589,7 +1781,7 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 	u32 freespace;
 	u32 usedspace;
 	u32 delta_from_end;
-	struct event_filler_arguments args;
+	struct event_filler_arguments args = {};
 	u32 ttail;
 	u32 head;
 	struct ppm_ring_buffer_context *ring;
@@ -1623,7 +1815,6 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 	ASSERT(ring);
 
 	ring_info = ring->info;
-
 	if (!ring->capture_enabled) {
 		put_cpu();
 		return res;
@@ -1631,7 +1822,7 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 
 	ring_info->n_evts++;
 	if (event_datap->category == PPMC_CONTEXT_SWITCH && event_datap->event_info.context_data.sched_prev != NULL) {
-		if (event_type != PPME_SYSDIGEVENT_E && event_type != PPME_CPU_HOTPLUG_E) {
+		if (event_type != PPME_SCAPEVENT_E && event_type != PPME_CPU_HOTPLUG_E) {
 			ASSERT(event_datap->event_info.context_data.sched_prev != NULL);
 			ASSERT(event_datap->event_info.context_data.sched_next != NULL);
 			ring_info->n_context_switches++;
@@ -1671,16 +1862,16 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 	if (ttail > head)
 		freespace = ttail - head - 1;
 	else
-		freespace = RING_BUF_SIZE + ttail - head - 1;
+		freespace = consumer->buffer_bytes_dim + ttail - head - 1;
 
-	usedspace = RING_BUF_SIZE - freespace - 1;
-	delta_from_end = RING_BUF_SIZE + (2 * PAGE_SIZE) - head - 1;
+	usedspace = consumer->buffer_bytes_dim - freespace - 1;
+	delta_from_end = consumer->buffer_bytes_dim + (2 * PAGE_SIZE) - head - 1;
 
-	ASSERT(freespace <= RING_BUF_SIZE);
-	ASSERT(usedspace <= RING_BUF_SIZE);
-	ASSERT(ttail <= RING_BUF_SIZE);
-	ASSERT(head <= RING_BUF_SIZE);
-	ASSERT(delta_from_end < RING_BUF_SIZE + (2 * PAGE_SIZE));
+	ASSERT(freespace <= consumer->buffer_bytes_dim);
+	ASSERT(usedspace <= consumer->buffer_bytes_dim);
+	ASSERT(ttail <= consumer->buffer_bytes_dim);
+	ASSERT(head <= consumer->buffer_bytes_dim);
+	ASSERT(delta_from_end < consumer->buffer_bytes_dim + (2 * PAGE_SIZE));
 	ASSERT(delta_from_end > (2 * PAGE_SIZE) - 1);
 #ifdef _HAS_SOCKETCALL
 	/*
@@ -1753,12 +1944,12 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 		if (event_datap->category == PPMC_SYSCALL) {
 			args.regs = event_datap->event_info.syscall_data.regs;
 			args.syscall_id = event_datap->event_info.syscall_data.id;
-			args.cur_g_syscall_code_routing_table = event_datap->event_info.syscall_data.cur_g_syscall_code_routing_table;
+			args.cur_g_syscall_table = event_datap->event_info.syscall_data.cur_g_syscall_table;
 			args.compat = event_datap->compat;
 		} else {
 			args.regs = NULL;
 			args.syscall_id = -1;
-			args.cur_g_syscall_code_routing_table = NULL;
+			args.cur_g_syscall_table = NULL;
 			args.compat = false;
 		}
 
@@ -1808,11 +1999,38 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 		/*
 		 * Fire the filler callback
 		 */
-		if (likely(g_ppm_events[event_type].filler_callback)) {
-			cbres = g_ppm_events[event_type].filler_callback(&args);
-		} else {
-			pr_err("corrupted filler for event type %d: NULL callback\n", event_type);
-			ASSERT(0);
+		
+		/* For events with category `PPMC_SCHED_PROC_EXEC` or `PPMC_SCHED_PROC_FORK`
+		 * we need to call dedicated fillers that are not in our `g_ppm_events` table.
+		 */
+		switch (event_datap->category)
+		{
+#ifdef CAPTURE_SCHED_PROC_EXEC
+		case PPMC_SCHED_PROC_EXEC:
+			cbres = f_sched_prog_exec(&args);
+			break;
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_FORK
+		case PPMC_SCHED_PROC_FORK:
+			/* First of all we need to update the event header with the child pid. */
+			args.child = event_datap->event_info.sched_proc_fork_data.child;
+			hdr->tid = args.child->pid;
+			cbres = f_sched_prog_fork(&args);
+			break;
+#endif
+
+		default:
+			if (likely(g_ppm_events[event_type].filler_callback)) 
+			{
+				cbres = g_ppm_events[event_type].filler_callback(&args);
+			} 
+			else 
+			{
+				pr_err("corrupted filler for event type %d: NULL callback\n", event_type);
+				ASSERT(0);
+			}
+			break;
 		}
 
 		if (likely(cbres == PPM_SUCCESS)) {
@@ -1841,20 +2059,20 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 
 		next = head + event_size;
 
-		if (unlikely(next >= RING_BUF_SIZE)) {
+		if (unlikely(next >= consumer->buffer_bytes_dim)) {
 			/*
 			 * If something has been written in the cushion space at the end of
 			 * the buffer, copy it to the beginning and wrap the head around.
 			 * Note, we don't check that the copy fits because we assume that
 			 * filler_callback failed if the space was not enough.
 			 */
-			if (next > RING_BUF_SIZE) {
+			if (next > consumer->buffer_bytes_dim) {
 				memcpy(ring->buffer,
-				ring->buffer + RING_BUF_SIZE,
-				next - RING_BUF_SIZE);
+				ring->buffer + consumer->buffer_bytes_dim,
+				next - consumer->buffer_bytes_dim);
 			}
 
-			next -= RING_BUF_SIZE;
+			next -= consumer->buffer_bytes_dim;
 		}
 
 		/*
@@ -1878,18 +2096,31 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 			ring_info->n_drops_pf++;
 		} else if (cbres == PPM_FAILURE_BUFFER_FULL) {
 			ring_info->n_drops_buffer++;
+			drops_buffer_syscall_categories_counters(event_type, ring_info);
 		} else {
 			ASSERT(false);
 		}
 	}
 
 	if (MORE_THAN_ONE_SECOND_AHEAD(ns, ring->last_print_time + 1) && !(drop_flags & UF_ATOMIC)) {
-		vpr_info("consumer:%p CPU:%d, use:%d%%, ev:%llu, dr_buf:%llu, dr_pf:%llu, pr:%llu, cs:%llu\n",
+		vpr_info("consumer:%p CPU:%d, use:%lu%%, ev:%llu, dr_buf:%llu, dr_buf_clone_fork_e:%llu, dr_buf_clone_fork_x:%llu, dr_buf_execve_e:%llu, dr_buf_execve_x:%llu, dr_buf_connect_e:%llu, dr_buf_connect_x:%llu, dr_buf_open_e:%llu, dr_buf_open_x:%llu, dr_buf_dir_file_e:%llu, dr_buf_dir_file_x:%llu, dr_buf_other_e:%llu, dr_buf_other_x:%llu, dr_pf:%llu, pr:%llu, cs:%llu\n",
 			   consumer->consumer_id,
 		       smp_processor_id(),
-		       (usedspace * 100) / RING_BUF_SIZE,
+		       (usedspace * 100) / consumer->buffer_bytes_dim,
 		       ring_info->n_evts,
 		       ring_info->n_drops_buffer,
+		       ring_info->n_drops_buffer_clone_fork_enter,
+		       ring_info->n_drops_buffer_clone_fork_exit,
+		       ring_info->n_drops_buffer_execve_enter,
+		       ring_info->n_drops_buffer_execve_exit,
+		       ring_info->n_drops_buffer_connect_enter,
+		       ring_info->n_drops_buffer_connect_exit,
+		       ring_info->n_drops_buffer_open_enter,
+		       ring_info->n_drops_buffer_open_exit,
+		       ring_info->n_drops_buffer_dir_file_enter,
+		       ring_info->n_drops_buffer_dir_file_exit,
+		       ring_info->n_drops_buffer_other_interest_enter,
+		       ring_info->n_drops_buffer_other_interest_exit,
 		       ring_info->n_drops_pf,
 		       ring_info->n_preemptions,
 		       ring->info->n_context_switches);
@@ -1923,7 +2154,6 @@ TRACEPOINT_PROBE(syscall_enter_probe, struct pt_regs *regs, long id)
 {
 	long table_index;
 	const struct syscall_evt_pair *cur_g_syscall_table = g_syscall_table;
-	const enum ppm_syscall_code *cur_g_syscall_code_routing_table = g_syscall_code_routing_table;
 	bool compat = false;
 #ifdef __NR_socketcall
 	int socketcall_syscall = __NR_socketcall;
@@ -1942,7 +2172,6 @@ TRACEPOINT_PROBE(syscall_enter_probe, struct pt_regs *regs, long id)
 	if (unlikely(task_thread_info(current)->status & TS_COMPAT)) {
 #endif
 		cur_g_syscall_table = g_syscall_ia32_table;
-		cur_g_syscall_code_routing_table = g_syscall_ia32_code_routing_table;
 		socketcall_syscall = __NR_ia32_socketcall;
 		compat = true;
 	}
@@ -1956,15 +2185,6 @@ TRACEPOINT_PROBE(syscall_enter_probe, struct pt_regs *regs, long id)
 		int used = cur_g_syscall_table[table_index].flags & UF_USED;
 		enum syscall_flags drop_flags = cur_g_syscall_table[table_index].flags;
 		enum ppm_event_type type;
-
-		/*
-		 * Simple mode event filtering
-		 */
-		if (g_simple_mode_enabled) {
-			if ((drop_flags & UF_SIMPLEDRIVER_KEEP) == 0) {
-				return;
-			}
-		}
 
 #ifdef _HAS_SOCKETCALL
 		if (id == socketcall_syscall) {
@@ -1980,7 +2200,7 @@ TRACEPOINT_PROBE(syscall_enter_probe, struct pt_regs *regs, long id)
 		event_data.category = PPMC_SYSCALL;
 		event_data.event_info.syscall_data.regs = regs;
 		event_data.event_info.syscall_data.id = id;
-		event_data.event_info.syscall_data.cur_g_syscall_code_routing_table = cur_g_syscall_code_routing_table;
+		event_data.event_info.syscall_data.cur_g_syscall_table = cur_g_syscall_table;
 		event_data.socketcall_syscall = socketcall_syscall;
 		event_data.compat = compat;
 
@@ -1996,7 +2216,6 @@ TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret)
 	int id;
 	long table_index;
 	const struct syscall_evt_pair *cur_g_syscall_table = g_syscall_table;
-	const enum ppm_syscall_code *cur_g_syscall_code_routing_table = g_syscall_code_routing_table;
 	bool compat = false;
 #ifdef __NR_socketcall
 	int socketcall_syscall = __NR_socketcall;
@@ -2019,7 +2238,6 @@ TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret)
 	if (unlikely((task_thread_info(current)->status & TS_COMPAT) && id != __NR_execve)) {
 #endif
 		cur_g_syscall_table = g_syscall_ia32_table;
-		cur_g_syscall_code_routing_table = g_syscall_ia32_code_routing_table;
 		socketcall_syscall = __NR_ia32_socketcall;
 		compat = true;
 	}
@@ -2033,15 +2251,6 @@ TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret)
 		int used = cur_g_syscall_table[table_index].flags & UF_USED;
 		enum syscall_flags drop_flags = cur_g_syscall_table[table_index].flags;
 		enum ppm_event_type type;
-
-		/*
-		 * Simple mode event filtering
-		 */
-		if (g_simple_mode_enabled) {
-			if ((drop_flags & UF_SIMPLEDRIVER_KEEP) == 0) {
-				return;
-			}
-		}
 
 #ifdef _HAS_SOCKETCALL
 		if (id == socketcall_syscall) {
@@ -2057,7 +2266,7 @@ TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret)
 		event_data.category = PPMC_SYSCALL;
 		event_data.event_info.syscall_data.regs = regs;
 		event_data.event_info.syscall_data.id = id;
-		event_data.event_info.syscall_data.cur_g_syscall_code_routing_table = cur_g_syscall_code_routing_table;
+		event_data.event_info.syscall_data.cur_g_syscall_table = cur_g_syscall_table;
 		event_data.socketcall_syscall = socketcall_syscall;
 		event_data.compat = compat;
 
@@ -2181,7 +2390,46 @@ TRACEPOINT_PROBE(page_fault_probe, unsigned long address, struct pt_regs *regs, 
 }
 #endif
 
-static int init_ring_buffer(struct ppm_ring_buffer_context *ring)
+#ifdef CAPTURE_SCHED_PROC_EXEC
+TRACEPOINT_PROBE(sched_proc_exec_probe, struct task_struct *p, pid_t old_pid, struct linux_binprm *bprm)
+{
+	struct event_data_t event_data;
+
+	g_n_tracepoint_hit_inc();
+
+	/* We are not interested in kernel threads. */
+	if(unlikely(current->flags & PF_KTHREAD))
+	{
+		return;
+	}
+
+	event_data.category = PPMC_SCHED_PROC_EXEC;
+	record_event_all_consumers(PPME_SYSCALL_EXECVE_19_X, UF_NEVER_DROP, &event_data);
+}
+#endif 
+
+#ifdef CAPTURE_SCHED_PROC_FORK
+TRACEPOINT_PROBE(sched_proc_fork_probe, struct task_struct *parent, struct task_struct *child)
+{
+	struct event_data_t event_data;
+
+	g_n_tracepoint_hit_inc();
+
+	/* We are not interested in kernel threads. 
+	 * The current thread here is the `parent`.
+	 */
+	if(unlikely(current->flags & PF_KTHREAD))
+	{
+    	return;
+	}
+
+	event_data.category = PPMC_SCHED_PROC_FORK;
+	event_data.event_info.sched_proc_fork_data.child = child;
+	record_event_all_consumers(PPME_SYSCALL_CLONE_20_X, UF_NEVER_DROP, &event_data);
+}
+#endif
+
+static int init_ring_buffer(struct ppm_ring_buffer_context *ring, unsigned long buffer_bytes_dim)
 {
 	unsigned int j;
 
@@ -2199,13 +2447,13 @@ static int init_ring_buffer(struct ppm_ring_buffer_context *ring)
 	 * Note how we allocate 2 additional pages: they are used as additional overflow space for
 	 * the event data generation functions, so that they always operate on a contiguous buffer.
 	 */
-	ring->buffer = vmalloc(RING_BUF_SIZE + 2 * PAGE_SIZE);
+	ring->buffer = vmalloc(buffer_bytes_dim + 2 * PAGE_SIZE);
 	if (ring->buffer == NULL) {
 		pr_err("Error allocating ring memory\n");
 		goto init_ring_err;
 	}
 
-	for (j = 0; j < RING_BUF_SIZE + 2 * PAGE_SIZE; j++)
+	for (j = 0; j < buffer_bytes_dim + 2 * PAGE_SIZE; j++)
 		ring->buffer[j] = 0;
 
 	/*
@@ -2223,7 +2471,7 @@ static int init_ring_buffer(struct ppm_ring_buffer_context *ring)
 	reset_ring_buffer(ring);
 	atomic_set(&ring->preempt_count, 0);
 
-	pr_info("CPU buffer initialized, size=%d\n", RING_BUF_SIZE);
+	pr_info("CPU buffer initialized, size=%lu\n", buffer_bytes_dim);
 
 	return 1;
 
@@ -2263,6 +2511,18 @@ static void reset_ring_buffer(struct ppm_ring_buffer_context *ring)
 	ring->nevents = 0;
 	ring->info->n_evts = 0;
 	ring->info->n_drops_buffer = 0;
+	ring->info->n_drops_buffer_clone_fork_enter = 0;
+	ring->info->n_drops_buffer_clone_fork_exit = 0;
+	ring->info->n_drops_buffer_execve_enter = 0;
+	ring->info->n_drops_buffer_execve_exit = 0;
+	ring->info->n_drops_buffer_connect_enter = 0;
+	ring->info->n_drops_buffer_connect_exit = 0;
+	ring->info->n_drops_buffer_open_enter = 0;
+	ring->info->n_drops_buffer_open_exit = 0;
+	ring->info->n_drops_buffer_dir_file_enter = 0;
+	ring->info->n_drops_buffer_dir_file_exit = 0;
+	ring->info->n_drops_buffer_other_interest_enter = 0;
+	ring->info->n_drops_buffer_other_interest_exit = 0;
 	ring->info->n_drops_pf = 0;
 	ring->info->n_preemptions = 0;
 	ring->info->n_context_switches = 0;
@@ -2272,25 +2532,38 @@ static void reset_ring_buffer(struct ppm_ring_buffer_context *ring)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 15, 0))
 static void visit_tracepoint(struct tracepoint *tp, void *priv)
 {
-	if (!strcmp(tp->name, "sys_enter"))
+	if (!strcmp(tp->name, tp_names[SYS_ENTER]))
 		tp_sys_enter = tp;
-	else if (!strcmp(tp->name, "sys_exit"))
+	else if (!strcmp(tp->name, tp_names[SYS_EXIT]))
 		tp_sys_exit = tp;
-	else if (!strcmp(tp->name, "sched_process_exit"))
+	else if (!strcmp(tp->name, tp_names[SCHED_PROC_EXIT]))
 		tp_sched_process_exit = tp;
+
 #ifdef CAPTURE_CONTEXT_SWITCHES
-	else if (!strcmp(tp->name, "sched_switch"))
+	else if (!strcmp(tp->name, tp_names[SCHED_SWITCH]))
 		tp_sched_switch = tp;
 #endif
+
 #ifdef CAPTURE_SIGNAL_DELIVERIES
-	else if (!strcmp(tp->name, "signal_deliver"))
+	else if (!strcmp(tp->name, tp_names[SIGNAL_DELIVER]))
 		tp_signal_deliver = tp;
 #endif
+
 #ifdef CAPTURE_PAGE_FAULTS
-	else if (!strcmp(tp->name, "page_fault_user"))
+	else if (!strcmp(tp->name, tp_names[PAGE_FAULT_USER]))
 		tp_page_fault_user = tp;
-	else if (!strcmp(tp->name, "page_fault_kernel"))
+	else if (!strcmp(tp->name, tp_names[PAGE_FAULT_KERN]))
 		tp_page_fault_kernel = tp;
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_EXEC
+	else if (!strcmp(tp->name, tp_names[SCHED_PROC_EXEC]))
+		tp_sched_proc_exec = tp;
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_FORK
+	else if (!strcmp(tp->name, tp_names[SCHED_PROC_FORK]))
+		tp_sched_proc_fork = tp;	
 #endif
 }
 
@@ -2310,18 +2583,21 @@ static int get_tracepoint_handles(void)
 		pr_err("failed to find sched_process_exit tracepoint\n");
 		return -ENOENT;
 	}
+
 #ifdef CAPTURE_CONTEXT_SWITCHES
 	if (!tp_sched_switch) {
 		pr_err("failed to find sched_switch tracepoint\n");
 		return -ENOENT;
 	}
 #endif
+
 #ifdef CAPTURE_SIGNAL_DELIVERIES
 	if (!tp_signal_deliver) {
 		pr_err("failed to find signal_deliver tracepoint\n");
 		return -ENOENT;
 	}
 #endif
+
 #ifdef CAPTURE_PAGE_FAULTS
 	if (!tp_page_fault_user) {
 		pr_notice("failed to find page_fault_user tracepoint, disabling page-faults\n");
@@ -2330,6 +2606,22 @@ static int get_tracepoint_handles(void)
 	if (!tp_page_fault_kernel) {
 		pr_notice("failed to find page_fault_kernel tracepoint, disabling page-faults\n");
 		g_fault_tracepoint_disabled = true;
+	}
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_EXEC
+	if (!tp_sched_proc_exec)
+	{
+		pr_err("failed to find 'sched_process_exec' tracepoint\n");
+		return -ENOENT;
+	}
+#endif
+
+#ifdef CAPTURE_SCHED_PROC_FORK
+	if (!tp_sched_proc_fork)
+	{
+		pr_err("failed to find 'sched_process_fork' tracepoint\n");
+		return -ENOENT;
 	}
 #endif
 
@@ -2477,7 +2769,6 @@ int scap_init(void)
 
 	/*
 	 * Initialize the user I/O
-	 * ( + 1 for sysdig-events)
 	 */
 	acrret = alloc_chrdev_region(&dev, 0, num_cpus + 1, DRIVER_DEVICE_NAME);
 	if (acrret < 0) {
@@ -2578,7 +2869,7 @@ int scap_init(void)
 	/*
 	 * All ok. Final initializations.
 	 */
-	g_tracepoint_registered = false;
+	g_tracepoints_attached = 0;
 
 	return 0;
 
@@ -2624,7 +2915,6 @@ void scap_exit(void)
 	if (g_ppm_class)
 		class_destroy(g_ppm_class);
 
-	/* + 1 for sysdig-events */
 	unregister_chrdev_region(MKDEV(g_ppm_major, 0), g_ppm_numdevs + 1);
 
 	kfree(g_ppm_devs);
@@ -2648,6 +2938,54 @@ MODULE_INFO(build_commit, DRIVER_COMMIT);
 MODULE_INFO(api_version, PPM_API_CURRENT_VERSION_STRING);
 MODULE_INFO(schema_version, PPM_SCHEMA_CURRENT_VERSION_STRING);
 
+/* the `const` qualifier will be discarded on old kernel versions (<`2.6.36`) */
+static int set_g_buffer_bytes_dim(const char *val, const struct kernel_param *kp)
+{
+	unsigned long dim = 0;
+
+	/* `kstrtoul` is defined only on these kernels.
+	 * https://elixir.bootlin.com/linux/v2.6.39/source/include/linux/kernel.h#L197
+	 */ 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)
+	int ret = 0;
+	ret = kstrtoul(val, 10, &dim);
+	if(ret != 0)
+	{
+		pr_err("parsing of 'g_buffer_bytes_dim' failed!\n");
+		return -EINVAL;
+	}
+#else
+	/* You can find more info about the simple_strtoull behavior here! 
+	 * https://elixir.bootlin.com/linux/latest/source/arch/x86/boot/string.c#L120
+	 */
+	char* endp = NULL;
+	dim = simple_strtoull(val, &endp, 10);
+	if(!endp || (*endp != '\0'))
+	{
+		pr_err("parsing of 'g_buffer_bytes_dim' failed!\n");
+		return -EINVAL;
+	}
+#endif
+
+	if(!validate_buffer_bytes_dim(dim, PAGE_SIZE))
+	{
+		pr_err("the specified per-CPU ring buffer dimension (%lu) is not allowed! Please use a power of 2 and a multiple of the actual page_size (%lu)!\n", dim, PAGE_SIZE);
+		return -EINVAL;
+	}
+	return param_set_ulong(val, kp);
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 36)
+/* `struct kernel_param_ops` and `module_param_cb` are defined only on kernels >= `2.6.36` */
+static const struct kernel_param_ops g_buffer_bytes_dim_ops = {
+	.set	= set_g_buffer_bytes_dim,
+	.get	= param_get_ulong,
+};
+module_param_cb(g_buffer_bytes_dim, &g_buffer_bytes_dim_ops, &g_buffer_bytes_dim, 0644);
+#else
+module_param_call(g_buffer_bytes_dim, set_g_buffer_bytes_dim, param_get_ulong, &g_buffer_bytes_dim, 0644);
+#endif
+MODULE_PARM_DESC(g_buffer_bytes_dim, "This is the dimension of a single per-CPU buffer in bytes. Please note: this buffer will be mapped twice in the process virtual memory, so pay attention to its size.");
 module_param(max_consumers, uint, 0444);
 MODULE_PARM_DESC(max_consumers, "Maximum number of consumers that can simultaneously open the devices");
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
