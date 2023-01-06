@@ -25,6 +25,7 @@ Build-Depends: cmake,
                libprotobuf-dev,
                libluajit-5.1-dev [i386 amd64 kfreebsd-i386 armel armhf powerpc powerpcspe mips mipsel] | liblua5.1-0-dev,
                libelf-dev,
+               libre2-dev,
                dh-sequence-dkms
 Testsuite: autopkgtest-pkg-dkms
 Standards-Version: 4.6.0
