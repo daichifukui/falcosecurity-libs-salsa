@@ -175,7 +175,7 @@ add_library(sinsp STATIC ${SINSP_SOURCES})
 
 set(SINSP_LIBRARIES
 	scap
-	"${CURL_LIBRARIES}"
+	-lcurl
 	"${JSONCPP_LIB}"
 	"${CARES_LIB}")
 
