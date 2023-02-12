@@ -1,9 +1,22 @@
 falcosecurity-libs (0.9.1-1) unstable; urgency=medium
 
   * New upstream release
-  * Updated Build-Depends, Testsuite for dkms (Closes: #1027872)
 
  -- Dima Kogan <dkogan@debian.org>  Thu, 05 Jan 2023 23:49:50 -0800
+
+falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-5.1) unstable; urgency=medium
+
+  * Non-maintainer upload.
+  * Remove empty space on control file line 65, making dkms autopkgtests fail.
+    (Change committed on git, and uploaded as lowNMU policy)
+
+ -- Gianfranco Costamagna <locutusofborg@debian.org>  Sun, 12 Feb 2023 11:23:36 +0100
+
+falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-5) unstable; urgency=medium
+
+  * Updated Build-Depends, Testsuite for dkms (Closes: #1027872)
+
+ -- Dima Kogan <dkogan@debian.org>  Fri, 20 Jan 2023 09:51:25 -0800
 
 falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-4) unstable; urgency=medium
 
