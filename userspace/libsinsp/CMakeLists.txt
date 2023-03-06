@@ -171,7 +171,13 @@ if(NOT MINIMAL_BUILD)
 	endif()
 endif()
 
-add_library(sinsp STATIC ${SINSP_SOURCES})
+add_library(sinsp SHARED ${SINSP_SOURCES})
+set_target_properties(sinsp PROPERTIES
+    VERSION ${FALCOSECURITY_LIBS_VERSION}
+    SOVERSION ${FALCOSECURITY_LIBS_VERSION}
+)
+install (TARGETS sinsp LIBRARY)
+
 
 set(SINSP_LIBRARIES
 	scap
