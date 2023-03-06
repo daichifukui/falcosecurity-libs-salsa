@@ -1,3 +1,10 @@
+falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-5.1ubuntu1) lunar; urgency=medium
+
+  * Support Linux 6.2 (LP: #2009505)
+    - debian/patches/fix-linux-6.2-struct-class.patch
+
+ -- Andrea Righi <andrea.righi@canonical.com>  Mon, 06 Mar 2023 15:40:43 +0000
+
 falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-5.1) unstable; urgency=medium
 
   * Non-maintainer upload.

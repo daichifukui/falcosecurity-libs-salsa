@@ -1,7 +1,8 @@
 Source: falcosecurity-libs
 Section: libdevel
 Priority: optional
-Maintainer: Dima Kogan <dkogan@debian.org>
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+XSBC-Original-Maintainer: Dima Kogan <dkogan@debian.org>
 Build-Depends: cmake,
                rsync,
                dh-exec,

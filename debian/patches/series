@@ -3,3 +3,4 @@ specify-curl-library-correctly.patch
 userspace-libraries-make-shared-libs.patch
 fix-riscv64-ftbfs.patch
 fix-kmod-build-on-5.18.patch
+fix-linux-6.2-struct-class.patch
