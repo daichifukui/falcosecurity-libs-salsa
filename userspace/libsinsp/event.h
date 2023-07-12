@@ -24,6 +24,7 @@ limitations under the License.
 
 #include "sinsp_inet.h"
 #include "sinsp_public.h"
+#include "sinsp_event_source.h"
 #include "scap.h"
 #include "gen_filter.h"
 #include "settings.h"
@@ -54,6 +55,7 @@ typedef enum filtercheck_field_flags
 	EPF_ARG_ALLOWED       = 1 << 7, ///< this field optionally includes an argument.
 	EPF_ARG_INDEX         = 1 << 8, ///< this field accepts numeric arguments.
 	EPF_ARG_KEY           = 1 << 9, ///< this field accepts string arguments.
+	EPF_DEPRECATED        = 1 << 10,///< this field is deprecated.
 }filtercheck_field_flags;
 
 /*!
@@ -62,7 +64,7 @@ typedef enum filtercheck_field_flags
 typedef struct filtercheck_field_info
 {
 	ppm_param_type m_type; ///< Field type.
-	filtercheck_field_flags m_flags;  ///< Field flags.
+	uint32_t m_flags;  ///< Field flags.
 	ppm_print_format m_print_format;  ///< If this is a numeric field, this flag specifies if it should be rendered as octal, decimal or hex.
 	char m_name[64];  ///< Field name.
 	char m_display[64];  ///< Field display name (short description). May be empty.
@@ -81,7 +83,6 @@ class SINSP_PUBLIC sinsp_evttables
 {
 public:
 	const struct ppm_event_info* m_event_info; ///< List of events supported by the capture and analysis subsystems. Each entry fully documents an event and its parameters.
-	const struct ppm_syscall_desc* m_syscall_info_table; ///< List of system calls that the capture subsystem recognizes, including the ones that are not decoded yet.
 };
 
 /*!
@@ -198,20 +199,31 @@ public:
 	}
 
 	/*!
+	  \brief Get the event source index, as in the positional order of
+	  used by the event's inspector event sources.
+	  Returns sinsp_no_event_source_idx if the event source is unknown.
+	*/
+	inline size_t get_source_idx() const
+	{
+		return m_source_idx;
+	}
+
+	/*!
+	  \brief Get the event source name, as in the event's inspector
+	  event sources. Returns sinsp_no_event_source_name if
+	  the event source is unknown.
+	*/
+	inline const char* get_source_name() const
+	{
+		return m_source_name;
+	}
+
+	/*!
 	  \brief Get the event's flags.
 	*/
 	inline ppm_event_flags get_info_flags() const
 	{
 		return m_info->flags;
-	}
-
-	/*!
-	  \brief Get the event's category.
-	  [DEPRECATED] use `get_category()` instead of this method.
-	*/
-	inline ppm_event_category get_info_category() const
-	{
-		return get_category();
 	}
 
 	/*!
@@ -355,6 +367,7 @@ public:
 	bool is_filtered_out();
 	scap_dump_flags get_dump_flags(OUT bool* should_drop);
 
+	// todo(jasondellaluce): this is deprecated and will need to be removed
 	inline uint16_t get_source() const override
 	{
 		return ESRC_SINSP;
@@ -415,12 +428,16 @@ private:
 		m_fdinfo_name_changed = false;
 		m_iosize = 0;
 		m_poriginal_evt = NULL;
+		m_source_idx = sinsp_no_event_source_idx;
+		m_source_name = sinsp_no_event_source_name;
 	}
 	inline void init()
 	{
 		init_keep_threadinfo();
 		m_tinfo_ref.reset();
 		m_tinfo = NULL;
+		m_fdinfo = NULL;
+		m_fdinfo_name_changed = false;
 	}
 	inline void init(uint8_t* evdata, uint16_t cpuid)
 	{
@@ -434,6 +451,8 @@ private:
 		m_iosize = 0;
 		m_cpuid = cpuid;
 		m_poriginal_evt = NULL;
+		m_source_idx = sinsp_no_event_source_idx;
+		m_source_name = sinsp_no_event_source_name;
 	}
 	inline void init(scap_evt *scap_event,
 			 ppm_event_info * ppm_event,
@@ -445,6 +464,16 @@ private:
 		m_tinfo_ref.reset(); // we don't own the threadinfo so don't try to manage its lifetime
 		m_tinfo = threadinfo;
 		m_fdinfo = fdinfo;
+		m_source_idx = sinsp_no_event_source_idx;
+		m_source_name = sinsp_no_event_source_name;
+	}
+	inline void init(scap_evt* scap_event,
+			 ppm_event_info* ppm_event,
+			 int32_t errorcode)
+	{
+		m_pevt = scap_event;
+		m_info = ppm_event;
+		m_errorcode = errorcode;
 	}
 	inline void load_params()
 	{
@@ -571,9 +600,13 @@ VISIBILITY_PRIVATE
 
 	std::shared_ptr<sinsp_fdinfo_t> m_fdinfo_ref;
 
+	size_t m_source_idx;
+	const char* m_source_name;
+
 	friend class sinsp;
 	friend class sinsp_parser;
 	friend class sinsp_threadinfo;
+	friend class sinsp_plugin;
 	friend class sinsp_analyzer;
 	friend class sinsp_filter_check_event;
 	friend class sinsp_filter_check_thread;

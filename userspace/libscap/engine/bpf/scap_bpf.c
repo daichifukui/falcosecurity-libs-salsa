@@ -24,14 +24,15 @@ limitations under the License.
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
-#ifndef MINIMAL_BUILD
 #include <gelf.h>
-#endif // MINIMAL_BUILD
 #include <fcntl.h>
 #include <errno.h>
 #include <ctype.h>
 #include <time.h>
 #include <dirent.h>
+#include "strlcpy.h"
+
+#define SCAP_HANDLE_T struct bpf_engine
 
 #include "bpf.h"
 #include "engine_handle.h"
@@ -44,10 +45,37 @@ limitations under the License.
 #include "../../driver/bpf/maps.h"
 #include "compat/misc.h"
 #include "compat/bpf.h"
-#include "../common/strlcpy.h"
+#include "strlcpy.h"
 #include "noop.h"
+#include "strerror.h"
 
-#ifndef MINIMAL_BUILD
+static const char * const bpf_kernel_counters_stats_names[] = {
+	[BPF_N_EVTS] = "n_evts",
+	[BPF_N_DROPS_BUFFER_TOTAL] = "n_drops_buffer_total",
+	[BPF_N_DROPS_BUFFER_CLONE_FORK_ENTER] = "n_drops_buffer_clone_fork_enter",
+	[BPF_N_DROPS_BUFFER_CLONE_FORK_EXIT] = "n_drops_buffer_clone_fork_exit",
+	[BPF_N_DROPS_BUFFER_EXECVE_ENTER] = "n_drops_buffer_execve_enter",
+	[BPF_N_DROPS_BUFFER_EXECVE_EXIT] = "n_drops_buffer_execve_exit",
+	[BPF_N_DROPS_BUFFER_CONNECT_ENTER] = "n_drops_buffer_connect_enter",
+	[BPF_N_DROPS_BUFFER_CONNECT_EXIT] = "n_drops_buffer_connect_exit",
+	[BPF_N_DROPS_BUFFER_OPEN_ENTER] = "n_drops_buffer_open_enter",
+	[BPF_N_DROPS_BUFFER_OPEN_EXIT] = "n_drops_buffer_open_exit",
+	[BPF_N_DROPS_BUFFER_DIR_FILE_ENTER] = "n_drops_buffer_dir_file_enter",
+	[BPF_N_DROPS_BUFFER_DIR_FILE_EXIT] = "n_drops_buffer_dir_file_exit",
+	[BPF_N_DROPS_BUFFER_OTHER_INTEREST_ENTER] = "n_drops_buffer_other_interest_enter",
+	[BPF_N_DROPS_BUFFER_OTHER_INTEREST_EXIT] = "n_drops_buffer_other_interest_exit",
+	[BPF_N_DROPS_SCRATCH_MAP] = "n_drops_scratch_map",
+	[BPF_N_DROPS_PAGE_FAULTS] = "n_drops_page_faults",
+	[BPF_N_DROPS_BUG] = "n_drops_bug",
+	[BPF_N_DROPS] = "n_drops",
+};
+
+static const char * const bpf_libbpf_stats_names[] = {
+	[RUN_CNT] = ".run_cnt", ///< `bpf_prog_info` run_cnt.
+	[RUN_TIME_NS] = ".run_time_ns", ///<`bpf_prog_info` run_time_ns.
+	[AVG_TIME_NS] = ".avg_time_ns", ///< Average time spent in bpg program, calculation: run_time_ns / run_cnt.
+};
+
 static inline scap_evt* scap_bpf_next_event(scap_device* dev)
 {
 	return scap_bpf_evt_from_perf_sample(dev->m_sn_next_event);
@@ -68,7 +96,6 @@ static inline void scap_bpf_advance_to_next_evt(scap_device* dev, scap_evt *even
 #define NEXT_EVENT scap_bpf_next_event
 
 #include "ringbuffer/ringbuffer.h"
-#endif
 
 //
 // Some of this code is taken from the kernel samples under samples/bpf,
@@ -85,17 +112,21 @@ struct bpf_map_data {
 	struct bpf_map_def def;
 };
 
-static bool match(scap_open_args* oargs)
-{
-	return strncmp(oargs->engine_name, BPF_ENGINE, BPF_ENGINE_LEN) == 0;
-}
-
 static struct bpf_engine* alloc_handle(scap_t* main_handle, char* lasterr_ptr)
 {
 	struct bpf_engine *engine = calloc(1, sizeof(struct bpf_engine));
 	if(engine)
 	{
 		engine->m_lasterr = lasterr_ptr;
+		for(int j=0; j < BPF_PROGS_TAIL_CALLED_MAX; j++)
+		{
+			engine->m_tail_called_fds[j] = -1;
+		}
+
+		for(int j=0; j < BPF_PROG_ATTACHED_MAX; j++)
+		{
+			engine->m_attached_progs[j].fd = -1;
+		}
 	}
 	return engine;
 }
@@ -105,11 +136,11 @@ static void free_handle(struct scap_engine_handle engine)
 	free(engine.m_handle);
 }
 
-#ifndef MINIMAL_BUILD
-
+#ifndef UINT32_MAX
 # define UINT32_MAX (4294967295U)
+#endif
 
-/* Recommended log buffer size. 
+/* Recommended log buffer size.
  * Taken from libbpf source code: https://github.com/libbpf/libbpf/blob/67a4b1464349345e483df26ed93f8d388a60cee1/src/bpf.h#L201
  */
 static const int BPF_LOG_SIZE = UINT32_MAX >> 8; /* verifier maximum in kernels <= 5.1 */
@@ -134,6 +165,11 @@ static int sys_perf_event_open(struct perf_event_attr *attr,
 	return syscall(__NR_perf_event_open, attr, pid, cpu, group_fd, flags);
 }
 
+static inline __u64 ptr_to_u64(const void *ptr)
+{
+	return (__u64) (unsigned long) ptr;
+}
+
 /* Here the filler_name is something like 'sys_open_x'.
  * Starting from the entire section name 'raw_tracepoint/filler/sys_open_x'
  * here we obtain just the final part 'sys_open_x'.
@@ -142,7 +178,7 @@ static int32_t lookup_filler_id(const char *filler_name)
 {
 	int j;
 
-	/* In our table we must have a filler_name corresponding to the final 
+	/* In our table we must have a filler_name corresponding to the final
 	 * part of the elf section.
 	 */
 	for(j = 0; j < sizeof(g_filler_names) / sizeof(g_filler_names[0]); ++j)
@@ -213,6 +249,22 @@ static int bpf_map_freeze(int fd)
 	return SCAP_SUCCESS;
 }
 
+static int bpf_obj_get_info_by_fd(int fd, void *info, __u32 *info_len)
+{
+	union bpf_attr attr;
+	int err;
+
+	bzero(&attr, sizeof(attr));
+	attr.info.bpf_fd = fd;
+	attr.info.info_len = *info_len;
+	attr.info.info = ptr_to_u64(info);
+
+	err = sys_bpf(BPF_OBJ_GET_INFO_BY_FD, &attr, sizeof(attr));
+	if (!err)
+		*info_len = attr.info.info_len;
+	return SCAP_SUCCESS;
+}
+
 static int bpf_load_program(const struct bpf_insn *insns,
 			    enum bpf_prog_type type,
 			    size_t insns_cnt,
@@ -247,7 +299,7 @@ static int bpf_load_program(const struct bpf_insn *insns,
 		return fd;
 	}
 
-	/* Try a second time catching verifier logs. This step is performed 
+	/* Try a second time catching verifier logs. This step is performed
 	 * only if we have a buffer for collecting them (so only if we
 	 * pass to `bpf_load_program()` function a `log_buf`!= NULL).
 	 */
@@ -257,17 +309,6 @@ static int bpf_load_program(const struct bpf_insn *insns,
 	log_buf[0] = 0;
 
 	return sys_bpf(BPF_PROG_LOAD, &attr, sizeof(attr));
-}
-
-static int bpf_raw_tracepoint_open(const char *name, int prog_fd)
-{
-	union bpf_attr attr;
-
-	bzero(&attr, sizeof(attr));
-	attr.raw_tracepoint.name = (unsigned long) name;
-	attr.raw_tracepoint.prog_fd = prog_fd;
-
-	return sys_bpf(BPF_RAW_TRACEPOINT_OPEN, &attr, sizeof(attr));
 }
 
 static int32_t get_elf_section(Elf *elf, int i, GElf_Ehdr *ehdr, char **shname, GElf_Shdr *shdr, Elf_Data **data)
@@ -334,12 +375,16 @@ static int32_t load_elf_maps_section(struct bpf_engine *handle, struct bpf_map_d
 
 	if(!scn || !data_maps)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Failed to get Elf_Data from maps section %d", maps_shndx);
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, 0, "Failed to get Elf_Data from maps section %d", maps_shndx);
 	}
 
 	*nr_maps = 0;
 	sym = calloc(BPF_MAPS_MAX + 1, sizeof(GElf_Sym));
+	if(sym == NULL)
+	{
+		return scap_errprintf(handle->m_lasterr, 0, "calloc(BPF_MAPS_MAX + 1) failed");
+	}
+
 	for(i = 0; i < symbols->d_size / sizeof(GElf_Sym); i++)
 	{
 		ASSERT(*nr_maps < BPF_MAPS_MAX + 1);
@@ -399,9 +444,7 @@ static int32_t load_maps(struct bpf_engine *handle, struct bpf_map_data *maps, i
 
 		if(handle->m_bpf_map_fds[j] < 0)
 		{
-			char buf[SCAP_LASTERR_SIZE];
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "can't create map: %s", scap_strerror_r(buf, errno));
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -handle->m_bpf_map_fds[j], "can't create map %d", j);
 		}
 
 		if(maps[j].def.type == BPF_MAP_TYPE_PROG_ARRAY)
@@ -438,8 +481,7 @@ static int32_t parse_relocations(struct bpf_engine *handle, Elf_Data *data, Elf_
 
 		if(insn[insn_idx].code != (BPF_LD | BPF_IMM | BPF_DW))
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "invalid relocation for insn[%d].code 0x%x", insn_idx, insn[insn_idx].code);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, 0, "invalid relocation for insn[%d].code 0x%x", insn_idx, insn[insn_idx].code);
 		}
 
 		insn[insn_idx].src_reg = BPF_PSEUDO_MAP_FD;
@@ -459,41 +501,32 @@ static int32_t parse_relocations(struct bpf_engine *handle, Elf_Data *data, Elf_
 		}
 		else
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "invalid relocation for insn[%d] no map_data match\n", insn_idx);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, 0, "invalid relocation for insn[%d] no map_data match\n", insn_idx);
 		}
 	}
 
 	return SCAP_SUCCESS;
 }
 
-static int32_t load_tracepoint(struct bpf_engine* handle, const char *event, struct bpf_insn *prog, int size)
+/* load all bpf programs */
+static int32_t load_single_prog(struct bpf_engine* handle, const char *event, struct bpf_insn *prog, int size)
 {
-	struct perf_event_attr attr = {};
 	enum bpf_prog_type program_type;
 	size_t insns_cnt;
-	char buf[SCAP_LASTERR_SIZE];
 	bool raw_tp;
-	int efd;
 	int err;
 	int fd;
-	int id;
-	const char *prog_name = NULL;
+	const char *final_section_name = NULL;
 
 	insns_cnt = size / sizeof(struct bpf_insn);
-
-	attr.type = PERF_TYPE_TRACEPOINT;
-	attr.sample_type = PERF_SAMPLE_RAW;
-	attr.sample_period = 1;
-	attr.wakeup_events = 1;
 
 	char *error = malloc(BPF_LOG_SIZE);
 	if(!error)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "malloc(BPF_LOG_BUF_SIZE)");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, 0, "malloc(BPF_LOG_BUF_SIZE) failed");
 	}
 
+	const char *full_event = event;
 	if(memcmp(event, "raw_tracepoint/", sizeof("raw_tracepoint/") - 1) == 0)
 	{
 		raw_tp = true;
@@ -509,164 +542,134 @@ static int32_t load_tracepoint(struct bpf_engine* handle, const char *event, str
 
 	if(*event == 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "event name cannot be empty");
-		return SCAP_FAILURE;
+		free(error);
+		return scap_errprintf(handle->m_lasterr, 0, "event name cannot be empty");
 	}
 
 	/* 'event' looks like "raw_tracepoint/raw_syscalls/sys_enter". Skip
 	 * to the last word after '/', if possible.
 	 */
-	prog_name = strrchr(event, '/');
-	if (prog_name != NULL) {
-		prog_name++;
+	final_section_name = strrchr(event, '/');
+	if (final_section_name != NULL) {
+		final_section_name++;
 	} else {
-		prog_name = event;
+		final_section_name = event;
 	}
 
-	fd = bpf_load_program(prog, program_type, insns_cnt, error, BPF_LOG_SIZE, prog_name);
+	fd = bpf_load_program(prog, program_type, insns_cnt, error, BPF_LOG_SIZE, final_section_name);
 	if(fd < 0)
 	{
 		/* It is possible than some old kernels don't support the prog_name so in case
 		 * of loading failure, we try again the loading without the name. See it in libbpf:
-		 * https://github.com/torvalds/linux/blob/master/tools/lib/bpf/libbpf.c#L4926
+		 * https://github.com/torvalds/linux/blob/16a8829130ca22666ac6236178a6233208d425c3/tools/lib/bpf/libbpf.c#L4833
 		 */
 		fd = bpf_load_program(prog, program_type, insns_cnt, error, BPF_LOG_SIZE, NULL);
 		if(fd < 0)
 		{
 			fprintf(stderr, "-- BEGIN PROG LOAD LOG --\n%s\n-- END PROG LOAD LOG --\n", error);
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "libscap: bpf_load_program() err=%d event=%s", errno, event);
 			free(error);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -fd, "libscap: bpf_load_program() event=%s", full_event);
 		}
 	}
-
 	free(error);
 
-	if (handle->m_bpf_prog_cnt + 1 >= BPF_PROGS_MAX) {
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "libscap: too many programs recorded: %d (limit is %d)", handle->m_bpf_prog_cnt + 1 ,BPF_PROGS_MAX);
-		return SCAP_FAILURE;
-	}
-
-	handle->m_bpf_prog_fds[handle->m_bpf_prog_cnt++] = fd;
-
+	/* If the program is tail called, so not directly attached to the kernel ("filler")
+	 * we save the fd and populate the filler table. Note that we store the `fd` to free
+	 * the prog at the end of the capture, we will never use it again during the capture!
+	 */
 	if(memcmp(event, "filler/", sizeof("filler/") - 1) == 0)
 	{
-		int prog_id;
+		if(handle->m_tail_called_cnt + 1 >= BPF_PROGS_TAIL_CALLED_MAX)
+		{
+			return scap_errprintf(handle->m_lasterr, 0, "libscap: too many tail_called programs recorded: %d (limit is %d)", handle->m_tail_called_cnt + 1 ,BPF_PROGS_TAIL_CALLED_MAX);
+		}
+
+		handle->m_tail_called_fds[handle->m_tail_called_cnt++] = fd;
 
 		event += sizeof("filler/") - 1;
 		if(*event == 0)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "filler name cannot be empty");
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, 0, "filler name cannot be empty");
 		}
 
-		prog_id = lookup_filler_id(event);
+		int prog_id = lookup_filler_id(event);
 		if(prog_id == -1)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "invalid filler name: %s", event);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, 0, "invalid filler name: %s", event);
 		}
-		else if (prog_id >= BPF_PROGS_MAX)
+		else if (prog_id >= BPF_PROGS_TAIL_CALLED_MAX)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "program ID exceeds BPF_PROG_MAX limit (%d/%d)", prog_id, BPF_PROGS_MAX);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, 0, "program ID exceeds BPF_PROGS_TAIL_CALLED_MAX limit (%d/%d)", prog_id, BPF_PROGS_TAIL_CALLED_MAX);
 		}
 
-		/* Fill the tail table. The key is our filler internal code extracted 
+		/* Fill the tail table. The key is our filler internal code extracted
 		 * from `g_filler_names` in `lookup_filler_id` function. The value
 		 * is the program fd.
 		 */
 		err = bpf_map_update_elem(handle->m_bpf_map_fds[handle->m_bpf_prog_array_map_idx], &prog_id, &fd, BPF_ANY);
 		if(err < 0)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "failure populating program array: %s (Errno: %d)", scap_strerror_r(buf, errno), errno);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -err, "failure populating program array");
 		}
 
 		return SCAP_SUCCESS;
 	}
 
-	if(raw_tp)
+	/* If we reach this point we are evaluating a program that should be directly attached to the kernel */
+	if(is_sys_enter(event))
 	{
-		efd = bpf_raw_tracepoint_open(event, fd);
-		if(efd < 0)
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "BPF_RAW_TRACEPOINT_OPEN: event %s: %s", event, scap_strerror_r(buf, errno));
-			return SCAP_FAILURE;
-		}
-	}
-	else
-	{
-		strcpy(buf, "/sys/kernel/debug/tracing/events/");
-		strcat(buf, event);
-		strcat(buf, "/id");
-
-		efd = open(buf, O_RDONLY, 0);
-		if(efd < 0)
-		{
-			if(strcmp(event, "exceptions/page_fault_user") == 0 ||
-			strcmp(event, "exceptions/page_fault_kernel") == 0)
-			{
-				return SCAP_SUCCESS;
-			}
-
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "failed to open event %s", event);
-			return SCAP_FAILURE;
-		}
-
-		err = read(efd, buf, sizeof(buf));
-		if(err < 0 || err >= sizeof(buf))
-		{
-			close(efd);
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "read from '%s' failed '%s'", event, scap_strerror_r(buf, errno));
-			return SCAP_FAILURE;
-		}
-
-		close(efd);
-
-		buf[err] = 0;
-		id = atoi(buf);
-		attr.config = id;
-
-		efd = sys_perf_event_open(&attr, -1, 0, -1, 0);
-		if(efd < 0)
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "event %d fd %d err %s", id, efd, scap_strerror_r(buf, errno));
-			return SCAP_FAILURE;
-		}
-
-		if(ioctl(efd, PERF_EVENT_IOC_SET_BPF, fd))
-		{
-			close(efd);
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "PERF_EVENT_IOC_SET_BPF: %s", scap_strerror_r(buf, errno));
-			return SCAP_FAILURE;
-		}
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_SYS_ENTER], raw_tp, event, fd);
 	}
 
-	// by this point m_bpf_prog_cnt has already been checked for
-	// being inbounds, so this is safe.
-	handle->m_bpf_event_fd[handle->m_bpf_prog_cnt - 1] = efd;
+	if(is_sys_exit(event))
+	{
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_SYS_EXIT], raw_tp, event, fd);
+	}
+
+	if(is_sched_proc_exit(event))
+	{
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_SCHED_PROC_EXIT], raw_tp, event, fd);
+	}
+
+	if(is_sched_switch(event))
+	{
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_SCHED_SWITCH], raw_tp, event, fd);
+	}
+
+	if(is_page_fault_user(event))
+	{
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_PAGE_FAULT_USER], raw_tp, event, fd);
+	}
+
+	if(is_page_fault_kernel(event))
+	{
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_PAGE_FAULT_KERNEL], raw_tp, event, fd);
+	}
+
+	if(is_signal_deliver(event))
+	{
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_SIGNAL_DELIVER], raw_tp, event, fd);
+	}
+
+	if(is_sched_prog_fork_move_args(event))
+	{
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_SCHED_PROC_FORK_MOVE_ARGS], raw_tp, event, fd);
+	}
+
+	if(is_sched_prog_fork_missing_child(event))
+	{
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_SCHED_PROC_FORK_MISSING_CHILD], raw_tp, event, fd);
+	}
+
+	if(is_sched_prog_exec_missing_exit(event))
+	{
+		fill_attached_prog_info(&handle->m_attached_progs[BPF_PROG_SCHED_PROC_EXEC_MISSING_EXIT], raw_tp, event, fd);
+	}
 
 	return SCAP_SUCCESS;
 }
 
-static bool is_tp_enabled(interesting_tp_set *tp_of_interest, const char *shname)
-{
-	tp_values val = tp_from_name(shname);
-	if(!tp_of_interest || val == -1)
-	{
-		// Null tp set? Enable everything!
-		// Not found? Enable it!
-		return true;
-	}
-	return tp_of_interest->tp[val];
-}
-
-static int32_t load_bpf_file(
-	struct bpf_engine *handle, const char *path,
-	uint64_t *api_version_p,
-	uint64_t *schema_version_p,
-	scap_open_args *oargs)
+static int32_t load_bpf_file(struct bpf_engine *handle)
 {
 	int j;
 	int maps_shndx = 0;
@@ -687,136 +690,147 @@ static int32_t load_bpf_file(
 
 	if(uname(&osname))
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "can't call uname()");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, errno, "can't call uname()");
 	}
 
 	if(elf_version(EV_CURRENT) == EV_NONE)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "invalid ELF version");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, 0, "invalid ELF version");
 	}
 
-	int program_fd = open(path, O_RDONLY, 0);
-	if(program_fd < 0)
+	if (!handle->elf)
 	{
-		char buf[SCAP_LASTERR_SIZE];
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "can't open BPF probe '%s': %s", path, scap_strerror_r(buf, errno));
-		return SCAP_FAILURE;
-	}
-
-	Elf *elf = elf_begin(program_fd, ELF_C_READ_MMAP_PRIVATE, NULL);
-	if(!elf)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "can't read ELF format");
-		goto cleanup;
-	}
-
-	GElf_Ehdr ehdr;
-	if(gelf_getehdr(elf, &ehdr) != &ehdr)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "can't read ELF header");
-		goto cleanup;
-	}
-
-	for(j = 0; j < ehdr.e_shnum; ++j)
-	{
-		if(get_elf_section(elf, j, &ehdr, &shname, &shdr, &data) != SCAP_SUCCESS)
+		handle->program_fd = open(handle->m_filepath, O_RDONLY, 0);
+		if(handle->program_fd < 0)
 		{
-			continue;
+			return scap_errprintf(handle->m_lasterr, 0, "can't open BPF probe '%s'", handle->m_filepath);
 		}
 
-		if(strcmp(shname, "maps") == 0)
+		handle->elf = elf_begin(handle->program_fd, ELF_C_READ_MMAP_PRIVATE, NULL);
+		if(!handle->elf)
 		{
-			maps_shndx = j;
+			scap_errprintf(handle->m_lasterr, 0, "can't read ELF format");
+			goto end;
 		}
-		else if(shdr.sh_type == SHT_SYMTAB)
+
+		if(gelf_getehdr(handle->elf, &handle->ehdr) != &handle->ehdr)
 		{
-			strtabidx = shdr.sh_link;
-			symbols = data;
+			scap_errprintf(handle->m_lasterr, 0, "can't read ELF header");
+			goto end;
 		}
-		else if(strcmp(shname, "kernel_version") == 0) {
-			if(strcmp(osname.release, data->d_buf))
-			{
-				snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "BPF probe is compiled for %s, but running version is %s",
-					 (char *) data->d_buf, osname.release);
-				goto cleanup;
-			}
-		}
-		else if(strcmp(shname, "api_version") == 0) {
-			got_api_version = true;
-			memcpy(api_version_p, data->d_buf, sizeof(*api_version_p));
-		}
-		else if(strcmp(shname, "schema_version") == 0) {
-			got_schema_version = true;
-			memcpy(schema_version_p, data->d_buf, sizeof(*schema_version_p));
-		}
-		else if(strcmp(shname, "license") == 0)
+
+		for(j = 0; j < handle->ehdr.e_shnum; ++j)
 		{
-			license = data->d_buf;
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "BPF probe license is %s", license);
-		}
-	}
-
-	if(!got_api_version)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "missing api_version section");
-		goto cleanup;
-	}
-
-	if(!got_schema_version)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "missing schema_version section");
-		goto cleanup;
-	}
-
-	if(!symbols)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "missing SHT_SYMTAB section");
-		goto cleanup;
-	}
-
-	if(maps_shndx)
-	{
-		if(load_elf_maps_section(handle, maps, maps_shndx, elf, symbols, strtabidx, &nr_maps) != SCAP_SUCCESS)
-		{
-			goto cleanup;
-		}
-
-		if(load_maps(handle, maps, nr_maps) != SCAP_SUCCESS)
-		{
-			goto cleanup;
-		}
-	}
-
-	for(j = 0; j < ehdr.e_shnum; ++j)
-	{
-		if(get_elf_section(elf, j, &ehdr, &shname, &shdr, &data) != SCAP_SUCCESS)
-		{
-			continue;
-		}
-
-		if(shdr.sh_type == SHT_REL)
-		{
-			struct bpf_insn *insns;
-
-			if(get_elf_section(elf, shdr.sh_info, &ehdr, &shname_prog, &shdr_prog, &data_prog) != SCAP_SUCCESS)
+			if(get_elf_section(handle->elf, j, &handle->ehdr, &shname, &shdr, &data) != SCAP_SUCCESS)
 			{
 				continue;
 			}
 
-			insns = (struct bpf_insn *) data_prog->d_buf;
+			if(strcmp(shname, "maps") == 0)
+			{
+				maps_shndx = j;
+			}
+			else if(shdr.sh_type == SHT_SYMTAB)
+			{
+				strtabidx = shdr.sh_link;
+				symbols = data;
+			}
+			else if(strcmp(shname, "kernel_version") == 0)
+			{
+				if(strcmp(osname.release, data->d_buf))
+				{
+					snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "BPF probe is compiled for %s, but running version is %s",
+						 (char *)data->d_buf, osname.release);
+					goto end;
+				}
+			}
+			else if(strcmp(shname, "api_version") == 0)
+			{
+				got_api_version = true;
+				memcpy(&handle->m_api_version, data->d_buf, sizeof(handle->m_api_version));
+			}
+			else if(strcmp(shname, "schema_version") == 0)
+			{
+				got_schema_version = true;
+				memcpy(&handle->m_schema_version, data->d_buf, sizeof(handle->m_schema_version));
+			}
+			else if(strcmp(shname, "license") == 0)
+			{
+				license = data->d_buf;
+				snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "BPF probe license is %s", license);
+			}
+		}
 
-			if(parse_relocations(handle, data, symbols, &shdr, insns, maps, nr_maps))
+		if(!got_api_version)
+		{
+			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "missing api_version section");
+			goto end;
+		}
+
+		if(!got_schema_version)
+		{
+			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "missing schema_version section");
+			goto end;
+		}
+
+		if(!symbols)
+		{
+			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "missing SHT_SYMTAB section");
+			goto end;
+		}
+
+		if(maps_shndx)
+		{
+			if(load_elf_maps_section(handle, maps, maps_shndx, handle->elf, symbols, strtabidx, &nr_maps) != SCAP_SUCCESS)
+			{
+				goto end;
+			}
+
+			if(load_maps(handle, maps, nr_maps) != SCAP_SUCCESS)
+			{
+				goto end;
+			}
+		}
+
+		for(j = 0; j < handle->ehdr.e_shnum; ++j)
+		{
+			if(get_elf_section(handle->elf, j, &handle->ehdr, &shname, &shdr, &data) != SCAP_SUCCESS)
 			{
 				continue;
 			}
+
+			if(shdr.sh_type == SHT_REL)
+			{
+				struct bpf_insn *insns;
+
+				if(get_elf_section(handle->elf, shdr.sh_info, &handle->ehdr, &shname_prog, &shdr_prog, &data_prog) != SCAP_SUCCESS)
+				{
+					continue;
+				}
+
+				insns = (struct bpf_insn *)data_prog->d_buf;
+
+				if(parse_relocations(handle, data, symbols, &shdr, insns, maps, nr_maps))
+				{
+					continue;
+				}
+			}
 		}
 	}
+	res = SCAP_SUCCESS;
+end:
+	return res;
+}
 
-	for(j = 0; j < ehdr.e_shnum; ++j)
+static int load_all_progs(struct bpf_engine *handle)
+{
+	GElf_Shdr shdr;
+	Elf_Data *data;
+	char *shname;
+
+	for(int j = 0; j < handle->ehdr.e_shnum; ++j)
 	{
-		if(get_elf_section(elf, j, &ehdr, &shname, &shdr, &data) != SCAP_SUCCESS)
+		if(get_elf_section(handle->elf, j, &handle->ehdr, &shname, &shdr, &data) != SCAP_SUCCESS)
 		{
 			continue;
 		}
@@ -824,21 +838,35 @@ static int32_t load_bpf_file(
 		if(memcmp(shname, "tracepoint/", sizeof("tracepoint/") - 1) == 0 ||
 		   memcmp(shname, "raw_tracepoint/", sizeof("raw_tracepoint/") - 1) == 0)
 		{
-			if(is_tp_enabled(&(oargs->tp_of_interest), shname))
+
+			if(load_single_prog(handle, shname, data->d_buf, data->d_size) != SCAP_SUCCESS)
 			{
-				if(load_tracepoint(handle, shname, data->d_buf, data->d_size) != SCAP_SUCCESS)
-				{
-					goto cleanup;
-				}
+				return SCAP_FAILURE;
 			}
 		}
 	}
+	return SCAP_SUCCESS;
+}
 
-	res = SCAP_SUCCESS;
-cleanup:
-	elf_end(elf);
-	close(program_fd);
-	return res;
+static int allocate_scap_stats_v2(struct bpf_engine *handle)
+{
+	int nprogs_attached = 0;
+	for(int j=0; j < BPF_PROG_ATTACHED_MAX; j++)
+	{
+		if (handle->m_attached_progs[j].fd != -1)
+		{
+			nprogs_attached++;
+		}
+	}
+	handle->m_nstats = (BPF_MAX_KERNEL_COUNTERS_STATS + (nprogs_attached * BPF_MAX_LIBBPF_STATS));
+	handle->m_stats = (scap_stats_v2 *)malloc(handle->m_nstats * sizeof(scap_stats_v2));
+
+	if(!handle->m_stats)
+	{
+		handle->m_nstats = 0;
+		return SCAP_FAILURE;
+	}
+	return SCAP_SUCCESS;
 }
 
 static void *perf_event_mmap(struct bpf_engine *handle, int fd, unsigned long *size, unsigned long buf_bytes_dim)
@@ -847,7 +875,6 @@ static void *perf_event_mmap(struct bpf_engine *handle, int fd, unsigned long *s
 	unsigned long ring_size = buf_bytes_dim;
 	int header_size = page_size;
 	unsigned long total_size = ring_size * 2 + header_size;
-	char buf[SCAP_LASTERR_SIZE] = {0};
 
 	*size = 0;
 
@@ -858,7 +885,7 @@ static void *perf_event_mmap(struct bpf_engine *handle, int fd, unsigned long *s
 	void *tmp = mmap(NULL, total_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if(tmp == MAP_FAILED)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "mmap (1): %s. (If you get memory allocation errors try to reduce the buffer dimension)", scap_strerror_r(buf, errno));
+		scap_errprintf(handle->m_lasterr, errno, "mmap (1) failed (If you get memory allocation errors try to reduce the buffer dimension)");
 		return MAP_FAILED;
 	}
 
@@ -866,7 +893,7 @@ static void *perf_event_mmap(struct bpf_engine *handle, int fd, unsigned long *s
 	void *p1 = mmap(tmp + ring_size, ring_size + header_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
 	if(p1 == MAP_FAILED)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "mmap (2): %s. (If you get memory allocation errors try to reduce the buffer dimension)", scap_strerror_r(buf, errno));
+		scap_errprintf(handle->m_lasterr, errno, "mmap (2) failed (If you get memory allocation errors try to reduce the buffer dimension)");
 		munmap(tmp, total_size);
 		return MAP_FAILED;
 	}
@@ -877,7 +904,7 @@ static void *perf_event_mmap(struct bpf_engine *handle, int fd, unsigned long *s
 	void *p2 = mmap(tmp, ring_size + header_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
 	if(p2 == MAP_FAILED)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "mmap (3): %s. (If you get memory allocation errors try to reduce the buffer dimension)", scap_strerror_r(buf, errno));
+		scap_errprintf(handle->m_lasterr, errno, "mmap (3) failed (If you get memory allocation errors try to reduce the buffer dimension)");
 		munmap(tmp, total_size);
 		return MAP_FAILED;
 	}
@@ -892,71 +919,41 @@ static void *perf_event_mmap(struct bpf_engine *handle, int fd, unsigned long *s
 static int32_t populate_syscall_table_map(struct bpf_engine *handle)
 {
 	int j;
+	int ret;
 
 	for(j = 0; j < SYSCALL_TABLE_SIZE; ++j)
 	{
 		const struct syscall_evt_pair *p = &g_syscall_table[j];
-		if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SYSCALL_TABLE], &j, p, BPF_ANY) != 0)
+		if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SYSCALL_TABLE], &j, p, BPF_ANY)) != 0)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SYSCALL_TABLE bpf_map_update_elem < 0");
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SYSCALL_TABLE bpf_map_update_elem");
 		}
 	}
 
 	return bpf_map_freeze(handle->m_bpf_map_fds[SCAP_SYSCALL_TABLE]);
 }
 
-static int32_t set_single_syscall_of_interest(struct bpf_engine *handle, int ppm_sc, bool value)
+static int32_t set_single_syscall_of_interest(struct bpf_engine *handle, int syscall_id, bool interesting)
 {
-	/* We can have more than one syscall corresponding to the same `ppm_sc` for this
-	 * reason we need to check the entire table. As a future work every syscall
-	 * must have is `PPM_SC_CODE`.
-	 */
-	for(int syscall_nr = 0; syscall_nr < SYSCALL_TABLE_SIZE; syscall_nr++)
+	int ret = 0;
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_INTERESTING_SYSCALLS_TABLE], &syscall_id, &interesting, BPF_ANY)) != 0)
 	{
-		if(g_syscall_table[syscall_nr].ppm_sc != ppm_sc)
-		{
-			continue;
-		}
-
-		if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_INTERESTING_SYSCALLS_TABLE], &syscall_nr, &value, BPF_ANY) != 0)
-		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_INTERESTING_SYSCALLS_TABLE unable to update syscall: %d", syscall_nr);
-			return SCAP_FAILURE;
-		}
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_INTERESTING_SYSCALLS_TABLE unable to update syscall: %d", syscall_id);
 	}
 	return SCAP_SUCCESS;
-}
-
-static int32_t populate_interesting_syscalls_map(struct bpf_engine *handle, scap_open_args *oargs)
-{
-	for(int ppm_sc = 0; ppm_sc < PPM_SC_MAX; ppm_sc++)
-	{
-		if(set_single_syscall_of_interest(handle, ppm_sc, oargs->ppm_sc_of_interest.ppm_sc[ppm_sc]) != SCAP_SUCCESS)
-		{
-			return SCAP_FAILURE;
-		}
-	}
-	return SCAP_SUCCESS;
-}
-
-static int32_t update_interesting_syscalls_map(struct scap_engine_handle engine, uint32_t op, uint32_t ppm_sc)
-{
-	struct bpf_engine *handle = engine.m_handle;
-	return set_single_syscall_of_interest(handle, ppm_sc, op == SCAP_EVENTMASK_SET);
 }
 
 static int32_t populate_event_table_map(struct bpf_engine *handle)
 {
 	int j;
+	int ret;
 
 	for(j = 0; j < PPM_EVENT_MAX; ++j)
 	{
 		const struct ppm_event_info *e = &g_event_info[j];
-		if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_EVENT_INFO_TABLE], &j, e, BPF_ANY) != 0)
+		if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_EVENT_INFO_TABLE], &j, e, BPF_ANY)) != 0)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_EVENT_INFO_TABLE bpf_map_update_elem < 0");
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -ret, "SCAP_EVENT_INFO_TABLE bpf_map_update_elem");
 		}
 	}
 
@@ -966,18 +963,18 @@ static int32_t populate_event_table_map(struct bpf_engine *handle)
 static int32_t populate_fillers_table_map(struct bpf_engine *handle)
 {
 	int j;
+	int ret;
 
 	for(j = 0; j < PPM_EVENT_MAX; ++j)
 	{
 		const struct ppm_event_entry *e = &g_ppm_events[j];
-		if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_FILLERS_TABLE], &j, e, BPF_ANY) != 0)
+		if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_FILLERS_TABLE], &j, e, BPF_ANY)) != 0)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_FILLERS_TABLE bpf_map_update_elem < 0");
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -ret, "SCAP_FILLERS_TABLE bpf_map_update_elem ");
 		}
 	}
 
-	/* Even if the filler ppm code is defined it could happen that there 
+	/* Even if the filler ppm code is defined it could happen that there
 	 * is no filler implementation, some fillers are architecture-specifc.
 	 * For example `sched_prog_exec` filler exists only on `ARM64` while
 	 * `sys_pagefault_e` exists only on `x86`.
@@ -986,70 +983,157 @@ static int32_t populate_fillers_table_map(struct bpf_engine *handle)
 	return bpf_map_freeze(handle->m_bpf_map_fds[SCAP_FILLERS_TABLE]);
 }
 
+static int enforce_sc_set(struct bpf_engine* handle)
+{
+	/* handle->capturing == false means that we want to disable the capture */
+	bool* sc_set = handle->curr_sc_set.ppm_sc;
+	bool empty_sc_set[PPM_SC_MAX] = {0};
+	if(!handle->capturing)
+	{
+		/* empty set to erase all */
+		sc_set = empty_sc_set;
+	}
+
+	int ret = 0;
+	int syscall_id = 0;
+	/* Special tracepoints, their attachment depends on interesting syscalls */
+	bool sys_enter = false;
+	bool sys_exit = false;
+	bool sched_prog_fork_move_args = false;
+	bool sched_prog_fork_missing_child = false;
+	bool sched_prog_exec = false;
+
+	/* Enforce interesting syscalls */
+	for(int sc = 0; sc < PPM_SC_MAX; sc++)
+	{
+		syscall_id = scap_ppm_sc_to_native_id(sc);
+		/* if `syscall_id` is -1 this is not a syscall */
+		if(syscall_id == -1)
+		{
+			continue;
+		}
+
+		if(!sc_set[sc])
+		{
+			set_single_syscall_of_interest(handle, syscall_id, false);
+		}
+		else
+		{
+			sys_enter = true;
+			sys_exit = true;
+			sched_prog_fork_move_args = true;
+			set_single_syscall_of_interest(handle, syscall_id, true);
+		}
+	}
+
+	if(sc_set[PPM_SC_FORK] ||
+	   sc_set[PPM_SC_VFORK] ||
+	   sc_set[PPM_SC_CLONE] ||
+	   sc_set[PPM_SC_CLONE3])
+	{
+		sched_prog_fork_missing_child = true;
+	}
+
+	if(sc_set[PPM_SC_EXECVE] ||
+	   sc_set[PPM_SC_EXECVEAT])
+	{
+		sched_prog_exec = true;
+	}
+
+	/* Enable desired tracepoints */
+	if(sys_enter)
+		ret = ret ?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SYS_ENTER]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SYS_ENTER]));
+
+	if(sys_exit)
+		ret = ret ?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SYS_EXIT]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SYS_EXIT]));
+
+	if(sched_prog_fork_move_args)
+		ret = ret ?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_PROC_FORK_MOVE_ARGS]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_PROC_FORK_MOVE_ARGS]));
+
+	if(sched_prog_fork_missing_child)
+		ret = ret ?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_PROC_FORK_MISSING_CHILD]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_PROC_FORK_MISSING_CHILD]));
+
+	if(sched_prog_exec)
+		ret = ret ?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_PROC_EXEC_MISSING_EXIT]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_PROC_EXEC_MISSING_EXIT]));
+
+	if(sc_set[PPM_SC_SCHED_PROCESS_EXIT])
+		ret = ret ?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_PROC_EXIT]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_PROC_EXIT]));
+
+	if(sc_set[PPM_SC_SCHED_SWITCH])
+		ret = ret ?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_SWITCH]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SCHED_SWITCH]));
+
+	if(sc_set[PPM_SC_PAGE_FAULT_USER])
+		ret = ret ?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_PAGE_FAULT_USER]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_PAGE_FAULT_USER]));
+
+	if(sc_set[PPM_SC_PAGE_FAULT_KERNEL])
+		ret = ret?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_PAGE_FAULT_KERNEL]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_PAGE_FAULT_KERNEL]));
+
+	if(sc_set[PPM_SC_SIGNAL_DELIVER])
+		ret = ret?: attach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SIGNAL_DELIVER]), handle->m_lasterr);
+	else
+		detach_bpf_prog(&(handle->m_attached_progs[BPF_PROG_SIGNAL_DELIVER]));
+
+	return ret;
+}
+
+int32_t scap_bpf_start_capture(struct scap_engine_handle engine)
+{
+	struct bpf_engine* handle = engine.m_handle;
+	handle->capturing = true;
+	return enforce_sc_set(handle);
+}
+
+int32_t scap_bpf_stop_capture(struct scap_engine_handle engine)
+{
+	struct bpf_engine* handle = engine.m_handle;
+	handle->capturing = false;
+	return enforce_sc_set(handle);
+}
+
 //
 // This is needed to make sure that the driver can properly
 // lookup sockets. We generate a fake socket system call
 // at the beginning so the calibration will surely take place.
 // For more info, read the corresponding filler in kernel space.
 //
-static int32_t calibrate_socket_file_ops()
+static int32_t calibrate_socket_file_ops(struct scap_engine_handle engine)
 {
+	/* We just need to enable the socket syscall for the socket calibration */
+	engine.m_handle->curr_sc_set.ppm_sc[PPM_SC_SOCKET] = 1;
+	if(scap_bpf_start_capture(engine) != SCAP_SUCCESS)
+	{
+		return scap_errprintf(engine.m_handle->m_lasterr, errno, "unable to set the socket syscall for the calibration");
+	}
+
 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
 	if(fd == -1)
 	{
-		return SCAP_FAILURE;
+		return scap_errprintf(engine.m_handle->m_lasterr, errno, "unable to create a socket for the calibration");
 	}
-
 	close(fd);
-	return SCAP_SUCCESS;
-}
 
-int32_t scap_bpf_start_capture(struct scap_engine_handle engine)
-{
-	struct bpf_engine* handle = engine.m_handle;
-	struct scap_bpf_settings settings;
-	int k = 0;
-
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
+	/* We need to stop the capture */
+	if(scap_bpf_stop_capture(engine) != SCAP_SUCCESS)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
-	}
-
-	settings.capture_enabled = true;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
-	}
-
-	if(calibrate_socket_file_ops() != SCAP_SUCCESS)
-	{
-		ASSERT(false);
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "calibrate_socket_file_ops");
-		return SCAP_FAILURE;
-	}
-
-	return SCAP_SUCCESS;
-}
-
-int32_t scap_bpf_stop_capture(struct scap_engine_handle engine)
-{
-	struct bpf_engine* handle = engine.m_handle;
-	struct scap_bpf_settings settings;
-	int k = 0;
-
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
-	}
-
-	settings.capture_enabled = false;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
-	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(engine.m_handle->m_lasterr, errno, "unable to stop the capture after the calibration");
 	}
 
 	return SCAP_SUCCESS;
@@ -1060,24 +1144,22 @@ int32_t scap_bpf_set_snaplen(struct scap_engine_handle engine, uint32_t snaplen)
 	struct scap_bpf_settings settings;
 	struct bpf_engine *handle = engine.m_handle;
 	int k = 0;
+	int ret;
 
-	if(snaplen > RW_MAX_SNAPLEN)
+	if(snaplen > SNAPLEN_MAX)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "snaplen can't exceed %d\n", RW_MAX_SNAPLEN);
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, 0, "snaplen can't exceed %d\n", SNAPLEN_MAX);
 	}
 
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
+	if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_lookup_elem");
 	}
 
 	settings.snaplen = snaplen;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
 	}
 
 	return SCAP_SUCCESS;
@@ -1088,19 +1170,18 @@ int32_t scap_bpf_set_fullcapture_port_range(struct scap_engine_handle engine, ui
 	struct scap_bpf_settings settings;
 	struct bpf_engine *handle = engine.m_handle;
 	int k = 0;
+	int ret;
 
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
+	if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_lookup_elem");
 	}
 
 	settings.fullcapture_port_range_start = range_start;
 	settings.fullcapture_port_range_end = range_end;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
 	}
 
 	return SCAP_SUCCESS;
@@ -1111,19 +1192,18 @@ int32_t scap_bpf_set_statsd_port(struct scap_engine_handle engine, const uint16_
 	struct scap_bpf_settings settings = {};
 	struct bpf_engine *handle = engine.m_handle;
 	int k = 0;
+	int ret;
 
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
+	if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_lookup_elem");
 	}
 
 	settings.statsd_port = port;
 
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
 	}
 
 	return SCAP_SUCCESS;
@@ -1134,18 +1214,17 @@ int32_t scap_bpf_disable_dynamic_snaplen(struct scap_engine_handle engine)
 	struct scap_bpf_settings settings;
 	struct bpf_engine *handle = engine.m_handle;
 	int k = 0;
+	int ret;
 
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
+	if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_lookup_elem");
 	}
 
 	settings.do_dynamic_snaplen = false;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
 	}
 
 	return SCAP_SUCCESS;
@@ -1154,37 +1233,20 @@ int32_t scap_bpf_disable_dynamic_snaplen(struct scap_engine_handle engine)
 int32_t scap_bpf_start_dropping_mode(struct scap_engine_handle engine, uint32_t sampling_ratio)
 {
 	struct bpf_engine *handle = engine.m_handle;
-	switch(sampling_ratio)
-	{
-		case 1:
-		case 2:
-		case 4:
-		case 8:
-		case 16:
-		case 32:
-		case 64:
-		case 128:
-			break;
-		default:
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "invalid sampling ratio size");
-			return SCAP_FAILURE;
-	}
-
 	struct scap_bpf_settings settings;
 	int k = 0;
+	int ret;
 
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
+	if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_lookup_elem");
 	}
 
 	settings.sampling_ratio = sampling_ratio;
 	settings.dropping_mode = true;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
 	}
 
 	return SCAP_SUCCESS;
@@ -1195,19 +1257,18 @@ int32_t scap_bpf_stop_dropping_mode(struct scap_engine_handle engine)
 	struct scap_bpf_settings settings;
 	struct bpf_engine *handle = engine.m_handle;
 	int k = 0;
+	int ret;
 
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
+	if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_lookup_elem");
 	}
 
 	settings.sampling_ratio = 1;
 	settings.dropping_mode = false;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
 	}
 
 	return SCAP_SUCCESS;
@@ -1218,18 +1279,17 @@ int32_t scap_bpf_enable_dynamic_snaplen(struct scap_engine_handle engine)
 	struct scap_bpf_settings settings;
 	struct bpf_engine *handle = engine.m_handle;
 	int k = 0;
+	int ret;
 
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
+	if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_lookup_elem");
 	}
 
 	settings.do_dynamic_snaplen = true;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
 	}
 
 	return SCAP_SUCCESS;
@@ -1240,18 +1300,17 @@ int32_t scap_bpf_enable_tracers_capture(struct scap_engine_handle engine)
 	struct scap_bpf_settings settings;
 	struct bpf_engine *handle = engine.m_handle;
 	int k = 0;
+	int ret;
 
-	if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings) != 0)
+	if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_lookup_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_lookup_elem");
 	}
 
 	settings.tracers_enabled = true;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
 	}
 
 	return SCAP_SUCCESS;
@@ -1260,73 +1319,45 @@ int32_t scap_bpf_enable_tracers_capture(struct scap_engine_handle engine)
 int32_t scap_bpf_close(struct scap_engine_handle engine)
 {
 	struct bpf_engine *handle = engine.m_handle;
-	int j;
 
 	struct scap_device_set *devset = &handle->m_dev_set;
 
 	devset_free(devset);
 
-	for(j = 0; j < sizeof(handle->m_bpf_event_fd) / sizeof(handle->m_bpf_event_fd[0]); ++j)
+	/* Unload all tail called progs */
+	for(int j = 0; j < BPF_PROGS_TAIL_CALLED_MAX; j++)
 	{
-		if(handle->m_bpf_event_fd[j] > 0)
+		if(handle->m_tail_called_fds[j] != -1)
 		{
-			close(handle->m_bpf_event_fd[j]);
-			handle->m_bpf_event_fd[j] = 0;
+			close(handle->m_tail_called_fds[j]);
 		}
 	}
+	handle->m_tail_called_cnt = 0;
 
-	for(j = 0; j < sizeof(handle->m_bpf_prog_fds) / sizeof(handle->m_bpf_prog_fds[0]); ++j)
+
+	for(int j = 0; j < BPF_PROG_ATTACHED_MAX; j++)
 	{
-		if(handle->m_bpf_prog_fds[j] > 0)
-		{
-			close(handle->m_bpf_prog_fds[j]);
-			handle->m_bpf_prog_fds[j] = 0;
-		}
+		detach_bpf_prog(&handle->m_attached_progs[j]);
+		unload_bpf_prog(&handle->m_attached_progs[j]);
 	}
 
-	for(j = 0; j < sizeof(handle->m_bpf_map_fds) / sizeof(handle->m_bpf_map_fds[0]); ++j)
-	{
-		if(handle->m_bpf_map_fds[j] > 0)
-		{
-			close(handle->m_bpf_map_fds[j]);
-			handle->m_bpf_map_fds[j] = 0;
-		}
-	}
-
-	handle->m_bpf_prog_cnt = 0;
 	handle->m_bpf_prog_array_map_idx = -1;
 
-	return SCAP_SUCCESS;
-}
-
-//
-// This is completely horrible, revisit this shameful code
-// with a proper solution
-//
-static int32_t set_boot_time(struct bpf_engine *handle, uint64_t *boot_time)
-{
-	struct timespec ts_uptime;
-	struct timeval tv_now;
-	uint64_t now;
-	uint64_t uptime;
-
-	if(gettimeofday(&tv_now, NULL))
+	if (handle->elf)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "gettimeofday");
-		return SCAP_FAILURE;
+		elf_end(handle->elf);
+		handle->elf = NULL;
 	}
-
-	now = tv_now.tv_sec * (uint64_t) 1000000000 + tv_now.tv_usec * 1000;
-
-	if(clock_gettime(CLOCK_BOOTTIME, &ts_uptime))
+	if (handle->m_stats)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "clock_gettime");
-		return SCAP_FAILURE;
+		free(handle->m_stats);
+		handle->m_stats = NULL;
 	}
-
-	uptime = ts_uptime.tv_sec * (uint64_t) 1000000000 + ts_uptime.tv_nsec;
-
-	*boot_time = now - uptime;
+	if (handle->program_fd > 0)
+	{
+		close(handle->program_fd);
+		handle->program_fd = -1;
+	}
 
 	return SCAP_SUCCESS;
 }
@@ -1338,8 +1369,7 @@ static int32_t set_runtime_params(struct bpf_engine *handle)
 	rl.rlim_cur = rl.rlim_max;
 	if(setrlimit(RLIMIT_MEMLOCK, &rl))
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "setrlimit failed");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, errno, "setrlimit failed");
 	}
 
 	FILE *f = fopen("/proc/sys/net/core/bpf_jit_enable", "w");
@@ -1354,9 +1384,9 @@ static int32_t set_runtime_params(struct bpf_engine *handle)
 
 	if(fprintf(f, "1") != 1)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Can't write to /proc/sys/net/core/bpf_jit_enable");
+		int err = errno;
 		fclose(f);
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, err, "Can't write to /proc/sys/net/core/bpf_jit_enable");
 	}
 
 	fclose(f);
@@ -1364,15 +1394,14 @@ static int32_t set_runtime_params(struct bpf_engine *handle)
 	f = fopen("/proc/sys/net/core/bpf_jit_harden", "w");
 	if(!f)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Can't open /proc/sys/net/core/bpf_jit_harden");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, errno, "Can't open /proc/sys/net/core/bpf_jit_harden");
 	}
 
 	if(fprintf(f, "0") != 1)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Can't write to /proc/sys/net/core/bpf_jit_harden");
+		int err = errno;
 		fclose(f);
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, err, "Can't write to /proc/sys/net/core/bpf_jit_harden");
 	}
 
 	fclose(f);
@@ -1380,15 +1409,14 @@ static int32_t set_runtime_params(struct bpf_engine *handle)
 	f = fopen("/proc/sys/net/core/bpf_jit_kallsyms", "w");
 	if(!f)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Can't open /proc/sys/net/core/bpf_jit_kallsyms");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, errno, "Can't open /proc/sys/net/core/bpf_jit_kallsyms");
 	}
 
 	if(fprintf(f, "1") != 1)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Can't write to /proc/sys/net/core/bpf_jit_kallsyms");
+		int err = errno;
 		fclose(f);
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, err, "Can't write to /proc/sys/net/core/bpf_jit_kallsyms");
 	}
 
 	fclose(f);
@@ -1401,29 +1429,30 @@ static int32_t set_default_settings(struct bpf_engine *handle)
 	struct scap_bpf_settings settings;
 
 	uint64_t boot_time = 0;
-	if(set_boot_time(handle, &boot_time) != SCAP_SUCCESS)
+	if(scap_get_precise_boot_time(handle->m_lasterr, &boot_time) != SCAP_SUCCESS)
 	{
 		return SCAP_FAILURE;
 	}
 
 	settings.boot_time = boot_time;
 	settings.socket_file_ops = NULL;
-	settings.snaplen = RW_SNAPLEN;
+	settings.snaplen = SNAPLEN;
 	settings.sampling_ratio = 1;
-	settings.capture_enabled = false;
 	settings.do_dynamic_snaplen = false;
 	settings.dropping_mode = false;
 	settings.is_dropping = false;
+	settings.drop_failed = false;
 	settings.tracers_enabled = false;
 	settings.fullcapture_port_range_start = 0;
 	settings.fullcapture_port_range_end = 0;
-	settings.statsd_port = 8125;
+	settings.statsd_port = PPM_PORT_STATSD;
 
 	int k = 0;
-	if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY) != 0)
+	int ret;
+
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_SETTINGS_MAP bpf_map_update_elem < 0");
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
 	}
 
 	return SCAP_SUCCESS;
@@ -1432,13 +1461,10 @@ static int32_t set_default_settings(struct bpf_engine *handle)
 int32_t scap_bpf_load(
 	struct bpf_engine *handle,
 	const char *bpf_probe,
-	uint64_t *api_version_p,
-	uint64_t *schema_version_p,
 	scap_open_args *oargs)
 {
 	int online_cpu;
 	int j;
-	char buf[SCAP_LASTERR_SIZE];
 	struct scap_bpf_engine_params* bpf_args = oargs->engine_params;
 
 	if(set_runtime_params(handle) != SCAP_SUCCESS)
@@ -1454,17 +1480,28 @@ int32_t scap_bpf_load(
 		return SCAP_FAILURE;
 	}
 
-	if(load_bpf_file(handle, bpf_probe, api_version_p, schema_version_p, oargs) != SCAP_SUCCESS)
+	snprintf(handle->m_filepath, PATH_MAX, "%s", bpf_probe);
+
+	if(load_bpf_file(handle) != SCAP_SUCCESS)
+	{
+		return SCAP_FAILURE;
+	}
+
+	/* load all progs but don't attach anything */
+	if(load_all_progs(handle) != SCAP_SUCCESS)
+	{
+		return SCAP_FAILURE;
+	}
+
+	/* allocate_scap_stats_v2 dynamically based on number of valid m_attached_progs,
+	 * In the future, it may change when and how we perform the allocation.
+	 */
+	if(allocate_scap_stats_v2(handle) != SCAP_SUCCESS)
 	{
 		return SCAP_FAILURE;
 	}
 
 	if(populate_syscall_table_map(handle) != SCAP_SUCCESS)
-	{
-		return SCAP_FAILURE;
-	}
-
-	if(populate_interesting_syscalls_map(handle, oargs) != SCAP_SUCCESS)
 	{
 		return SCAP_FAILURE;
 	}
@@ -1491,6 +1528,7 @@ int32_t scap_bpf_load(
 			.config = PERF_COUNT_SW_BPF_OUTPUT,
 		};
 		int pmu_fd;
+		int ret;
 		struct scap_device *dev;
 
 		if(j > 0)
@@ -1504,19 +1542,31 @@ int32_t scap_bpf_load(
 			fp = fopen(filename, "r");
 			if(fp == NULL)
 			{
-				snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "can't open %s: %s", filename, scap_strerror_r(buf, errno));
-				return SCAP_FAILURE;
+				// When missing NUMA properties, CPUs do not expose online information.
+				// Fallback at considering them online if we can at least reach their folder.
+				// This is useful for example for raspPi devices.
+				// See: https://github.com/kubernetes/kubernetes/issues/95039
+				snprintf(filename, sizeof(filename), "/sys/devices/system/cpu/cpu%d/", j);
+				if (access(filename, F_OK) == 0)
+				{
+					online = 1;
+				}
+				else
+				{
+					return scap_errprintf(handle->m_lasterr, errno, "can't open %sonline", filename);
+				}
 			}
-
-			if(fscanf(fp, "%d", &online) != 1)
+			else
 			{
+				if(fscanf(fp, "%d", &online) != 1)
+				{
+					int err = errno;
+					fclose(fp);
+
+					return scap_errprintf(handle->m_lasterr, err, "can't read %s", filename);
+				}
 				fclose(fp);
-
-				snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "can't read %s: %s", filename, scap_strerror_r(buf, errno));
-				return SCAP_FAILURE;
 			}
-
-			fclose(fp);
 
 			if(!online)
 			{
@@ -1526,8 +1576,7 @@ int32_t scap_bpf_load(
 
 		if(online_cpu >= handle->m_dev_set.m_ndevs)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "processors online: %d, expected: %d", online_cpu, handle->m_dev_set.m_ndevs);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, 0, "too many online processors: %d, expected: %d", online_cpu, handle->m_dev_set.m_ndevs);
 		}
 
 		dev = &handle->m_dev_set.m_devs[online_cpu];
@@ -1535,22 +1584,19 @@ int32_t scap_bpf_load(
 		pmu_fd = sys_perf_event_open(&attr, -1, j, -1, 0);
 		if(pmu_fd < 0)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "pmu_fd < 0: %s", scap_strerror_r(buf, errno));
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -pmu_fd, "unable to open the perf-buffer for cpu '%d'", j);
 		}
 
 		dev->m_fd = pmu_fd;
 
-		if(bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_PERF_MAP], &j, &pmu_fd, BPF_ANY) != 0)
+		if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_PERF_MAP], &j, &pmu_fd, BPF_ANY)) != 0)
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "SCAP_PERF_MAP bpf_map_update_elem < 0: %s", scap_strerror_r(buf, errno));
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -ret, "unable to update the SCAP_PERF_MAP map for cpu '%d'", j);
 		}
 
 		if(ioctl(pmu_fd, PERF_EVENT_IOC_ENABLE, 0))
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "PERF_EVENT_IOC_ENABLE");
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, errno, "unable to call PERF_EVENT_IOC_ENABLE on the fd for cpu '%d'", j);
 		}
 
 		//
@@ -1560,7 +1606,7 @@ int32_t scap_bpf_load(
 		dev->m_buffer_size = bpf_args->buffer_bytes_dim;
 		if(dev->m_buffer == MAP_FAILED)
 		{
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, errno, "unable to mmap the perf-buffer for cpu '%d'", j);
 		}
 
 		++online_cpu;
@@ -1568,8 +1614,7 @@ int32_t scap_bpf_load(
 
 	if(online_cpu != handle->m_dev_set.m_ndevs)
 	{
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "processors online: %d, expected: %d", j, handle->m_dev_set.m_ndevs);
-		return SCAP_FAILURE;
+		return scap_errprintf(handle->m_lasterr, 0, "processors online: %d, expected: %d", online_cpu, handle->m_dev_set.m_ndevs);
 	}
 
 	if(set_default_settings(handle) != SCAP_SUCCESS)
@@ -1584,14 +1629,14 @@ int32_t scap_bpf_get_stats(struct scap_engine_handle engine, OUT scap_stats* sta
 {
 	struct bpf_engine *handle = engine.m_handle;
 	int j;
+	int ret;
 
 	for(j = 0; j < handle->m_ncpus; j++)
 	{
 		struct scap_bpf_per_cpu_state v;
-		if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_LOCAL_STATE_MAP], &j, &v))
+		if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_LOCAL_STATE_MAP], &j, &v)))
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Error looking up local state %d\n", j);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -ret, "Error looking up local state %d", j);
 		}
 
 		stats->n_evts += v.n_evts;
@@ -1620,18 +1665,158 @@ int32_t scap_bpf_get_stats(struct scap_engine_handle engine, OUT scap_stats* sta
 	return SCAP_SUCCESS;
 }
 
+const struct scap_stats_v2* scap_bpf_get_stats_v2(struct scap_engine_handle engine, uint32_t flags, OUT uint32_t* nstats, OUT int32_t* rc)
+{
+	struct bpf_engine *handle = engine.m_handle;
+	int ret;
+	int fd;
+	int offset = 0; // offset in stats buffer
+	*nstats = 0;
+	uint32_t nstats_allocated = handle->m_nstats;
+	scap_stats_v2* stats = handle->m_stats;
+	if (!stats)
+	{
+		*rc = SCAP_FAILURE;
+		return NULL;
+	}
+
+	if ((flags & PPM_SCAP_STATS_KERNEL_COUNTERS) && (BPF_MAX_KERNEL_COUNTERS_STATS <= nstats_allocated))
+	{
+		/* KERNEL SIDE STATS COUNTERS */
+		for(int stat = 0; stat < BPF_MAX_KERNEL_COUNTERS_STATS; stat++)
+		{
+			stats[stat].type = STATS_VALUE_TYPE_U64;
+			stats[stat].flags = PPM_SCAP_STATS_KERNEL_COUNTERS;
+			stats[stat].value.u64 = 0;
+			strlcpy(stats[stat].name, bpf_kernel_counters_stats_names[stat], STATS_NAME_MAX);
+		}
+
+		for(int cpu = 0; cpu < handle->m_ncpus; cpu++)
+		{
+			struct scap_bpf_per_cpu_state v;
+			if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_LOCAL_STATE_MAP], &cpu, &v)))
+			{
+				*rc = scap_errprintf(handle->m_lasterr, -ret, "Error looking up local state %d", cpu);
+				return stats;
+			}
+			stats[BPF_N_EVTS].value.u64 += v.n_evts;
+			stats[BPF_N_DROPS_BUFFER_TOTAL].value.u64 += v.n_drops_buffer;
+			stats[BPF_N_DROPS_BUFFER_CLONE_FORK_ENTER].value.u64 += v.n_drops_buffer_clone_fork_enter;
+			stats[BPF_N_DROPS_BUFFER_CLONE_FORK_EXIT].value.u64 += v.n_drops_buffer_clone_fork_exit;
+			stats[BPF_N_DROPS_BUFFER_EXECVE_ENTER].value.u64 += v.n_drops_buffer_execve_enter;
+			stats[BPF_N_DROPS_BUFFER_EXECVE_EXIT].value.u64 += v.n_drops_buffer_execve_exit;
+			stats[BPF_N_DROPS_BUFFER_CONNECT_ENTER].value.u64 += v.n_drops_buffer_connect_enter;
+			stats[BPF_N_DROPS_BUFFER_CONNECT_EXIT].value.u64 += v.n_drops_buffer_connect_exit;
+			stats[BPF_N_DROPS_BUFFER_OPEN_ENTER].value.u64 += v.n_drops_buffer_open_enter;
+			stats[BPF_N_DROPS_BUFFER_OPEN_EXIT].value.u64 += v.n_drops_buffer_open_exit;
+			stats[BPF_N_DROPS_BUFFER_DIR_FILE_ENTER].value.u64 += v.n_drops_buffer_dir_file_enter;
+			stats[BPF_N_DROPS_BUFFER_DIR_FILE_EXIT].value.u64 += v.n_drops_buffer_dir_file_exit;
+			stats[BPF_N_DROPS_BUFFER_OTHER_INTEREST_ENTER].value.u64 += v.n_drops_buffer_other_interest_enter;
+			stats[BPF_N_DROPS_BUFFER_OTHER_INTEREST_EXIT].value.u64 += v.n_drops_buffer_other_interest_exit;
+			stats[BPF_N_DROPS_SCRATCH_MAP].value.u64 += v.n_drops_scratch_map;
+			stats[BPF_N_DROPS_PAGE_FAULTS].value.u64 += v.n_drops_pf;
+			stats[BPF_N_DROPS_BUG].value.u64 += v.n_drops_bug;
+			stats[BPF_N_DROPS].value.u64 += v.n_drops_buffer + \
+				v.n_drops_scratch_map + \
+				v.n_drops_pf + \
+				v.n_drops_bug;
+		}
+		offset = BPF_MAX_KERNEL_COUNTERS_STATS;
+	}
+
+	/* LIBBPF STATS */
+
+	/* At the time of writing (Apr 2, 2023) libbpf stats are only available on a per program granularity.
+	 * This means we cannot measure the statistics for each filler / tail call individually.
+	 * Hopefully someone upstreams such capabilities to libbpf one day :)
+	 * Meanwhile, we can simulate perf comparisons between future LSM hooks and sys enter and exit tracepoints
+	 * via leveraging syscall selection mechanisms `handle->curr_sc_set`.
+	 * 
+	 * Please note that libbpf stats are available only on kernels >= 5.1, they could be backported but
+	 * it's possible that in some of our supported kernels they won't be available.
+	 */
+	if ((flags & PPM_SCAP_STATS_LIBBPF_STATS))
+	{
+		for(int bpf_prog = 0; bpf_prog < BPF_PROG_ATTACHED_MAX; bpf_prog++)
+		{
+			fd = handle->m_attached_progs[bpf_prog].fd;
+			if (fd < 0)
+			{
+				// we loop through each possible prog, landing here means prog was not attached
+				continue;
+			}
+			struct bpf_prog_info info = {};
+			__u32 len = sizeof(info);
+			if((ret = bpf_obj_get_info_by_fd(fd, &info, &len)))
+			{
+				*rc = scap_errprintf(handle->m_lasterr, -ret, "Error getting bpf prog info for fd %d", fd);
+				continue;
+			}
+
+			for(int stat = 0; stat < BPF_MAX_LIBBPF_STATS; stat++)
+			{
+				if (offset > nstats_allocated - 1)
+				{
+					break;
+				}
+				stats[offset].type = STATS_VALUE_TYPE_U64;
+				stats[offset].flags = PPM_SCAP_STATS_LIBBPF_STATS;
+				/* The possibility to specify a name for a BPF program was introduced in kernel 4.15 
+				 * https://github.com/torvalds/linux/commit/cb4d2b3f03d8eed90be3a194e5b54b734ec4bbe9
+				 * So it's possible that in some of our supported kernels `info.name` will be "".
+				 */
+				if(strlen(info.name) == 0)
+				{
+					/* Fallback on the elf section name */
+					strlcpy(stats[offset].name, handle->m_attached_progs[bpf_prog].name, STATS_NAME_MAX);
+				}
+				else
+				{
+					strlcpy(stats[offset].name, info.name, STATS_NAME_MAX);
+				}
+				size_t dest_len = strlen(stats[offset].name);
+				switch(stat)
+				{
+				case RUN_CNT:
+					strncat(stats[offset].name, bpf_libbpf_stats_names[RUN_CNT], sizeof(stats[offset].name) - dest_len - 1);
+					stats[offset].value.u64 = info.run_cnt;
+					break;
+				case RUN_TIME_NS:
+					strncat(stats[offset].name, bpf_libbpf_stats_names[RUN_TIME_NS], sizeof(stats[offset].name) - dest_len - 1);
+					stats[offset].value.u64 = info.run_time_ns;
+					break;
+				case AVG_TIME_NS:
+					strncat(stats[offset].name, bpf_libbpf_stats_names[AVG_TIME_NS], sizeof(stats[offset].name) - dest_len - 1);
+					stats[offset].value.u64 = 0;
+					if (info.run_cnt > 0)
+					{
+						stats[offset].value.u64 = info.run_time_ns / info.run_cnt;
+					}
+					break;
+				default:
+					break;
+				}
+				offset++;
+			}
+		}
+	}
+	*nstats = offset; // return true number of stats that were available as libbpf metrics are a function of attached progs
+	*rc = SCAP_SUCCESS;
+	return stats;
+}
+
 int32_t scap_bpf_get_n_tracepoint_hit(struct scap_engine_handle engine, long* ret)
 {
 	struct bpf_engine *handle = engine.m_handle;
 	int j;
+	int sys_ret;
 
 	for(j = 0; j < handle->m_ncpus; j++)
 	{
 		struct scap_bpf_per_cpu_state v;
-		if(bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_LOCAL_STATE_MAP], &j, &v))
+		if((sys_ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_LOCAL_STATE_MAP], &j, &v)))
 		{
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Error looking up local state %d\n", j);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr, -sys_ret, "Error looking up local state %d\n", j);
 		}
 
 		ret[j] = v.n_evts;
@@ -1653,28 +1838,39 @@ static int32_t unsupported_config(struct scap_engine_handle engine, const char* 
 	return SCAP_FAILURE;
 }
 
-static int32_t scap_bpf_handle_event_mask(struct scap_engine_handle engine, uint32_t op, uint32_t ppm_sc)
+static int32_t scap_bpf_handle_dropfailed(struct scap_engine_handle engine, bool drop_failed)
 {
-	int32_t ret = SCAP_SUCCESS;
-	switch(op)
-	{
-	case SCAP_EVENTMASK_ZERO:
-		for(int ppm_sc = 0; ppm_sc < PPM_SC_MAX && ret==SCAP_SUCCESS; ppm_sc++)
-		{
-			ret = update_interesting_syscalls_map(engine, SCAP_EVENTMASK_UNSET, ppm_sc);
-		}
-		break;
-	
-	case SCAP_EVENTMASK_SET:
-	case SCAP_EVENTMASK_UNSET:
-		ret = update_interesting_syscalls_map(engine, op, ppm_sc);
-		break;
+	struct bpf_engine *handle = engine.m_handle;
+	struct scap_bpf_settings settings;
+	int k = 0;
+	int ret;
 
-	default:
-		ret = SCAP_FAILURE;
-		break;
+	if((ret = bpf_map_lookup_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings)) != 0)
+	{
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_lookup_elem");
 	}
-	return ret;
+
+	settings.drop_failed = drop_failed;
+	if((ret = bpf_map_update_elem(handle->m_bpf_map_fds[SCAP_SETTINGS_MAP], &k, &settings, BPF_ANY)) != 0)
+	{
+		return scap_errprintf(handle->m_lasterr, -ret, "SCAP_SETTINGS_MAP bpf_map_update_elem");
+	}
+
+	return SCAP_SUCCESS;
+}
+
+static int32_t scap_bpf_handle_sc(struct scap_engine_handle engine, uint32_t op, uint32_t sc)
+{
+	struct bpf_engine* handle = engine.m_handle;
+	handle->curr_sc_set.ppm_sc[sc] = op == SCAP_PPM_SC_MASK_SET;
+	/* We update the system state only if the capture is started
+	 * otherwise there is the risk to enable again tracepoints
+	 */
+	if(handle->capturing)
+	{
+		return enforce_sc_set(handle);
+	}
+	return SCAP_SUCCESS;
 }
 
 static int32_t configure(struct scap_engine_handle engine, enum scap_setting setting, unsigned long arg1, unsigned long arg2)
@@ -1698,8 +1894,10 @@ static int32_t configure(struct scap_engine_handle engine, enum scap_setting set
 		return scap_bpf_enable_tracers_capture(engine);
 	case SCAP_SNAPLEN:
 		return scap_bpf_set_snaplen(engine, arg1);
-	case SCAP_EVENTMASK:
-		return scap_bpf_handle_event_mask(engine, arg1, arg2);
+	case SCAP_PPM_SC_MASK:
+		return scap_bpf_handle_sc(engine, arg1, arg2);
+	case SCAP_DROP_FAILED:
+		return scap_bpf_handle_dropfailed(engine, arg1);
 	case SCAP_DYNAMIC_SNAPLEN:
 		if(arg1 == 0)
 		{
@@ -1726,7 +1924,6 @@ static int32_t init(scap_t* handle, scap_open_args *oargs)
 {
 	int32_t rc = 0;
 	char bpf_probe_buf[SCAP_MAX_PATH_SIZE] = {0};
-	char error[SCAP_LASTERR_SIZE] = {0};
 	struct scap_engine_handle engine = handle->m_engine;
 	struct scap_bpf_engine_params *params = oargs->engine_params;
 	strlcpy(bpf_probe_buf, params->bpf_probe, SCAP_MAX_PATH_SIZE);
@@ -1737,34 +1934,57 @@ static int32_t init(scap_t* handle, scap_open_args *oargs)
 	}
 
 	//
-	// Find out how many devices we have to open, which equals to the number of CPUs
+	// Find out how many devices we have to open, which equals to the number of online CPUs
 	//
-	ssize_t num_cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	ssize_t num_cpus = sysconf(_SC_NPROCESSORS_CONF);
 	if(num_cpus == -1)
 	{
-		snprintf(engine.m_handle->m_lasterr, SCAP_LASTERR_SIZE, "_SC_NPROCESSORS_ONLN: %s", scap_strerror_r(error, errno));
-		return SCAP_FAILURE;
+		return scap_errprintf(engine.m_handle->m_lasterr, errno, "_SC_NPROCESSORS_CONF");
 	}
 
 	engine.m_handle->m_ncpus = num_cpus;
 
-	rc = devset_init(&engine.m_handle->m_dev_set, num_cpus, engine.m_handle->m_lasterr);
+	ssize_t num_devs = sysconf(_SC_NPROCESSORS_ONLN);
+	if(num_devs == -1)
+	{
+		return scap_errprintf(engine.m_handle->m_lasterr, errno, "_SC_NPROCESSORS_ONLN");
+	}
+
+	rc = devset_init(&engine.m_handle->m_dev_set, num_devs, engine.m_handle->m_lasterr);
 	if(rc != SCAP_SUCCESS)
 	{
 		return rc;
 	}
 
-	rc = scap_bpf_load(engine.m_handle, bpf_probe_buf, &handle->m_api_version, &handle->m_schema_version, oargs);
+	/* Here we need to load maps and progs but we shouldn't attach tracepoints */
+	rc = scap_bpf_load(engine.m_handle, bpf_probe_buf, oargs);
 	if(rc != SCAP_SUCCESS)
 	{
 		return rc;
 	}
 
-	rc = check_api_compatibility(handle, handle->m_lasterr);
+	/* Calibrate the socket at init time */
+	rc = calibrate_socket_file_ops(engine);
 	if(rc != SCAP_SUCCESS)
 	{
 		return rc;
 	}
+
+	/* Here we are covering the case in which some syscalls don't have an associated ppm_sc
+	 * and so we cannot set them as (un)interesting. For this reason, we default them to 0.
+	 * Please note this is an extra check since our ppm_sc should already cover all possible syscalls.
+	 */
+	for(int i = 0; i < SYSCALL_TABLE_SIZE; i++)
+	{
+		rc = set_single_syscall_of_interest(engine.m_handle, i, false);
+		if(rc != SCAP_SUCCESS)
+		{
+			return rc;
+		}
+	}	
+
+	/* Store interesting sc codes */
+	memcpy(&engine.m_handle->curr_sc_set, &oargs->ppm_sc_of_interest, sizeof(interesting_ppm_sc_set));
 
 	return SCAP_SUCCESS;
 }
@@ -1789,13 +2009,21 @@ static uint64_t get_max_buf_used(struct scap_engine_handle engine)
 	return max;
 }
 
+uint64_t scap_bpf_get_api_version(struct scap_engine_handle engine)
+{
+	return engine.m_handle->m_api_version;
+}
+
+uint64_t scap_bpf_get_schema_version(struct scap_engine_handle engine)
+{
+	return engine.m_handle->m_schema_version;
+}
 
 const struct scap_vtable scap_bpf_engine = {
 	.name = BPF_ENGINE,
 	.mode = SCAP_MODE_LIVE,
 	.savefile_ops = NULL,
 
-	.match = match,
 	.alloc_handle = alloc_handle,
 	.init = init,
 	.free_handle = free_handle,
@@ -1805,6 +2033,7 @@ const struct scap_vtable scap_bpf_engine = {
 	.stop_capture = scap_bpf_stop_capture,
 	.configure = configure,
 	.get_stats = scap_bpf_get_stats,
+	.get_stats_v2 = scap_bpf_get_stats_v2,
 	.get_n_tracepoint_hit = scap_bpf_get_n_tracepoint_hit,
 	.get_n_devs = get_n_devs,
 	.get_max_buf_used = get_max_buf_used,
@@ -1812,37 +2041,6 @@ const struct scap_vtable scap_bpf_engine = {
 	.get_vpid = noop_get_vxid,
 	.get_vtid = noop_get_vxid,
 	.getpid_global = scap_os_getpid_global,
+	.get_api_version = scap_bpf_get_api_version,
+	.get_schema_version = scap_bpf_get_schema_version,
 };
-
-#else // MINIMAL_BUILD
-
-static int32_t init(scap_t* handle, scap_open_args *oargs)
-{
-	strlcpy(handle->m_lasterr, "The eBPF probe driver is not supported when using a minimal build", SCAP_LASTERR_SIZE);
-	return SCAP_NOT_SUPPORTED;
-}
-
-const struct scap_vtable scap_bpf_engine = {
-	.name = "bpf",
-	.mode = SCAP_MODE_LIVE,
-	.savefile_ops = NULL,
-
-	.match = match,
-	.alloc_handle = alloc_handle,
-	.init = init,
-	.free_handle = free_handle,
-	.close = noop_close_engine,
-	.next = noop_next,
-	.start_capture = noop_start_capture,
-	.stop_capture = noop_stop_capture,
-	.configure = noop_configure,
-	.get_stats = noop_get_stats,
-	.get_n_tracepoint_hit = noop_get_n_tracepoint_hit,
-	.get_n_devs = noop_get_n_devs,
-	.get_max_buf_used = noop_get_max_buf_used,
-	.get_threadlist = noop_get_threadlist,
-	.get_vpid = noop_get_vxid,
-	.get_vtid = noop_get_vxid,
-	.getpid_global = noop_getpid_global,
-};
-#endif // MINIMAL_BUILD

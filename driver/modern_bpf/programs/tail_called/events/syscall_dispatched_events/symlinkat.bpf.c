@@ -16,12 +16,12 @@ int BPF_PROG(symlinkat_e,
 	     long id)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, SYMLINKAT_E_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, SYMLINKAT_E_SIZE, PPME_SYSCALL_SYMLINKAT_E))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_SYSCALL_SYMLINKAT_E, SYMLINKAT_E_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -58,7 +58,7 @@ int BPF_PROG(symlinkat_x,
 
 	/* Parameter 2: target (type: PT_CHARBUF) */
 	unsigned long target_pointer = extract__syscall_argument(regs, 0);
-	auxmap__store_charbuf_param(auxmap, target_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, target_pointer, MAX_PATH, USER);
 
 	/* Parameter 3: linkdirfd (type: PT_FD) */
 	s32 linkdirfd = (s32)extract__syscall_argument(regs, 1);
@@ -70,13 +70,13 @@ int BPF_PROG(symlinkat_x,
 
 	/* Parameter 4: linkpath (type: PT_FSRELPATH) */
 	unsigned long linkpath_pointer = extract__syscall_argument(regs, 2);
-	auxmap__store_charbuf_param(auxmap, linkpath_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, linkpath_pointer, MAX_PATH, USER);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }

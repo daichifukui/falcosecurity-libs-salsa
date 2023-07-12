@@ -179,7 +179,9 @@ const struct ppm_name_value mount_flags[] = {
 	{0, 0},
 };
 
-/* http://lxr.free-electrons.com/source/include/linux/fs.h?v=4.2#L1251 */
+/* There is a 1:1 mapping between `umount2` flags and our `PPM` notation, so we don't
+ * need a dedicated helper for the conversion.
+ */
 const struct ppm_name_value umount_flags[] = {
 	{"FORCE", PPM_MNT_FORCE},
 	{"DETACH", PPM_MNT_DETACH},
@@ -519,6 +521,12 @@ const struct ppm_name_value chmod_mode[] = {
     {0, 0},
 };
 
+const struct ppm_name_value fchownat_flags[] = {
+	{"AT_SYMLINK_NOFOLLOW", PPM_AT_SYMLINK_FOLLOW},
+	{"AT_EMPTY_PATH", PPM_AT_EMPTY_PATH},
+	{0, 0},
+};
+
 const struct ppm_name_value renameat2_flags[] = {
 	{"RENAME_NOREPLACE", PPM_RENAME_NOREPLACE},
 	{"RENAME_EXCHANGE", PPM_RENAME_EXCHANGE},
@@ -538,6 +546,7 @@ const struct ppm_name_value openat2_flags[] = {
 
 const struct ppm_name_value execve_flags[] = {
 	{"EXE_WRITABLE", PPM_EXE_WRITABLE},
+	{"EXE_UPPER_LAYER", PPM_EXE_UPPER_LAYER},
 	{0, 0},
 };
 
@@ -629,5 +638,37 @@ const struct ppm_name_value fsconfig_cmds[] = {
 	{"FSCONFIG_SET_FD", PPM_FSCONFIG_SET_FD},
 	{"FSCONFIG_CMD_CREATE", PPM_FSCONFIG_CMD_CREATE},
 	{"FSCONFIG_CMD_RECONFIGURE", PPM_FSCONFIG_CMD_RECONFIGURE},
-	{0,0},
+	{0, 0},
+};
+
+const struct ppm_name_value epoll_create1_flags[] = {
+	{"EPOLL_CLOEXEC", PPM_EPOLL_CLOEXEC},
+	{0, 0},
+};
+
+const struct ppm_name_value prctl_options[] = {
+	{"PR_GET_DUMPABLE",PPM_PR_GET_DUMPABLE},
+	{"PR_SET_DUMPABLE",PPM_PR_SET_DUMPABLE},
+	{"PR_GET_KEEPCAPS",PPM_PR_GET_KEEPCAPS},
+	{"PR_SET_KEEPCAPS",PPM_PR_SET_KEEPCAPS},
+	{"PR_SET_NAME",PPM_PR_SET_NAME},
+	{"PR_GET_NAME",PPM_PR_GET_NAME},
+	{"PR_GET_SECCOMP",PPM_PR_GET_SECCOMP},
+	{"PR_SET_SECCOMP",PPM_PR_SET_SECCOMP},
+	{"PR_CAPBSET_READ",PPM_PR_CAPBSET_READ},
+	{"PR_CAPBSET_DROP",PPM_PR_CAPBSET_DROP},
+	{"PR_GET_SECUREBITS",PPM_PR_GET_SECUREBITS},
+	{"PR_SET_SECUREBITS",PPM_PR_SET_SECUREBITS},
+	{"PR_MCE_KILL",PPM_PR_MCE_KILL},
+	{"PR_MCE_KILL",PPM_PR_MCE_KILL},
+	{"PR_SET_MM",PPM_PR_SET_MM},
+	{"PR_SET_CHILD_SUBREAPER",PPM_PR_SET_CHILD_SUBREAPER},
+	{"PR_GET_CHILD_SUBREAPER",PPM_PR_GET_CHILD_SUBREAPER},
+	{"PR_SET_NO_NEW_PRIVS",PPM_PR_SET_NO_NEW_PRIVS},
+	{"PR_GET_NO_NEW_PRIVS",PPM_PR_GET_NO_NEW_PRIVS},
+	{"PR_GET_TID_ADDRESS",PPM_PR_GET_TID_ADDRESS},
+	{"PR_SET_THP_DISABLE",PPM_PR_SET_THP_DISABLE},
+	{"PR_GET_THP_DISABLE",PPM_PR_GET_THP_DISABLE},
+	{"PR_CAP_AMBIENT",PPM_PR_CAP_AMBIENT},
+	{0, 0},
 };

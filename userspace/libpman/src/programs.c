@@ -16,6 +16,8 @@ limitations under the License.
 */
 
 #include "state.h"
+#include <feature_gates.h>
+#include <libpman.h>
 
 /* Some notes about how a bpf program must be detached without unloading it:
  * https://lore.kernel.org/bpf/CAEf4BzZ8=dV0wvggAKnD64yXnhcXhdf1ovCT_LBd17RtJJXrdA@mail.gmail.com/T/
@@ -91,15 +93,97 @@ int pman_attach_sched_switch()
 	return 0;
 }
 
-int pman_attach_all_programs()
+int pman_attach_sched_proc_exec()
 {
-	int err;
-	err = pman_attach_syscall_enter_dispatcher();
-	err = err ?: pman_attach_syscall_exit_dispatcher();
-	err = err ?: pman_attach_sched_proc_exit();
-	err = err ?: pman_attach_sched_switch();
-	/* add all other programs. */
-	return err;
+#ifdef CAPTURE_SCHED_PROC_EXEC
+	/* The program is already attached. */
+	if(g_state.skel->links.sched_p_exec != NULL)
+	{
+		return 0;
+	}
+
+	g_state.skel->links.sched_p_exec = bpf_program__attach(g_state.skel->progs.sched_p_exec);
+	if(!g_state.skel->links.sched_p_exec)
+	{
+		pman_print_error("failed to attach the 'sched_proc_exec' program");
+		return errno;
+	}
+#endif
+	return 0;
+}
+
+int pman_attach_sched_proc_fork()
+{
+#ifdef CAPTURE_SCHED_PROC_FORK
+	/* The program is already attached. */
+	if(g_state.skel->links.sched_p_fork != NULL)
+	{
+		return 0;
+	}
+
+	g_state.skel->links.sched_p_fork = bpf_program__attach(g_state.skel->progs.sched_p_fork);
+	if(!g_state.skel->links.sched_p_fork)
+	{
+		pman_print_error("failed to attach the 'sched_proc_fork' program");
+		return errno;
+	}
+#endif
+	return 0;
+}
+
+int pman_attach_page_fault_user()
+{
+#ifdef CAPTURE_PAGE_FAULTS
+	/* The program is already attached. */
+	if(g_state.skel->links.pf_user != NULL)
+	{
+		return 0;
+	}
+
+	g_state.skel->links.pf_user = bpf_program__attach(g_state.skel->progs.pf_user);
+	if(!g_state.skel->links.pf_user)
+	{
+		pman_print_error("failed to attach the 'pf_user' program");
+		return errno;
+	}
+#endif
+	return 0;
+}
+
+int pman_attach_page_fault_kernel()
+{
+#ifdef CAPTURE_PAGE_FAULTS
+	/* The program is already attached. */
+	if(g_state.skel->links.pf_kernel != NULL)
+	{
+		return 0;
+	}
+
+	g_state.skel->links.pf_kernel = bpf_program__attach(g_state.skel->progs.pf_kernel);
+	if(!g_state.skel->links.pf_kernel)
+	{
+		pman_print_error("failed to attach the 'pf_kernel' program");
+		return errno;
+	}
+#endif
+	return 0;
+}
+
+int pman_attach_signal_deliver()
+{
+	/* The program is already attached. */
+	if(g_state.skel->links.signal_deliver != NULL)
+	{
+		return 0;
+	}
+
+	g_state.skel->links.signal_deliver = bpf_program__attach(g_state.skel->progs.signal_deliver);
+	if(!g_state.skel->links.signal_deliver)
+	{
+		pman_print_error("failed to attach the 'signal_deliver' program");
+		return errno;
+	}
+	return 0;
 }
 
 /*=============================== ATTACH PROGRAMS ===============================*/
@@ -150,15 +234,67 @@ int pman_detach_sched_switch()
 	return 0;
 }
 
-int pman_detach_all_programs()
+int pman_detach_sched_proc_exec()
 {
-	int err;
-	err = pman_detach_syscall_enter_dispatcher();
-	err = err ?: pman_detach_syscall_exit_dispatcher();
-	err = err ?: pman_detach_sched_proc_exit();
-	err = err ?: pman_detach_sched_switch();
-	/* add all other programs. */
-	return err;
+#ifdef CAPTURE_SCHED_PROC_EXEC
+	if(g_state.skel->links.sched_p_exec && bpf_link__destroy(g_state.skel->links.sched_p_exec))
+	{
+		pman_print_error("failed to detach the 'sched_proc_exec' program");
+		return errno;
+	}
+	g_state.skel->links.sched_p_exec = NULL;
+#endif
+	return 0;
+}
+
+int pman_detach_sched_proc_fork()
+{
+#ifdef CAPTURE_SCHED_PROC_FORK
+	if(g_state.skel->links.sched_p_fork && bpf_link__destroy(g_state.skel->links.sched_p_fork))
+	{
+		pman_print_error("failed to detach the 'sched_proc_fork' program");
+		return errno;
+	}
+	g_state.skel->links.sched_p_fork = NULL;
+#endif
+	return 0;
+}
+
+int pman_detach_page_fault_user()
+{
+#ifdef CAPTURE_PAGE_FAULTS
+	if(g_state.skel->links.pf_user && bpf_link__destroy(g_state.skel->links.pf_user))
+	{
+		pman_print_error("failed to detach the 'pf_user' program");
+		return errno;
+	}
+	g_state.skel->links.pf_user = NULL;
+#endif
+	return 0;
+}
+
+int pman_detach_page_fault_kernel()
+{
+#ifdef CAPTURE_PAGE_FAULTS
+	if(g_state.skel->links.pf_kernel && bpf_link__destroy(g_state.skel->links.pf_kernel))
+	{
+		pman_print_error("failed to detach the 'pf_kernel' program");
+		return errno;
+	}
+	g_state.skel->links.pf_kernel = NULL;
+#endif
+	return 0;
+}
+
+int pman_detach_signal_deliver()
+{
+	if(g_state.skel->links.signal_deliver && bpf_link__destroy(g_state.skel->links.signal_deliver))
+	{
+		pman_print_error("failed to detach the 'signal_deliver' program");
+		return errno;
+	}
+	g_state.skel->links.signal_deliver = NULL;
+	return 0;
 }
 
 /*=============================== DETACH PROGRAMS ===============================*/

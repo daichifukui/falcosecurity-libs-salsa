@@ -42,17 +42,19 @@ limitations under the License.
 #pragma once
 
 #include "capture_stats_source.h"
-#include "container_engine/wmi_handle_source.h"
 
-#ifdef _WIN32
-#pragma warning(disable: 4251 4200 4221 4190)
-#else
 #include "tbb/concurrent_queue.h"
-#endif
 
 #include "sinsp_inet.h"
 #include "sinsp_public.h"
 #include "sinsp_exception.h"
+#include "events/sinsp_events.h"
+#include "filter/ast.h"
+#include "filter/escaping.h"
+#include "filter/ppm_codes.h"
+#include "filter/parser.h"
+#include "state/table_registry.h"
+#include "plugin_parser.h"
 
 #include <string>
 #include <map>
@@ -61,8 +63,6 @@ limitations under the License.
 #include <unordered_set>
 #include <list>
 #include <memory>
-
-using namespace std;
 
 #include <scap.h>
 #include "settings.h"
@@ -75,6 +75,7 @@ using namespace std;
 #include "container.h"
 #include "user.h"
 #include "utils.h"
+#include "sinsp_resource_utilization.h"
 
 #ifndef VISIBILITY_PRIVATE
 // Some code defines VISIBILITY_PRIVATE to nothing to get private access to sinsp
@@ -143,9 +144,9 @@ public:
 		m_flags = 0;
 	}
 
-	string m_name; ///< Field class name.
-	string m_shortdesc; ///< short (< 10 words) description of this filtercheck. Can be blank.
-	string m_desc; ///< Field class description.
+	std::string m_name; ///< Field class name.
+	std::string m_shortdesc; ///< short (< 10 words) description of this filtercheck. Can be blank.
+	std::string m_desc; ///< Field class description.
 	int32_t m_nfields; ///< Number of fields in this field group.
 	const filtercheck_field_info* m_fields; ///< Array containing m_nfields field descriptions.
 	uint32_t m_flags;
@@ -203,7 +204,7 @@ public:
   - event retrieval
   - setting capture filters
 */
-class SINSP_PUBLIC sinsp : public capture_stats_source, public wmi_handle_source
+class SINSP_PUBLIC sinsp : public capture_stats_source
 {
 public:
 	typedef std::shared_ptr<sinsp> ptr;
@@ -219,15 +220,19 @@ public:
 
 
 	/* Wrappers to open a specific engine. */
-	void open_kmod(unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM, const std::unordered_set<uint32_t> &ppm_sc_of_interest = {}, const std::unordered_set<uint32_t> &tp_of_interest = {});
-	void open_bpf(const std::string &bpf_path, unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM, const std::unordered_set<uint32_t> &ppm_sc_of_interest = {}, const std::unordered_set<uint32_t> &tp_of_interest = {});
-	void open_udig();
-	void open_nodriver();
-	void open_savefile(const std::string &filename, int fd = 0);
-	void open_plugin(const std::string &plugin_name, const std::string &plugin_open_params);
-	void open_gvisor(const std::string &config_path, const std::string &root_path);
-	void open_modern_bpf(unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM, const std::unordered_set<uint32_t> &ppm_sc_of_interest = {}, const std::unordered_set<uint32_t> &tp_of_interest = {});
-	void open_test_input(scap_test_input_data *data);
+	virtual void open_kmod(unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest = {});
+	virtual void open_bpf(const std::string &bpf_path, unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest = {});
+	virtual void open_udig();
+	virtual void open_nodriver(bool full_proc_scan = false);
+	virtual void open_savefile(const std::string &filename, int fd = 0);
+	virtual void open_plugin(const std::string &plugin_name, const std::string &plugin_open_params);
+	virtual void open_gvisor(const std::string &config_path, const std::string &root_path, bool no_events = false);
+	/*[EXPERIMENTAL] This API could change between releases, we are trying to find the right configuration to deploy the modern bpf probe:
+	 * `cpus_for_each_buffer` and `online_only` are the 2 experimental params. The first one allows associating more than one CPU to a single ring buffer.
+	 * The last one allows allocating ring buffers only for online CPUs and not for all system-available CPUs.
+	 */
+	virtual void open_modern_bpf(unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM, uint16_t cpus_for_each_buffer = DEFAULT_CPU_FOR_EACH_BUFFER, bool online_only = true, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest = {});
+	virtual void open_test_input(scap_test_input_data *data);
 
 	scap_open_args factory_open_args(const char* engine_name, scap_mode_t scap_mode);
 
@@ -289,6 +294,14 @@ public:
 	void set_snaplen(uint32_t snaplen);
 
 	/*!
+	 * \brief (Un)Set the drop failed feature of the drivers.
+		When enabled, drivers will stop sending failed syscalls (exit) events.
+
+	 * @param dropfailed whether to enable the feature
+	 */
+	void set_dropfailed(bool dropfailed);
+
+	/*!
 	  \brief Determine if this inspector is going to load user tables on
 	  startup.
 
@@ -331,7 +344,7 @@ public:
 	  @throws a sinsp_exception containing the error string is thrown in case
 	   the filter is invalid.
 	*/
-	void set_filter(const string& filter);
+	void set_filter(const std::string& filter);
 
 	/*!
 	  \brief Installs the given capture runtime filter object.
@@ -346,7 +359,14 @@ public:
 	  \return the filter previously set with \ref set_filter(), or an empty
 	   string if no filter has been set yet.
 	*/
-	const string get_filter();
+	const std::string get_filter();
+
+	/*!
+	  \brief Return the AST (wrapped in a shared pointer) for the filter set for this capture.
+
+	  \return the AST (wrapped in a shared pointer) corresponding to the filter previously set with \ref set_filter()..
+	*/
+	std::shared_ptr<libsinsp::filter::ast::expr> get_filter_ast();
 
 	bool run_filters_on_evt(sinsp_evt *evt);
 
@@ -361,7 +381,7 @@ public:
 	/*!
 	  \brief Instruct sinsp to write its log messages to the given file.
 	*/
-	void set_log_file(string filename);
+	void set_log_file(std::string filename);
 
 	/*!
 	  \brief Instruct sinsp to write its log messages to stderr.
@@ -396,6 +416,19 @@ public:
 	 */
 	void set_thread_timeout_s(uint32_t val);
 
+	/*!
+	 * \brief sets the max amount of time that the initial scan of /proc should execute,
+	 *        after which a so-far-successful scan should be stopped and success returned.
+	 *        Value of SCAP_PROC_SCAN_TIMEOUT_NONE (default) means run to completion.
+	 */
+	void set_proc_scan_timeout_ms(uint64_t val);
+
+	/*!
+	 * \brief sets the interval for logging progress messages during initial scan of /proc.
+	 *        Value of SCAP_PROC_SCAN_LOGUT_NONE (default) means no logging.
+	 */
+	void set_proc_scan_log_interval_ms(uint64_t val);
+
 
 	/*!
 	  \brief Start writing the captured events to file.
@@ -414,7 +447,7 @@ public:
 	  @throws a sinsp_exception containing the error string is thrown in case
 	   of failure.
 	*/
-	void autodump_start(const string& dump_filename, bool compress);
+	void autodump_start(const std::string& dump_filename, bool compress);
 
  	/*!
 	  \brief Cycles the file pointer to a new capture file
@@ -453,6 +486,20 @@ public:
 	const scap_machine_info* get_machine_info();
 
 	/*!
+	  \brief Return information about the agent based on start up conditions.
+
+	  \note not for use in scap files.
+	*/
+	const scap_agent_info* get_agent_info();
+
+	/*!
+	  \brief Return sinsp stats v2 static size buffer w/ scap_stats_v2 schema.
+
+	  \note sinsp stats may be refactored near-term.
+	*/
+	scap_stats_v2* get_sinsp_stats_v2_buffer();
+
+	/*!
 	  \brief Look up a thread given its tid and return its information,
 	   and optionally go dig into proc if the thread is not in the thread table.
 
@@ -477,9 +524,19 @@ public:
 	  \brief Fill the given structure with statistics about the currently
 	   open capture.
 
-	  \note this call won't work on file captures.
+	  \note sinsp stats may be refactored near-term, see also scap_stats_v2.
 	*/
 	void get_capture_stats(scap_stats* stats) const override;
+
+	/*!
+	  \brief Get engine statistics (including counters and `bpftool prog show` like stats).
+
+	  \note sinsp stats may be refactored near-term.
+
+	  \return Pointer to a \ref scap_stats_v2 structure filled with the statistics.
+	*/
+	const struct scap_stats_v2* get_capture_stats_v2(uint32_t flags, uint32_t* nstats, int32_t* rc) const override;
+
 
 #ifdef GATHER_INTERNAL_STATS
 	sinsp_stats get_stats();
@@ -490,7 +547,7 @@ public:
 	sinsp_threadinfo* build_threadinfo()
     {
         return m_external_event_processor ? m_external_event_processor->build_threadinfo(this)
-                                          : new sinsp_threadinfo(this);
+                                          : m_thread_manager->new_threadinfo().release();
     }
 
 	/*!
@@ -519,7 +576,7 @@ public:
 	/*!
 	  \brief get last library error.
 	*/
-	string getlasterr()
+	std::string getlasterr()
 	{
 		return m_lasterr;
 	}
@@ -544,16 +601,19 @@ public:
 	sinsp_evt::param_fmt get_buffer_format();
 
 	/*!
-	  \brief Set event flags for which matching events should be dropped pre-filtering
-	*/
-	void set_drop_event_flags(ppm_event_flags flags);
-
-	/*!
-	  \brief Returns true if the current capture is offline
+	  \brief Returns true if the current capture is happening from a scap file
 	*/
 	inline bool is_capture()
 	{
 		return m_mode == SCAP_MODE_CAPTURE;
+	}
+
+	/*!
+	  \brief Returns true if the current capture is offline
+	*/
+	inline bool is_offline()
+	{
+		return is_capture() || m_mode == SCAP_MODE_TEST;
 	}
 
 	/*!
@@ -573,11 +633,19 @@ public:
 	}
 
 	/*!
-	  \brief Returns true if the current capture has a plugin producing events
+	  \brief Returns true if the current capture has a plugin producing events.
 	*/
 	inline bool is_plugin()
 	{
-		return m_mode == SCAP_MODE_PLUGIN;
+		return m_mode == SCAP_MODE_PLUGIN && m_input_plugin != nullptr;
+	}
+
+	/*!
+	  \brief Returns true if the current capture has a plugin producing syscall events.
+	*/
+	inline bool is_syscall_plugin()
+	{
+		return is_plugin() && m_input_plugin->id() == 0;
 	}
 
 	/*!
@@ -625,7 +693,7 @@ public:
 	*/
 	inline bool large_envs_enabled()
 	{
-		return is_live() && m_large_envs_enabled;
+		return (is_live() || is_syscall_plugin()) && m_large_envs_enabled;
 	}
 
 	/*!
@@ -756,7 +824,7 @@ public:
 	   returns the read progress as a number and as a string, giving the plugins
 	   flexibility on the format.
 	*/
-	double get_read_progress_with_str(OUT string* progress_str);
+	double get_read_progress_with_str(OUT std::string* progress_str);
 
 	/*!
 	  \brief Make the amount of data gathered for a syscall to be
@@ -807,8 +875,7 @@ public:
 	//
 	void stop_dropping_mode();
 	void start_dropping_mode(uint32_t sampling_ratio);
-	void on_new_entry_from_proc(void* context, scap_t* handle, int64_t tid, scap_threadinfo* tinfo,
-		scap_fdinfo* fdinfo);
+	void on_new_entry_from_proc(void* context, int64_t tid, scap_threadinfo* tinfo, scap_fdinfo* fdinfo);
 	void set_get_procs_cpu_from_driver(bool get_procs_cpu_from_driver)
 	{
 		m_get_procs_cpu_from_driver = get_procs_cpu_from_driver;
@@ -823,126 +890,23 @@ public:
 		m_track_tracers_state = true;
 	}
 
-	//
-	// Allocates private state in the thread info class.
-	// Returns the ID to use when retrieving the memory area.
-	// Will fail if called after the capture starts.
-	//
-	uint32_t reserve_thread_memory(uint32_t size);
-
 	sinsp_parser* get_parser();
 
 	/*=============================== PPM_SC set related (ppm_sc.cpp) ===============================*/
 
 	/*!
-		\brief Mark desired syscall as (un)interesting, enabling or disabling its collection.
-		This method receives a `ppm_sc` code, not a syscall system code, the same ppm_code
-		can match more than one system syscall. You can find the available
-		`enum ppm_syscall_code` in `driver/ppm_events_public.h`.
-		Please note that this method must be called when the inspector is already open to 
+		\brief Mark desired scap code as (un)interesting, enabling or disabling its collection.
+		Note that the same ppm_code can match multiple system syscalls or tracepoints.
+
+		Please note that this method must be called when the inspector is already open to
 		modify at runtime the interesting syscall set.
 
 		WARNING: playing with this API could break `libsinsp` state collection, this is only
 		useful in advanced cases where the client needs to know what it is doing!
 	*/
-	void mark_ppm_sc_of_interest(uint32_t ppm_sc, bool enabled = true);
-
-	/*!
-		\brief Provide the minimum set of syscalls required by `libsinsp` state collection.
-		If you call it without arguments it returns a new set with just these syscalls
-		otherwise, it merges the minimum set of syscalls with the one you provided.
-
-		WARNING: without using this method, we cannot guarantee that `libsinsp` state
-		will always be up to date, or even work at all.
-	*/
-	std::unordered_set<uint32_t> enforce_sinsp_state_ppm_sc(std::unordered_set<uint32_t> ppm_sc_of_interest = {});
-
-	/*!
-	  \brief Enforce simple set of syscalls with all the security-valuable syscalls.
-	  It has same effect of old `simple_consumer` mode.
-	  Does enforce minimum sinsp state set.
-	*/
-	std::unordered_set<uint32_t> enforce_simple_ppm_sc_set(std::unordered_set<uint32_t> ppm_sc_set = {});
-
-	/*!
-	  \brief Enforce passed set of syscalls with the ones
-	  valuable for IO.
-	  Does not enforce minimum sinsp state set.
-	*/
-	std::unordered_set<uint32_t> enforce_io_ppm_sc_set(std::unordered_set<uint32_t> ppm_sc_set = {});
-
-	/*!
-	  \brief Enforce passed set of syscalls with the ones
-	  valuable for networking.
-	  Does not enforce minimum sinsp state set.
-	*/
-	std::unordered_set<uint32_t> enforce_net_ppm_sc_set(std::unordered_set<uint32_t> ppm_sc_set = {});
-
-	/*!
-	  \brief Enforce passed set of syscalls with the ones
-	  valuable for process state tracking.
-	  Does not enforce minimum sinsp state set.
-	*/
-	std::unordered_set<uint32_t> enforce_proc_ppm_sc_set(std::unordered_set<uint32_t> ppm_sc_set = {});
-
-	/*!
-	  \brief Enforce passed set of syscalls with the ones
-	  valuable for system state tracking (signals, memory...)
-	  Does not enforce minimum sinsp state set.
-	*/
-	std::unordered_set<uint32_t> enforce_sys_ppm_sc_set(std::unordered_set<uint32_t> ppm_sc_set = {});
-
-	/*!
-	  \brief Get all the available ppm_sc.
-	  Does enforce minimum sinsp state set.
-	*/
-	std::unordered_set<uint32_t> get_all_ppm_sc();
-
-	/*!
-	  \brief Get the name of all the ppm_sc provided in the set.
-	*/
-	std::unordered_set<std::string> get_syscalls_names(const std::unordered_set<uint32_t>& ppm_sc_set);
-
-	/*!
-	  \brief Get the name of all the events provided in the set.
-	*/
-	std::unordered_set<std::string> get_events_names(const std::unordered_set<uint32_t>& events_set);
-
-	/**
-	 * @brief When you want to retrieve the events associated with a particular `ppm_sc` you have to
-	 * pass a single-element set, with just the specific `ppm_sc`. On the other side, you want all the events
-	 * associated with a set of `ppm_sc` you have to pass the entire set of `ppm_sc`.
-	 * 
-	 * @param ppm_sc_set set of `ppm_sc` from which you want to obtain information
-	 * @return set of events associated with the provided `ppm_sc` set.
-	 */
-	std::unordered_set<uint32_t> get_event_set_from_ppm_sc_set(const std::unordered_set<uint32_t> &ppm_sc_of_interest);
+	void mark_ppm_sc_of_interest(ppm_sc_code ppm_sc, bool enabled = true);
 
 	/*=============================== PPM_SC set related (ppm_sc.cpp) ===============================*/
-
-	/*=============================== Tracepoint set related ===============================*/
-
-	/*!
-	  \brief Get all the available tracepoints.
-	*/
-	std::unordered_set<uint32_t> get_all_tp();
-
-	/*!
-	  \brief Get the name of all the ppm_sc provided in the set.
-	*/
-	std::unordered_set<std::string> get_tp_names(const std::unordered_set<uint32_t>& tp_set);
-
-	/*!
-		\brief Provide the minimum set of tracepoints required by `libsinsp` state collection.
-		If you call it without arguments it returns a new set with just these tracepoints
-		otherwise, it merges the minimum set of tracepoints with the one you provided.
-
-		WARNING: without using this method, we cannot guarantee that `libsinsp` state
-		will always be up to date, or even work at all.
-	*/
-	std::unordered_set<uint32_t> enforce_sinsp_state_tp(std::unordered_set<uint32_t> tp_of_interest = {});
-
-	/*=============================== Tracepoint set related ===============================*/
 
 	/*=============================== Engine related ===============================*/
 
@@ -956,125 +920,11 @@ public:
 
 	/*=============================== Engine related ===============================*/
 
-	/*=============================== Events related ===============================*/
-
-	/**
-	 * @brief If the event type has one of the following flags return true:
-	 * - `EF_UNUSED`
-	 * 
-	 * @param event_type type of event we want to check (must be less than `PPM_EVENT_MAX`)
-	 * @return true if the event type has at least one of these flags.
-	 */
-	static inline bool is_unused_event(uint16_t event_type)
-	{
-		ASSERT(event_type < PPM_EVENT_MAX);
-		enum ppm_event_flags flags = g_infotables.m_event_info[event_type].flags;
-		return (flags & EF_UNUSED);
-	}
-
-	/**
-	 * @brief If the event type has one of the following flags return true:
-	 * - `EF_SKIPPARSERESET`
-	 * 
-	 * @param event_type type of event we want to check (must be less than `PPM_EVENT_MAX`)
-	 * @return true if the event type has at least one of these flags.
-	 */
-	static inline bool is_skip_parse_reset_event(uint16_t event_type)
-	{
-		ASSERT(event_type < PPM_EVENT_MAX);
-		enum ppm_event_flags flags = g_infotables.m_event_info[event_type].flags;
-		return (flags & EF_SKIPPARSERESET);
-	}
-
-	/**
-	 * @brief Return true if the event has the `EF_OLD_VERSION` flag
-	 * 
-	 * @param event_type type of event we want to check (must be less than `PPM_EVENT_MAX`)
-	 * @return true if the event type has the `EF_OLD_VERSION` flag.
-	 */
-	static inline bool is_old_version_event(uint16_t event_type)
-	{
-		ASSERT(event_type < PPM_EVENT_MAX);
-		enum ppm_event_flags flags = g_infotables.m_event_info[event_type].flags;
-		return (flags & EF_OLD_VERSION);
-	}
-
-	/**
-	 * @brief Return true if the event belongs to the `EC_SYSCALL` category
-	 * 
-	 * @param event_type type of event we want to check (must be less than `PPM_EVENT_MAX`)
-	 * @return true if the event type has the `EC_SYSCALL` category.
-	 */
-	static inline bool is_syscall_event(uint16_t event_type)
-	{
-		ASSERT(event_type < PPM_EVENT_MAX);
-		enum ppm_event_category category = g_infotables.m_event_info[event_type].category;
-		return (category & EC_SYSCALL);
-	}
-
-	/**
-	 * @brief Return true if the event belongs to the `EC_TRACEPOINT` category
-	 * 
-	 * @param event_type type of event we want to check (must be less than `PPM_EVENT_MAX`)
-	 * @return true if the event type has the `EC_TRACEPOINT` category.
-	 */
-	static inline bool is_tracepoint_event(uint16_t event_type)
-	{
-		ASSERT(event_type < PPM_EVENT_MAX);
-		enum ppm_event_category category = g_infotables.m_event_info[event_type].category;
-		return (category & EC_TRACEPOINT);
-	}
-
-	/**
-	 * @brief Return true if the event belongs to the `EC_METAEVENT` category
-	 * 
-	 * @param event_type type of event we want to check (must be less than `PPM_EVENT_MAX`)
-	 * @return true if the event type has the `EC_METAEVENT` category.
-	 */
-	static inline bool is_metaevent(uint16_t event_type)
-	{
-		ASSERT(event_type < PPM_EVENT_MAX);
-		enum ppm_event_category category = g_infotables.m_event_info[event_type].category;
-		return (category & EC_METAEVENT);
-	}
-
-	/**
-	 * @brief Return true if the event belongs to the `EC_UNKNOWN` category
-	 * 
-	 * @param event_type type of event we want to check (must be less than `PPM_EVENT_MAX`)
-	 * @return true if the event type has the `EC_UNKNOWN` category.
-	 */
-	static inline bool is_unknown_event(uint16_t event_type)
-	{
-		ASSERT(event_type < PPM_EVENT_MAX);
-		enum ppm_event_category category = g_infotables.m_event_info[event_type].category;
-		/* Please note this is not an `&` but an `==` if one event has 
-		 * the `EC_UNKNOWN` category, it must have only this category!
-		 */
-		return (category == EC_UNKNOWN);
-	}
-
-	/**
-	 * @brief Return true if the event belongs to the `EC_PLUGIN` category
-	 * 
-	 * @param event_type type of event we want to check (must be less than `PPM_EVENT_MAX`)
-	 * @return true if the event type has the `EC_PLUGIN` category.
-	 */
-	static inline bool is_plugin_event(uint16_t event_type)
-	{
-		ASSERT(event_type < PPM_EVENT_MAX);
-		enum ppm_event_category category = g_infotables.m_event_info[event_type].category;
-		return (category & EC_PLUGIN);
-	}
-
-	/*=============================== Events related ===============================*/
-
 	bool setup_cycle_writer(std::string base_file_name, int rollover_mb, int duration_seconds, int file_limit, unsigned long event_limit, bool compress);
 	void import_ipv4_interface(const sinsp_ipv4_ifinfo& ifinfo);
 	void add_meta_event(sinsp_evt *metaevt);
 	void add_meta_event_callback(meta_event_callback cback, void* data);
 	void remove_meta_event_callback();
-	void filter_proc_table_when_saving(bool filter);
 	void enable_tracers_capture();
 	uint64_t get_bytes_read()
 	{
@@ -1089,14 +939,13 @@ public:
 
 	static unsigned num_possible_cpus();
 
+	inline void set_container_engine_mask(uint64_t mask)
+	{
+		m_container_manager.set_container_engine_mask(mask);
+	}
+
 #if defined(HAS_CAPTURE) && !defined(_WIN32)
 	static std::shared_ptr<std::string> lookup_cgroup_dir(const std::string& subsys);
-#endif
-#if defined(CYGWING_AGENT)
-	wh_t* get_wmi_handle() override
-	{
-		return scap_get_wmi_handle(m_h);
-	}
 #endif
 
 	// Add comm to the list of comms for which the inspector
@@ -1125,18 +974,34 @@ public:
 	void set_cri_timeout(int64_t timeout_ms);
 	void set_cri_async(bool async);
 
-	// TODO DEPRECATED: drop this method after a release or two
-	void set_cri_delay(uint64_t delay_ms);
-
 	void set_container_labels_max_len(uint32_t max_label_len);
 
 	// Create and register a plugin from a shared library pointed
 	// to by filepath, and add it to the inspector.
 	// The created sinsp_plugin is returned.
 	std::shared_ptr<sinsp_plugin> register_plugin(const std::string& filepath);
-	const sinsp_plugin_manager* get_plugin_manager();
+
+	// Create and register a plugin given a custom API vtable.
+	// The passed-in api pointer will not be retained, its values will be copied
+	// internally.
+	std::shared_ptr<sinsp_plugin> register_plugin(const plugin_api* api);
+
+	inline std::shared_ptr<const sinsp_plugin_manager> get_plugin_manager() const
+	{
+		return m_plugin_manager;
+	}
+
+	void handle_plugin_async_event(const sinsp_plugin& p, std::unique_ptr<sinsp_evt> evt);
+
+	inline const std::vector<std::string>& event_sources() const
+	{
+		return m_event_sources;
+	}
 
 	uint64_t get_lastevent_ts() const { return m_lastevent_ts; }
+
+	const std::string& get_host_root() const { return m_host_root; }
+	void set_host_root(const std::string& s) { m_host_root = s; }
 
 VISIBILITY_PROTECTED
 	bool add_thread(const sinsp_threadinfo *ptinfo);
@@ -1152,7 +1017,7 @@ VISIBILITY_PRIVATE
 private:
 #endif
 
-	void set_input_plugin(const string& name, const string& params);
+	void set_input_plugin(const std::string& name, const std::string& params);
 	void open_common(scap_open_args* oargs);
 	void init();
 	void deinit_state();
@@ -1163,9 +1028,6 @@ private:
 	void import_user_list();
 	void add_protodecoders();
 	void remove_thread(int64_t tid, bool force);
-
-	void fill_ppm_sc_of_interest(scap_open_args *oargs, const std::unordered_set<uint32_t> &ppm_sc_of_interest);
-	void fill_tp_of_interest(scap_open_args *oargs, const std::unordered_set<uint32_t> &tp_of_interest);
 
 	//
 	// Note: lookup_only should be used when the query for the thread is made
@@ -1209,7 +1071,7 @@ private:
 	}
 
 	double get_read_progress_file();
-	void get_read_progress_plugin(OUT double* nres, string* sres);
+	void get_read_progress_plugin(OUT double* nres, std::string* sres);
 
 	void get_procs_cpu_from_driver(uint64_t ts);
 
@@ -1222,7 +1084,6 @@ private:
 	// <m_input_fd>". Otherwise, reading from m_input_filename.
 	int m_input_fd;
 	std::string m_input_filename;
-	bool m_is_windows;
 	bool m_isdebug_enabled;
 	bool m_isfatfile_enabled;
 	bool m_isinternal_events_enabled;
@@ -1239,18 +1100,20 @@ private:
 	// the parsing engine
 	sinsp_parser* m_parser;
 	// the statistics analysis engine
-	scap_dumper_t* m_dumper;
+	std::unique_ptr<sinsp_dumper> m_dumper;
 	bool m_is_dumping;
-	bool m_filter_proc_table_when_saving;
 	const scap_machine_info* m_machine_info;
+	const scap_agent_info* m_agent_info;
+	scap_stats_v2 m_sinsp_stats_v2[SINSP_MAX_RESOURCE_UTILIZATION];
 	uint32_t m_num_cpus;
-	sinsp_thread_privatestate_manager m_thread_privatestate_manager;
 	bool m_is_tracers_capture_enabled;
 	bool m_flush_memory_dump;
 	bool m_large_envs_enabled;
 	scap_test_input_data *m_test_input_data = nullptr;
 
 	sinsp_network_interfaces* m_network_interfaces;
+
+	std::string m_host_root;
 
 public:
 	sinsp_thread_manager* m_thread_manager;
@@ -1272,10 +1135,10 @@ public:
 #ifdef HAS_CAPTURE
 	std::shared_ptr<sinsp_ssl> m_k8s_ssl;
 	std::shared_ptr<sinsp_bearer_token> m_k8s_bt;
-	unique_ptr<k8s_api_handler> m_k8s_api_handler;
-	shared_ptr<socket_collector<socket_data_handler<k8s_handler>>> m_k8s_collector;
+	std::unique_ptr<k8s_api_handler> m_k8s_api_handler;
+	std::shared_ptr<socket_collector<socket_data_handler<k8s_handler>>> m_k8s_collector;
 	bool m_k8s_api_detected = false;
-	unique_ptr<k8s_api_handler> m_k8s_ext_handler;
+	std::unique_ptr<k8s_api_handler> m_k8s_ext_handler;
 	k8s_ext_list_ptr_t m_ext_list_ptr;
 	k8s_ext_list_t m_k8s_allowed_ext = {
 		// "daemonsets", // not enabled by default because not fully implemented (no state/cache, no filters) 
@@ -1311,6 +1174,8 @@ public:
 	uint64_t m_firstevent_ts;
 	sinsp_filter* m_filter;
 	std::string m_filterstring;
+	std::shared_ptr<libsinsp::filter::ast::expr> m_internal_flt_ast;
+
 	//
 	// Internal stats
 	//
@@ -1377,7 +1242,7 @@ public:
 	// App events
 	//
 	bool m_track_tracers_state;
-	list<sinsp_partial_tracer*> m_partial_tracers_list;
+	std::list<sinsp_partial_tracer*> m_partial_tracers_list;
 	simple_lifo_queue<sinsp_partial_tracer>* m_partial_tracers_pool;
 
 	//
@@ -1398,9 +1263,8 @@ public:
 	// 	information, read from sinsp::next().
 	// *	user added/removed events
 	// * 	group added/removed events
-#ifndef _WIN32
-	tbb::concurrent_queue<shared_ptr<sinsp_evt>> m_pending_state_evts;
-#endif
+	// *    async events produced by sinsp or plugins
+	tbb::concurrent_queue<std::shared_ptr<sinsp_evt>> m_pending_state_evts;
 
 	// Holds an event dequeued from the above queue
 	std::shared_ptr<sinsp_evt> m_state_evt;
@@ -1419,23 +1283,36 @@ public:
 	int64_t m_self_pid;
 #endif
 
+	//
+	// /proc scan parameters
+	//
+	uint64_t m_proc_scan_timeout_ms;
+	uint64_t m_proc_scan_log_interval_ms;
+
 	// Any thread with a comm in this set will not have its events
 	// returned in sinsp::next()
 	std::set<std::string> m_suppressed_comms;
 	//
 	// Internal manager for plugins
 	//
-	sinsp_plugin_manager* m_plugin_manager;
+	std::shared_ptr<sinsp_plugin_manager> m_plugin_manager;
+	//
+	// Subset of loaded plugins that are used for event parsing.
+	std::vector<sinsp_plugin_parser> m_plugin_parsers;
+	//
+	//
+	// The event sources available in the inspector
+	std::vector<std::string> m_event_sources;
 	//
 	// The ID of the plugin to use as event input, or zero
 	// if no source plugin should be used as source
 	//
-	std::shared_ptr<sinsp_plugin_cap_sourcing> m_input_plugin;
+	std::shared_ptr<sinsp_plugin> m_input_plugin;
 	//
 	// String with the parameters for the plugin to be used as input.
 	// These parameters will be passed to the open function of the plugin.
 	//
-	string m_input_plugin_open_params;
+	std::string m_input_plugin_open_params;
 	//
 	// An instance of scap_evt to be used during the next call to sinsp::next().
 	// If non-null, sinsp::next will use this pointer instead of invoking scap_next().
@@ -1446,6 +1323,9 @@ public:
 	// This is related to m_replay_scap_evt, and is used to store the additional cpuid
 	// information of the replayed scap event.
 	uint16_t m_replay_scap_cpuid;
+	//
+	// A registry that managers the state tables of this inspector
+	std::shared_ptr<libsinsp::state::table_registry> m_table_registry;
 
 	bool m_inited;
 	static std::atomic<int> instance_count;

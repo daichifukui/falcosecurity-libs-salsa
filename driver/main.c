@@ -56,9 +56,12 @@ or GPL2.txt for full copies of the license.
 #include "ppm_events.h"
 #include "ppm.h"
 #include "ppm_tp.h"
-#if defined(CONFIG_IA32_EMULATION) && !defined(__NR_ia32_socketcall)
-#include "ppm_compat_unistd_32.h"
+
+#ifdef _HAS_SOCKETCALL
+#include "socketcall_to_syscall.h"
 #endif
+
+#define __NR_ia32_socketcall 102
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("the Falco authors");
@@ -86,6 +89,11 @@ MODULE_AUTHOR("the Falco authors");
 #define _PAGE_ENC 0
 #endif
 
+/* This is a workaround we use to exclude internal events (like drop_e/x)
+ * from the interesting tracepoint logic.
+ */
+#define INTERNAL_EVENTS KMOD_PROG_ATTACHED_MAX
+
 struct ppm_device {
 	dev_t dev;
 	struct cdev cdev;
@@ -94,8 +102,14 @@ struct ppm_device {
 
 struct event_data_t {
 	enum ppm_capture_category category;
-	int socketcall_syscall;
 	bool compat;
+
+	/* We need this when we preload syscall params */
+	bool extract_socketcall_params;
+	/* We save here the id of the socket call syscall.
+	 * we need to save it because it could be on 32 or 64 bits.
+	 */
+	int socketcall_syscall_id;
 
 	union {
 		struct {
@@ -136,17 +150,19 @@ struct event_data_t {
  */
 static int ppm_open(struct inode *inode, struct file *filp);
 static int ppm_release(struct inode *inode, struct file *filp);
-static int force_tp_set(u32 new_tp_set, u32 max_val);
+static int force_tp_set(struct ppm_consumer_t *consumer, u32 new_tp_set);
 static long ppm_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
 static int ppm_mmap(struct file *filp, struct vm_area_struct *vma);
 static int record_event_consumer(struct ppm_consumer_t *consumer,
-                                 enum ppm_event_type event_type,
+                                 ppm_event_code event_type,
                                  enum syscall_flags drop_flags,
                                  nanoseconds ns,
-                                 struct event_data_t *event_datap);
-static void record_event_all_consumers(enum ppm_event_type event_type,
+                                 struct event_data_t *event_datap,
+				 kmod_prog_codes tp_type);
+static void record_event_all_consumers(ppm_event_code event_type,
                                        enum syscall_flags drop_flags,
-                                       struct event_data_t *event_datap);
+                                       struct event_data_t *event_datap,
+				       kmod_prog_codes tp_type);
 static int init_ring_buffer(struct ppm_ring_buffer_context *ring, unsigned long buffer_bytes_dim);
 static void free_ring_buffer(struct ppm_ring_buffer_context *ring);
 static void reset_ring_buffer(struct ppm_ring_buffer_context *ring);
@@ -177,7 +193,8 @@ TRACEPOINT_PROBE(signal_deliver_probe, int sig, struct siginfo *info, struct k_s
 
 /* tracepoints `page_fault_user/kernel` don't exist on some architectures.*/
 #ifdef CAPTURE_PAGE_FAULTS
-TRACEPOINT_PROBE(page_fault_probe, unsigned long address, struct pt_regs *regs, unsigned long error_code);
+TRACEPOINT_PROBE(page_fault_user_probe, unsigned long address, struct pt_regs *regs, unsigned long error_code);
+TRACEPOINT_PROBE(page_fault_kern_probe, unsigned long address, struct pt_regs *regs, unsigned long error_code);
 #endif
 
 #ifdef CAPTURE_SCHED_PROC_FORK
@@ -206,9 +223,11 @@ static const struct file_operations g_ppm_fops = {
  * GLOBALS
  */
 #define DEFAULT_BUFFER_BYTES_DIM 8 * 1024 * 1024;
+
 LIST_HEAD(g_consumer_list);
 static DEFINE_MUTEX(g_consumer_mutex);
 static u32 g_tracepoints_attached; // list of attached tracepoints; bitmask using ppm_tp.h enum
+static u32 g_tracepoints_refs[KMOD_PROG_ATTACHED_MAX];
 static unsigned long g_buffer_bytes_dim = DEFAULT_BUFFER_BYTES_DIM; // dimension of a single per-CPU buffer in bytes.
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 static struct tracepoint *tp_sys_enter;
@@ -268,6 +287,7 @@ static inline nanoseconds ppm_nsecs(void)
 #endif
 }
 
+/* Fetches 6 arguments of the system call */
 inline void ppm_syscall_get_arguments(struct task_struct *task, struct pt_regs *regs, unsigned long *args)
 {
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0))
@@ -294,6 +314,27 @@ static void compat_unregister_trace(void *func, const char *probename, struct tr
 #else
 	tracepoint_probe_unregister(tp, func, NULL);
 #endif
+}
+
+static void set_consumer_tracepoints(struct ppm_consumer_t *consumer, u32 tp_set)
+{
+	int i;
+	int bits_processed;
+
+	vpr_info("consumer %p | requested tp set: %d\n", consumer->consumer_id, tp_set);
+	bits_processed = force_tp_set(consumer, tp_set);
+	for(i = 0; i < bits_processed; i++)
+	{
+		if (tp_set & (1 << i))
+		{
+			consumer->tracepoints_attached |= 1 << i;
+		}
+		else
+		{
+			consumer->tracepoints_attached &= ~(1 << i);
+		}
+	}
+	vpr_info("consumer %p | set tp set: %d\n", consumer->consumer_id, consumer->tracepoints_attached);
 }
 
 static struct ppm_consumer_t *ppm_find_consumer(struct task_struct *consumer_id)
@@ -327,6 +368,9 @@ static void check_remove_consumer(struct ppm_consumer_t *consumer, int remove_fr
 	if (open_rings == 0) {
 		pr_info("deallocating consumer %p\n", consumer->consumer_id);
 
+		// Clean up tracepoints references for this consumer
+		set_consumer_tracepoints(consumer, 0);
+
 		if (remove_from_list) {
 			list_del_rcu(&consumer->node);
 			synchronize_rcu();
@@ -349,7 +393,6 @@ static void check_remove_consumer(struct ppm_consumer_t *consumer, int remove_fr
 static int ppm_open(struct inode *inode, struct file *filp)
 {
 	int ret;
-	u32 val;
 	int in_list = false;
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	int ring_no = iminor(filp->f_path.dentry->d_inode);
@@ -395,8 +438,10 @@ static int ppm_open(struct inode *inode, struct file *filp)
 			goto cleanup_open;
 		}
 
+		consumer->id = num_consumers;
 		consumer->consumer_id = consumer_id;
 		consumer->buffer_bytes_dim = g_buffer_bytes_dim;
+		consumer->tracepoints_attached = 0; /* Start with no tracepoints */
 
 		/*
 		 * Initialize the ring buffers array
@@ -484,39 +529,23 @@ static int ppm_open(struct inode *inode, struct file *filp)
 	 * ring->preempt_count which will become < 0, leading to the complete loss of all the events for that CPU.
 	 */
 	consumer->dropping_mode = 0;
-	consumer->snaplen = RW_SNAPLEN;
+	consumer->snaplen = SNAPLEN;
 	consumer->sampling_ratio = 1;
 	consumer->sampling_interval = 0;
 	consumer->is_dropping = 0;
 	consumer->do_dynamic_snaplen = false;
+	consumer->drop_failed = false;
 	consumer->need_to_insert_drop_e = 0;
 	consumer->need_to_insert_drop_x = 0;
 	consumer->fullcapture_port_range_start = 0;
 	consumer->fullcapture_port_range_end = 0;
 	consumer->statsd_port = PPM_PORT_STATSD;
-	bitmap_fill(consumer->events_mask, PPM_EVENT_MAX); /* Enable all syscall to be passed to userspace */
+	bitmap_zero(consumer->syscalls_mask, SYSCALL_TABLE_SIZE); /* Start with no syscalls */
 	reset_ring_buffer(ring);
 	ring->open = true;
 
-	if (g_tracepoints_attached == 0) {
-		pr_info("starting capture\n");
-
-		/*
-		 * Enable the tracepoints
-		 */
-		val = (1 << TP_VAL_MAX) - 1;
-		ret = force_tp_set(val, TP_VAL_MAX);
-		if (ret != 0)
-		{
-			goto err_tp_set;
-		}
-	}
-
 	ret = 0;
 	goto cleanup_open;
-
-err_tp_set:
-	ring->open = false;
 
 err_init_ring_buffer:
 	check_remove_consumer(consumer, in_list);
@@ -529,7 +558,6 @@ cleanup_open:
 
 static int ppm_release(struct inode *inode, struct file *filp)
 {
-	int cpu;
 	int ret;
 	struct ppm_ring_buffer_context *ring;
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
@@ -562,8 +590,6 @@ static int ppm_release(struct inode *inode, struct file *filp)
 		goto cleanup_release;
 	}
 
-	ring->capture_enabled = false;
-
 	vpr_info("closing ring %d, consumer:%p evt:%llu, dr_buf:%llu, dr_buf_clone_fork_e:%llu, dr_buf_clone_fork_x:%llu, dr_buf_execve_e:%llu, dr_buf_execve_x:%llu, dr_buf_connect_e:%llu, dr_buf_connect_x:%llu, dr_buf_open_e:%llu, dr_buf_open_x:%llu, dr_buf_dir_file_e:%llu, dr_buf_dir_file_x:%llu, dr_buf_other_e:%llu, dr_buf_other_x:%llu, dr_pf:%llu, pr:%llu, cs:%llu\n",
 	       ring_no,
 	       consumer_id,
@@ -589,29 +615,6 @@ static int ppm_release(struct inode *inode, struct file *filp)
 
 	check_remove_consumer(consumer, true);
 
-	/*
-	 * The last closed device stops event collection
-	 */
-	if (list_empty(&g_consumer_list)) {
-		if (g_tracepoints_attached != 0) {
-			pr_info("no more consumers, stopping capture\n");
-
-			force_tp_set(0, TP_VAL_MAX);
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-			tracepoint_synchronize_unregister();
-#endif
-
-			/*
-			 * Reset tracepoint counter
-			 */
-			for_each_possible_cpu(cpu) {
-				per_cpu(g_n_tracepoint_hit, cpu) = 0;
-			}
-		} else {
-			ASSERT(false);
-		}
-	}
-
 	ret = 0;
 
 cleanup_release:
@@ -634,36 +637,59 @@ static int compat_set_tracepoint(void *func, const char *probename, struct trace
 	return ret;
 }
 
-static int force_tp_set(u32 new_tp_set, u32 max_val)
+static int force_tp_set(struct ppm_consumer_t *consumer, u32 new_tp_set)
 {
 	u32 idx;
 	u32 new_val;
 	u32 curr_val;
-	int ret = 0;
+	int cpu;
+	int ret;
 
-	if (new_tp_set == g_tracepoints_attached)
-	{
-		// ok already equal
-		return ret;
-	}
-
-	for(idx = 0; idx < max_val && ret == 0; idx++)
+	ret = 0;
+	for(idx = 0; idx < KMOD_PROG_ATTACHED_MAX && ret == 0; idx++)
 	{
 		new_val = new_tp_set & (1 << idx);
 		curr_val = g_tracepoints_attached & (1 << idx);
+
 		if(new_val == curr_val)
 		{
-			// no change needed
+			if (new_val)
+			{
+				// If enable is requested, set ref bit
+				g_tracepoints_refs[idx] |= 1 << consumer->id;
+			}
+			else
+			{
+				// If disable is requested, unset ref bit
+				g_tracepoints_refs[idx] &= ~(1 << consumer->id);
+			}
+			// no change needed, we just update the refs for the consumer
+			continue;
+		}
+
+		if (new_val && g_tracepoints_refs[idx] != 0)
+		{
+			// we are not the first to request this tp;
+			// set ref bit and continue
+			g_tracepoints_refs[idx] |= 1 << consumer->id;
+			continue;
+		}
+
+		if (!new_val && g_tracepoints_refs[idx] != (1 << consumer->id))
+		{
+			// we are not the last to unrequest this tp;
+			// unset ref bit and continue
+			g_tracepoints_refs[idx] &= ~(1 << consumer->id);
 			continue;
 		}
 
 		switch(idx)
 		{
-		case SYS_ENTER:
+		case KMOD_PROG_SYS_ENTER:
 			if(new_val)
 			{
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-				ret = compat_register_trace(syscall_enter_probe, tp_names[idx], tp_sys_enter);
+				ret = compat_register_trace(syscall_enter_probe, kmod_prog_names[idx], tp_sys_enter);
 #else
 				ret = register_trace_syscall_enter(syscall_enter_probe);
 #endif
@@ -671,17 +697,17 @@ static int force_tp_set(u32 new_tp_set, u32 max_val)
 			else
 			{
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-				compat_unregister_trace(syscall_enter_probe, tp_names[idx], tp_sys_enter);
+				compat_unregister_trace(syscall_enter_probe, kmod_prog_names[idx], tp_sys_enter);
 #else
 				unregister_trace_syscall_enter(syscall_enter_probe);
 #endif
 			}
 			break;
-		case SYS_EXIT:
+		case KMOD_PROG_SYS_EXIT:
 			if(new_val)
 			{
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-				ret = compat_register_trace(syscall_exit_probe, tp_names[idx], tp_sys_exit);
+				ret = compat_register_trace(syscall_exit_probe, kmod_prog_names[idx], tp_sys_exit);
 #else
 				ret = register_trace_syscall_exit(syscall_exit_probe);
 #endif
@@ -689,47 +715,47 @@ static int force_tp_set(u32 new_tp_set, u32 max_val)
 			else
 			{
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-				compat_unregister_trace(syscall_exit_probe, tp_names[idx], tp_sys_exit);
+				compat_unregister_trace(syscall_exit_probe, kmod_prog_names[idx], tp_sys_exit);
 #else
 				unregister_trace_syscall_exit(syscall_exit_probe);
 #endif
 			}
 			break;
-		case SCHED_PROC_EXIT:
-			ret = compat_set_tracepoint(syscall_procexit_probe, tp_names[idx], tp_sched_process_exit, new_val);
+		case KMOD_PROG_SCHED_PROC_EXIT:
+			ret = compat_set_tracepoint(syscall_procexit_probe, kmod_prog_names[idx], tp_sched_process_exit, new_val);
 			break;
 #ifdef CAPTURE_CONTEXT_SWITCHES
-		case SCHED_SWITCH:
-			ret = compat_set_tracepoint(sched_switch_probe, tp_names[idx], tp_sched_switch, new_val);
+		case KMOD_PROG_SCHED_SWITCH:
+			ret = compat_set_tracepoint(sched_switch_probe, kmod_prog_names[idx], tp_sched_switch, new_val);
 			break;
 #endif
 #ifdef CAPTURE_PAGE_FAULTS
-		case PAGE_FAULT_USER:
+		case KMOD_PROG_PAGE_FAULT_USER:
 			if (!g_fault_tracepoint_disabled)
 			{
-				ret = compat_set_tracepoint(page_fault_probe, tp_names[idx], tp_page_fault_user, new_val);
+				ret = compat_set_tracepoint(page_fault_user_probe, kmod_prog_names[idx], tp_page_fault_user, new_val);
 			}
 			break;
-		case PAGE_FAULT_KERN:
+		case KMOD_PROG_PAGE_FAULT_KERNEL:
 			if (!g_fault_tracepoint_disabled)
 			{
-				ret = compat_set_tracepoint(page_fault_probe, tp_names[idx], tp_page_fault_kernel, new_val);
+				ret = compat_set_tracepoint(page_fault_kern_probe, kmod_prog_names[idx], tp_page_fault_kernel, new_val);
 			}
 			break;
 #endif
 #ifdef CAPTURE_SIGNAL_DELIVERIES
-		case SIGNAL_DELIVER:
-			ret = compat_set_tracepoint(signal_deliver_probe, tp_names[idx], tp_signal_deliver, new_val);
+		case KMOD_PROG_SIGNAL_DELIVER:
+			ret = compat_set_tracepoint(signal_deliver_probe, kmod_prog_names[idx], tp_signal_deliver, new_val);
 			break;
 #endif
 #ifdef CAPTURE_SCHED_PROC_FORK
-		case SCHED_PROC_FORK:
-			ret = compat_set_tracepoint(sched_proc_fork_probe, tp_names[idx], tp_sched_proc_fork, new_val);
+		case KMOD_PROG_SCHED_PROC_FORK:
+			ret = compat_set_tracepoint(sched_proc_fork_probe, kmod_prog_names[idx], tp_sched_proc_fork, new_val);
 			break;
 #endif
 #ifdef CAPTURE_SCHED_PROC_EXEC
-		case SCHED_PROC_EXEC:
-			ret = compat_set_tracepoint(sched_proc_exec_probe, tp_names[idx], tp_sched_proc_exec, new_val);
+		case KMOD_PROG_SCHED_PROC_EXEC:
+			ret = compat_set_tracepoint(sched_proc_exec_probe, kmod_prog_names[idx], tp_sched_proc_exec, new_val);
 			break;
 #endif
 		default:
@@ -737,38 +763,32 @@ static int force_tp_set(u32 new_tp_set, u32 max_val)
 			break;
 		}
 
-		if (new_val)
+		if (ret == 0)
 		{
-			if (ret == 0)
-			{
-				g_tracepoints_attached |= 1 << idx;
-			}
-			else
-			{
-				pr_err("can't attach the %s tracepoint\n", tp_names[idx]);
-			}
+			g_tracepoints_attached ^= (1 << idx);
+			g_tracepoints_refs[idx] ^= (1 << consumer->id);
 		}
 		else
 		{
-			if (ret == 0)
-			{
-				g_tracepoints_attached &= ~(1 << idx);
-			}
-			else
-			{
-				pr_err("can't detach the %s tracepoint\n", tp_names[idx]);
-			}
+			pr_err("can't %s the %s tracepoint\n", new_val ? "attach" : "detach", kmod_prog_names[idx]);
 		}
 	}
 
-	if (ret != 0)
+	if (g_tracepoints_attached == 0)
 	{
-		// Error: reset first idx-1 bits to 0.
-		// This means that we are requesting to unregister first
-		// idx-1 tracepoints, that are the succedeed ones before the error.
-		force_tp_set(0, idx - 1);
+#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
+		tracepoint_synchronize_unregister();
+#endif
+
+		/*
+		 * Reset tracepoint counter
+		 */
+		for_each_possible_cpu(cpu)
+		{
+			per_cpu(g_n_tracepoint_hit, cpu) = 0;
+		}
 	}
-	return ret;
+	return idx;
 }
 
 static long ppm_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
@@ -931,69 +951,13 @@ cleanup_ioctl_procinfo:
 	}
 
 	switch (cmd) {
-	case PPM_IOCTL_DISABLE_CAPTURE:
-	{
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-		int ring_no = iminor(filp->f_path.dentry->d_inode);
-#else
-		int ring_no = iminor(filp->f_dentry->d_inode);
-#endif
-		struct ppm_ring_buffer_context *ring = per_cpu_ptr(consumer->ring_buffers, ring_no);
-
-		if (!ring) {
-			ASSERT(false);
-			ret = -ENODEV;
-			goto cleanup_ioctl;
-		}
-
-		ring->capture_enabled = false;
-
-		vpr_info("PPM_IOCTL_DISABLE_CAPTURE for ring %d, consumer %p\n", ring_no, consumer_id);
-
-		ret = 0;
-		goto cleanup_ioctl;
-	}
-	case PPM_IOCTL_ENABLE_CAPTURE:
-	{
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-		int ring_no = iminor(filp->f_path.dentry->d_inode);
-#else
-		int ring_no = iminor(filp->f_dentry->d_inode);
-#endif
-		struct ppm_ring_buffer_context *ring = per_cpu_ptr(consumer->ring_buffers, ring_no);
-
-		if (!ring) {
-			ASSERT(false);
-			ret = -ENODEV;
-			goto cleanup_ioctl;
-		}
-
-		ring->capture_enabled = true;
-
-		vpr_info("PPM_IOCTL_ENABLE_CAPTURE for ring %d, consumer %p\n", ring_no, consumer_id);
-
-		ret = 0;
-		goto cleanup_ioctl;
-	}
 	case PPM_IOCTL_DISABLE_DROPPING_MODE:
 	{
-		struct event_data_t event_data;
-
 		vpr_info("PPM_IOCTL_DISABLE_DROPPING_MODE, consumer %p\n", consumer_id);
 
 		consumer->dropping_mode = 0;
 		consumer->sampling_interval = 1000000000;
 		consumer->sampling_ratio = 1;
-
-		/*
-		 * Push an event into the ring buffer so that the user can know that dropping
-		 * mode has been disabled
-		 */
-		event_data.category = PPMC_CONTEXT_SWITCH;
-		event_data.event_info.context_data.sched_prev = (void *)DEI_DISABLE_DROPPING;
-		event_data.event_info.context_data.sched_next = (void *)0;
-
-		record_event_consumer(consumer, PPME_SCAPEVENT_E, UF_NEVER_DROP, ppm_nsecs(), &event_data);
 
 		ret = 0;
 		goto cleanup_ioctl;
@@ -1035,7 +999,7 @@ cleanup_ioctl_procinfo:
 		vpr_info("PPM_IOCTL_SET_SNAPLEN, consumer %p\n", consumer_id);
 		new_snaplen = (u32)arg;
 
-		if (new_snaplen > RW_MAX_SNAPLEN) {
+		if (new_snaplen > SNAPLEN_MAX) {
 			pr_err("invalid snaplen %u\n", new_snaplen);
 			ret = -EINVAL;
 			goto cleanup_ioctl;
@@ -1073,49 +1037,36 @@ cleanup_ioctl_procinfo:
 		ret = 0;
 		goto cleanup_ioctl;
 	}
-	case PPM_IOCTL_MASK_ZERO_EVENTS:
+	case PPM_IOCTL_ENABLE_SYSCALL:
 	{
-		vpr_info("PPM_IOCTL_MASK_ZERO_EVENTS, consumer %p\n", consumer_id);
+		u32 syscall_to_set = (u32)arg - SYSCALL_TABLE_ID0;
 
-		bitmap_zero(consumer->events_mask, PPM_EVENT_MAX);
+		vpr_info("PPM_IOCTL_ENABLE_SYSCALL (%u), consumer %p\n", syscall_to_set, consumer_id);
 
-		/* Used for dropping events so they must stay on */
-		set_bit(PPME_DROP_E, consumer->events_mask);
-		set_bit(PPME_DROP_X, consumer->events_mask);
-
-		ret = 0;
-		goto cleanup_ioctl;
-	}
-	case PPM_IOCTL_MASK_SET_EVENT:
-	{
-		u32 syscall_to_set = (u32)arg;
-
-		vpr_info("PPM_IOCTL_MASK_SET_EVENT (%u), consumer %p\n", syscall_to_set, consumer_id);
-
-		if (syscall_to_set >= PPM_EVENT_MAX) {
+		if (syscall_to_set >= SYSCALL_TABLE_SIZE) {
 			pr_err("invalid syscall %u\n", syscall_to_set);
 			ret = -EINVAL;
 			goto cleanup_ioctl;
 		}
 
-		set_bit(syscall_to_set, consumer->events_mask);
+		set_bit(syscall_to_set, consumer->syscalls_mask);
 
 		ret = 0;
 		goto cleanup_ioctl;
 	}
-	case PPM_IOCTL_MASK_UNSET_EVENT:
+	case PPM_IOCTL_DISABLE_SYSCALL:
 	{
-		u32 syscall_to_unset = (u32)arg;
+		u32 syscall_to_unset = (u32)arg - SYSCALL_TABLE_ID0;
 
-		vpr_info("PPM_IOCTL_MASK_UNSET_EVENT (%u), consumer %p\n", syscall_to_unset, consumer_id);
+		vpr_info("PPM_IOCTL_DISABLE_SYSCALL (%u), consumer %p\n", syscall_to_unset, consumer_id);
 
-		if (syscall_to_unset >= PPM_EVENT_MAX) {
+		if (syscall_to_unset >= SYSCALL_TABLE_SIZE) {
 			pr_err("invalid syscall %u\n", syscall_to_unset);
 			ret = -EINVAL;
 			goto cleanup_ioctl;
 		}
 
-		clear_bit(syscall_to_unset, consumer->events_mask);
+		clear_bit(syscall_to_unset, consumer->syscalls_mask);
 
 		ret = 0;
 		goto cleanup_ioctl;
@@ -1190,9 +1141,46 @@ cleanup_ioctl_procinfo:
 		ret = 0;
 		goto cleanup_ioctl;
 	}
-	case PPM_IOCTL_MANAGE_TP:
+	case PPM_IOCTL_ENABLE_TP:
 	{
-		ret = force_tp_set((u32)arg, TP_VAL_MAX);
+		u32 new_tp_set;
+		if ((u32)arg >= KMOD_PROG_ATTACHED_MAX) {
+			pr_err("invalid tp %u\n", (u32)arg);
+			ret = -EINVAL;
+			goto cleanup_ioctl;
+		}
+		new_tp_set = consumer->tracepoints_attached;
+		new_tp_set |= 1 << (u32)arg;
+		set_consumer_tracepoints(consumer, new_tp_set);
+		ret = 0;
+		goto cleanup_ioctl;
+	}
+	case PPM_IOCTL_DISABLE_TP:
+	{
+		u32 new_tp_set;
+		if ((u32)arg >= KMOD_PROG_ATTACHED_MAX) {
+			pr_err("invalid tp %u\n", (u32)arg);
+			ret = -EINVAL;
+			goto cleanup_ioctl;
+		}
+		new_tp_set = consumer->tracepoints_attached;
+		new_tp_set &= ~(1 << (u32)arg);
+		set_consumer_tracepoints(consumer, new_tp_set);
+		ret = 0;
+		goto cleanup_ioctl;
+	}
+	case PPM_IOCTL_DISABLE_DROPFAILED:
+	{
+		consumer->drop_failed = false;
+
+		ret = 0;
+		goto cleanup_ioctl;
+	}
+	case PPM_IOCTL_ENABLE_DROPFAILED:
+	{
+		consumer->drop_failed = true;
+
+		ret = 0;
 		goto cleanup_ioctl;
 	}
 	default:
@@ -1380,93 +1368,63 @@ static const unsigned char compat_nas[21] = {
 
 
 #ifdef _HAS_SOCKETCALL
-static enum ppm_event_type parse_socketcall(struct event_filler_arguments *filler_args, struct pt_regs *regs)
+/* This method is just a pass-through to avoid exporting 
+ * `ppm_syscall_get_arguments` outside of `main.c`
+ */
+static long convert_network_syscalls(struct pt_regs *regs, bool* is_syscall_return)
 {
+	/* Here we extract just the first parameter of the socket call */
 	unsigned long __user args[6] = {};
-	unsigned long __user *scargs;
-	int socketcall_id;
 	ppm_syscall_get_arguments(current, regs, args);
-	socketcall_id = args[0];
-	scargs = (unsigned long __user *)args[1];
 
-	if (unlikely(socketcall_id < SYS_SOCKET ||
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0)
-		socketcall_id > SYS_SENDMMSG))
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 33)
-		socketcall_id > SYS_RECVMMSG))
-#else
-		socketcall_id > SYS_ACCEPT4))
-#endif
-		return PPME_GENERIC_E;
+	/* args[0] is the specific socket call code */
+	return socketcall_code_to_syscall_code(args[0], is_syscall_return);
+}
+
+static int load_socketcall_params(struct event_filler_arguments *filler_args)
+{
+	unsigned long __user original_socketcall_args[6] = {};
+	unsigned long __user pointer_real_args = 0;
+	int socketcall_id;
+	ppm_syscall_get_arguments(current, filler_args->regs, original_socketcall_args);
+	socketcall_id = original_socketcall_args[0];
+	pointer_real_args = original_socketcall_args[1];
 
 #ifdef CONFIG_COMPAT
-	if (unlikely(filler_args->compat)) {
+	if (unlikely(filler_args->compat))
+	{
 		compat_ulong_t socketcall_args32[6];
 		int j;
 
-		if (unlikely(ppm_copy_from_user(socketcall_args32, compat_ptr(args[1]), compat_nas[socketcall_id])))
-			return PPME_GENERIC_E;
+		if (unlikely(ppm_copy_from_user(socketcall_args32, compat_ptr((compat_uptr_t)pointer_real_args), compat_nas[socketcall_id])))
+			return -1;
 		for (j = 0; j < 6; ++j)
-			filler_args->socketcall_args[j] = (unsigned long)socketcall_args32[j];
-	} else {
+			filler_args->args[j] = (unsigned long)socketcall_args32[j];
+	}
+	else
+	{
 #endif
-		if (unlikely(ppm_copy_from_user(filler_args->socketcall_args, scargs, nas[socketcall_id])))
-			return PPME_GENERIC_E;
+		if (unlikely(ppm_copy_from_user(filler_args->args, (unsigned long __user*)pointer_real_args, nas[socketcall_id])))
+			return -1;
 #ifdef CONFIG_COMPAT
 	}
 #endif
-
-	switch (socketcall_id) {
-	case SYS_SOCKET:
-		return PPME_SOCKET_SOCKET_E;
-	case SYS_BIND:
-		return PPME_SOCKET_BIND_E;
-	case SYS_CONNECT:
-		return PPME_SOCKET_CONNECT_E;
-	case SYS_LISTEN:
-		return PPME_SOCKET_LISTEN_E;
-	case SYS_ACCEPT:
-		return PPME_SOCKET_ACCEPT_5_E;
-	case SYS_GETSOCKNAME:
-		return PPME_SOCKET_GETSOCKNAME_E;
-	case SYS_GETPEERNAME:
-		return PPME_SOCKET_GETPEERNAME_E;
-	case SYS_SOCKETPAIR:
-		return PPME_SOCKET_SOCKETPAIR_E;
-	case SYS_SEND:
-		return PPME_SOCKET_SEND_E;
-	case SYS_SENDTO:
-		return PPME_SOCKET_SENDTO_E;
-	case SYS_RECV:
-		return PPME_SOCKET_RECV_E;
-	case SYS_RECVFROM:
-		return PPME_SOCKET_RECVFROM_E;
-	case SYS_SHUTDOWN:
-		return PPME_SOCKET_SHUTDOWN_E;
-	case SYS_SETSOCKOPT:
-		return PPME_SOCKET_SETSOCKOPT_E;
-	case SYS_GETSOCKOPT:
-		return PPME_SOCKET_GETSOCKOPT_E;
-	case SYS_SENDMSG:
-		return PPME_SOCKET_SENDMSG_E;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0)
-	case SYS_SENDMMSG:
-		return PPME_SOCKET_SENDMMSG_E;
-#endif
-	case SYS_RECVMSG:
-		return PPME_SOCKET_RECVMSG_E;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 33)
-	case SYS_RECVMMSG:
-		return PPME_SOCKET_RECVMMSG_E;
-#endif
-	case SYS_ACCEPT4:
-		return PPME_SOCKET_ACCEPT4_5_E;
-	default:
-		ASSERT(false);
-		return PPME_GENERIC_E;
-	}
+	return 0;
 }
+
 #endif /* _HAS_SOCKETCALL */
+
+static int preload_params(struct event_filler_arguments *filler_args, bool extract_socketcall_params)
+{
+#ifdef _HAS_SOCKETCALL
+	if (extract_socketcall_params)
+	{
+		return load_socketcall_params(filler_args);
+	}
+#endif
+	ppm_syscall_get_arguments(current, filler_args->regs, filler_args->args);
+	return 0;
+}
 
 static inline void record_drop_e(struct ppm_consumer_t *consumer,
                                  nanoseconds ns,
@@ -1474,7 +1432,7 @@ static inline void record_drop_e(struct ppm_consumer_t *consumer,
 {
 	struct event_data_t event_data = {0};
 
-	if (record_event_consumer(consumer, PPME_DROP_E, UF_NEVER_DROP, ns, &event_data) == 0) {
+	if (record_event_consumer(consumer, PPME_DROP_E, UF_NEVER_DROP, ns, &event_data, INTERNAL_EVENTS) == 0) {
 		consumer->need_to_insert_drop_e = 1;
 	} else {
 		if (consumer->need_to_insert_drop_e == 1 && !(drop_flags & UF_ATOMIC)) {
@@ -1485,7 +1443,7 @@ static inline void record_drop_e(struct ppm_consumer_t *consumer,
 	}
 }
 
-static inline void drops_buffer_syscall_categories_counters(enum ppm_event_type event_type,
+static inline void drops_buffer_syscall_categories_counters(ppm_event_code event_type,
 				    struct ppm_ring_buffer_info *ring_info)
 {
 	switch (event_type) {
@@ -1502,6 +1460,10 @@ static inline void drops_buffer_syscall_categories_counters(enum ppm_event_type 
 	case PPME_SYSCALL_CHMOD_E:
 	case PPME_SYSCALL_FCHMOD_E:
 	case PPME_SYSCALL_FCHMODAT_E:
+	case PPME_SYSCALL_CHOWN_E:
+	case PPME_SYSCALL_LCHOWN_E:
+	case PPME_SYSCALL_FCHOWN_E:
+	case PPME_SYSCALL_FCHOWNAT_E:
 	case PPME_SYSCALL_LINK_E:
 	case PPME_SYSCALL_LINK_2_E:
 	case PPME_SYSCALL_LINKAT_E:
@@ -1511,6 +1473,8 @@ static inline void drops_buffer_syscall_categories_counters(enum ppm_event_type 
 	case PPME_SYSCALL_MKDIRAT_E:
 	case PPME_SYSCALL_MOUNT_E:
 	case PPME_SYSCALL_UMOUNT_E:
+	case PPME_SYSCALL_UMOUNT_1_E:
+	case PPME_SYSCALL_UMOUNT2_E:
 	case PPME_SYSCALL_RENAME_E:
 	case PPME_SYSCALL_RENAMEAT_E:
 	case PPME_SYSCALL_RENAMEAT2_E:
@@ -1568,6 +1532,10 @@ static inline void drops_buffer_syscall_categories_counters(enum ppm_event_type 
 	case PPME_SYSCALL_CHMOD_X:
 	case PPME_SYSCALL_FCHMOD_X:
 	case PPME_SYSCALL_FCHMODAT_X:
+	case PPME_SYSCALL_CHOWN_X:
+	case PPME_SYSCALL_LCHOWN_X:
+	case PPME_SYSCALL_FCHOWN_X:
+	case PPME_SYSCALL_FCHOWNAT_X:
 	case PPME_SYSCALL_LINK_X:
 	case PPME_SYSCALL_LINK_2_X:
 	case PPME_SYSCALL_LINKAT_X:
@@ -1577,6 +1545,8 @@ static inline void drops_buffer_syscall_categories_counters(enum ppm_event_type 
 	case PPME_SYSCALL_MKDIRAT_X:
 	case PPME_SYSCALL_MOUNT_X:
 	case PPME_SYSCALL_UMOUNT_X:
+	case PPME_SYSCALL_UMOUNT_1_X:
+	case PPME_SYSCALL_UMOUNT2_X:
 	case PPME_SYSCALL_RENAME_X:
 	case PPME_SYSCALL_RENAMEAT_X:
 	case PPME_SYSCALL_RENAMEAT2_X:
@@ -1632,7 +1602,7 @@ static inline void record_drop_x(struct ppm_consumer_t *consumer,
 {
 	struct event_data_t event_data = {0};
 
-	if (record_event_consumer(consumer, PPME_DROP_X, UF_NEVER_DROP, ns, &event_data) == 0) {
+	if (record_event_consumer(consumer, PPME_DROP_X, UF_NEVER_DROP, ns, &event_data, INTERNAL_EVENTS) == 0) {
 		consumer->need_to_insert_drop_x = 1;
 	} else {
 		if (consumer->need_to_insert_drop_x == 1 && !(drop_flags & UF_ATOMIC)) {
@@ -1644,7 +1614,7 @@ static inline void record_drop_x(struct ppm_consumer_t *consumer,
 }
 
 // Return 1 if the event should be dropped, else 0
-static inline int drop_nostate_event(enum ppm_event_type event_type,
+static inline int drop_nostate_event(ppm_event_code event_type,
 				     struct pt_regs *regs)
 {
 	unsigned long args[6] = {};
@@ -1707,7 +1677,7 @@ static inline int drop_nostate_event(enum ppm_event_type event_type,
 
 // Return 1 if the event should be dropped, else 0
 static inline int drop_event(struct ppm_consumer_t *consumer,
-			     enum ppm_event_type event_type,
+			     ppm_event_code event_type,
 			     enum syscall_flags drop_flags,
 			     nanoseconds ns,
 			     struct pt_regs *regs)
@@ -1752,16 +1722,17 @@ static inline int drop_event(struct ppm_consumer_t *consumer,
 	return 0;
 }
 
-static void record_event_all_consumers(enum ppm_event_type event_type,
+static void record_event_all_consumers(ppm_event_code event_type,
 	enum syscall_flags drop_flags,
-	struct event_data_t *event_datap)
+	struct event_data_t *event_datap,
+				       kmod_prog_codes tp_type)
 {
 	struct ppm_consumer_t *consumer;
 	nanoseconds ns = ppm_nsecs();
 
 	rcu_read_lock();
 	list_for_each_entry_rcu(consumer, &g_consumer_list, node) {
-		record_event_consumer(consumer, event_type, drop_flags, ns, event_datap);
+		record_event_consumer(consumer, event_type, drop_flags, ns, event_datap, tp_type);
 	}
 	rcu_read_unlock();
 }
@@ -1770,10 +1741,11 @@ static void record_event_all_consumers(enum ppm_event_type event_type,
  * Returns 0 if the event is dropped
  */
 static int record_event_consumer(struct ppm_consumer_t *consumer,
-	enum ppm_event_type event_type,
+	ppm_event_code event_type,
 	enum syscall_flags drop_flags,
 	nanoseconds ns,
-	struct event_data_t *event_datap)
+	struct event_data_t *event_datap,
+				 kmod_prog_codes tp_type)
 {
 	int res = 0;
 	size_t event_size = 0;
@@ -1789,9 +1761,61 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 	int drop = 1;
 	int32_t cbres = PPM_SUCCESS;
 	int cpu;
+	long table_index;
+	int64_t retval;
 
-	if (!test_bit(event_type, consumer->events_mask))
+	if (tp_type < INTERNAL_EVENTS && !(consumer->tracepoints_attached & (1 << tp_type)))
+	{
 		return res;
+	}
+
+	// Check if syscall is interesting for the consumer
+	if (event_datap->category == PPMC_SYSCALL)
+	{
+		/* Please note:
+		 * Right now we don't support the simple consumer on 32 bits.
+		 *
+		 * Please note:
+		 * If we have a syscall code equal to socketcall_id
+		 * there are 2 possible cases:
+		 * 
+		 * 1. The user provided the wrong socket call code.
+		 *    In this case we send a generic event to userspace.
+		 * 2. The socket call code is defined but the corresponding
+		 *    syscall call is not defined in the system.
+		 *    In this case we send the right syscall event.
+		 * 
+		 * In both cases we cannot use the simple consumer to filter out
+		 * specific events we can only keep or drop all of them.
+		 * If the socket call syscall is set as interesting we keep all
+		 * these events (specific ones + generic ones), otherwise we 
+		 * drop all of them.
+		 */
+		table_index = event_datap->event_info.syscall_data.id - SYSCALL_TABLE_ID0;
+		if(!event_datap->compat && !test_bit(table_index, consumer->syscalls_mask))
+		{
+			return res;
+		}
+
+		if (tp_type == KMOD_PROG_SYS_EXIT && consumer->drop_failed)
+		{
+			retval = (int64_t)syscall_get_return_value(current, event_datap->event_info.syscall_data.regs);
+			if (retval < 0)
+			{
+				return res;
+			}
+		}
+
+		args.regs = event_datap->event_info.syscall_data.regs;
+		args.syscall_id = event_datap->event_info.syscall_data.id;
+		args.cur_g_syscall_table = event_datap->event_info.syscall_data.cur_g_syscall_table;
+		args.compat = event_datap->compat;
+		/* If the syscall is interesting we need to preload params */
+		if(unlikely(preload_params(&args, event_datap->extract_socketcall_params) == -1))
+		{
+			return res;
+		}
+	}
 
 	if (event_type != PPME_DROP_E && event_type != PPME_DROP_X) {
 		if (consumer->need_to_insert_drop_e == 1)
@@ -1815,11 +1839,6 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 	ASSERT(ring);
 
 	ring_info = ring->info;
-	if (!ring->capture_enabled) {
-		put_cpu();
-		return res;
-	}
-
 	ring_info->n_evts++;
 	if (event_datap->category == PPMC_CONTEXT_SWITCH && event_datap->event_info.context_data.sched_prev != NULL) {
 		if (event_type != PPME_SCAPEVENT_E && event_type != PPME_CPU_HOTPLUG_E) {
@@ -1873,37 +1892,6 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 	ASSERT(head <= consumer->buffer_bytes_dim);
 	ASSERT(delta_from_end < consumer->buffer_bytes_dim + (2 * PAGE_SIZE));
 	ASSERT(delta_from_end > (2 * PAGE_SIZE) - 1);
-#ifdef _HAS_SOCKETCALL
-	/*
-	 * If this is a socketcall system call, determine the correct event type
-	 * by parsing the arguments and patch event_type accordingly
-	 * A bit of explanation: most linux architectures don't have a separate
-	 * syscall for each of the socket functions (bind, connect...). Instead,
-	 * the socket functions are aggregated into a single syscall, called
-	 * socketcall. The first socketcall argument is the call type, while the
-	 * second argument contains a pointer to the arguments of the original
-	 * call. I guess this was done to reduce the number of syscalls...
-	 */
-	if (event_datap->category == PPMC_SYSCALL && event_datap->event_info.syscall_data.regs && event_datap->event_info.syscall_data.id == event_datap->socketcall_syscall) {
-		enum ppm_event_type tet;
-
-		args.is_socketcall = true;
-		args.compat = event_datap->compat;
-		tet = parse_socketcall(&args, event_datap->event_info.syscall_data.regs);
-
-		if (event_type == PPME_GENERIC_E)
-			event_type = tet;
-		else
-			event_type = tet + 1;
-
-	} else {
-		args.is_socketcall = false;
-		args.compat = false;
-	}
-
-	args.socketcall_syscall = event_datap->socketcall_syscall;
-#endif
-
 	ASSERT(event_type < PPM_EVENT_MAX);
 
 	/*
@@ -1941,12 +1929,8 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 		args.buffer_size = min(freespace, delta_from_end) - sizeof(struct ppm_evt_hdr); /* freespace is guaranteed to be bigger than sizeof(struct ppm_evt_hdr) */
 		args.event_type = event_type;
 
-		if (event_datap->category == PPMC_SYSCALL) {
-			args.regs = event_datap->event_info.syscall_data.regs;
-			args.syscall_id = event_datap->event_info.syscall_data.id;
-			args.cur_g_syscall_table = event_datap->event_info.syscall_data.cur_g_syscall_table;
-			args.compat = event_datap->compat;
-		} else {
+		if(event_datap->category != PPMC_SYSCALL)
+		{
 			args.regs = NULL;
 			args.syscall_id = -1;
 			args.cur_g_syscall_table = NULL;
@@ -2152,13 +2136,30 @@ static inline void g_n_tracepoint_hit_inc(void)
 
 TRACEPOINT_PROBE(syscall_enter_probe, struct pt_regs *regs, long id)
 {
-	long table_index;
-	const struct syscall_evt_pair *cur_g_syscall_table = g_syscall_table;
-	bool compat = false;
+	struct event_data_t event_data = {};
+	struct syscall_evt_pair event_pair = {};
+	long table_index = 0;
+
+	/* Just to be extra-safe */
+	if(id < 0)
+	{
+		return;
+	}
+
+	event_data.category = PPMC_SYSCALL;
+	event_data.event_info.syscall_data.regs = regs;
+	event_data.socketcall_syscall_id = -1;
+	event_data.extract_socketcall_params = false;
+
+	/* This could be overwritten if we are in a socket call */
+	event_data.event_info.syscall_data.id = id;
+
+	/* By default we are on 64 bit */
+	event_data.event_info.syscall_data.cur_g_syscall_table = g_syscall_table;
+	event_data.compat = false;
+
 #ifdef __NR_socketcall
-	int socketcall_syscall = __NR_socketcall;
-#else
-	int socketcall_syscall = -1;
+	event_data.socketcall_syscall_id = __NR_socketcall;
 #endif
 
 #if defined(CONFIG_X86_64) && defined(CONFIG_IA32_EMULATION)
@@ -2171,59 +2172,125 @@ TRACEPOINT_PROBE(syscall_enter_probe, struct pt_regs *regs, long id)
 #else
 	if (unlikely(task_thread_info(current)->status & TS_COMPAT)) {
 #endif
-		cur_g_syscall_table = g_syscall_ia32_table;
-		socketcall_syscall = __NR_ia32_socketcall;
-		compat = true;
+		event_data.event_info.syscall_data.cur_g_syscall_table = g_syscall_ia32_table;
+		event_data.compat = true;
+		event_data.socketcall_syscall_id = __NR_ia32_socketcall;
 	}
 #endif
 
 	g_n_tracepoint_hit_inc();
 
-	table_index = id - SYSCALL_TABLE_ID0;
-	if (likely(table_index >= 0 && table_index < SYSCALL_TABLE_SIZE)) {
-		struct event_data_t event_data;
-		int used = cur_g_syscall_table[table_index].flags & UF_USED;
-		enum syscall_flags drop_flags = cur_g_syscall_table[table_index].flags;
-		enum ppm_event_type type;
-
 #ifdef _HAS_SOCKETCALL
-		if (id == socketcall_syscall) {
-			used = true;
-			drop_flags = UF_NEVER_DROP;
-			type = PPME_GENERIC_E;
-		} else
-			type = cur_g_syscall_table[table_index].enter_event_type;
-#else
-		type = cur_g_syscall_table[table_index].enter_event_type;
+	if(event_data.event_info.syscall_data.id == event_data.socketcall_syscall_id)
+	{
+		bool is_syscall_return;
+		int return_code = convert_network_syscalls(regs, &is_syscall_return);
+
+		/* If the return code is not the generic event we will need to extract parameters
+		 * with the socket call mechanism.
+		 */
+		event_data.extract_socketcall_params = true;
+
+		/* If we return an event code, it means we need to call directly `record_event_all_consumers`
+		 * Please note that in this case the syscall id is always `__NR_socketcall`
+		 */
+		if(!is_syscall_return)
+		{
+			/* The user provided a wrong code, we will send a generic event, 
+			 * no need for socket call arguments extraction logic.
+			 */
+			if(return_code == PPME_GENERIC_E)
+			{
+				event_data.extract_socketcall_params = false;
+			}
+			record_event_all_consumers(return_code, return_code == PPME_GENERIC_E ? UF_ALWAYS_DROP : UF_USED, &event_data, KMOD_PROG_SYS_ENTER);
+			return;
+		}
+
+		/* If we return a syscall id we just set it */
+		event_data.event_info.syscall_data.id = return_code;
+	}
 #endif
 
-		event_data.category = PPMC_SYSCALL;
-		event_data.event_info.syscall_data.regs = regs;
-		event_data.event_info.syscall_data.id = id;
-		event_data.event_info.syscall_data.cur_g_syscall_table = cur_g_syscall_table;
-		event_data.socketcall_syscall = socketcall_syscall;
-		event_data.compat = compat;
-
-		if (used)
-			record_event_all_consumers(type, drop_flags, &event_data);
-		else
-			record_event_all_consumers(PPME_GENERIC_E, UF_ALWAYS_DROP, &event_data);
+	/* We need to set here the `syscall_id` because it could change in case of socketcalls */
+	table_index = event_data.event_info.syscall_data.id - SYSCALL_TABLE_ID0;
+	if (unlikely(table_index < 0 || table_index >= SYSCALL_TABLE_SIZE))
+	{
+		return;
 	}
+
+	event_pair = event_data.event_info.syscall_data.cur_g_syscall_table[table_index];
+	if (event_pair.flags & UF_USED)
+		record_event_all_consumers(event_pair.enter_event_type, event_pair.flags, &event_data, KMOD_PROG_SYS_ENTER);
+	else
+		record_event_all_consumers(PPME_GENERIC_E, UF_ALWAYS_DROP, &event_data, KMOD_PROG_SYS_ENTER);
+}
+
+static __always_inline bool kmod_drop_syscall_exit_events(long ret, ppm_event_code evt_type)
+{
+	switch (evt_type)
+	{
+		/* On s390x, clone and fork child events will be generated but
+		 * due to page faults, no args/envp information will be collected.
+		 * Also no child events appear for clone3 syscall.
+		 *
+		 * Because child events are covered by CAPTURE_SCHED_PROC_FORK,
+		 * let proactively ignore them.
+		 */
+#ifdef CAPTURE_SCHED_PROC_FORK
+		case PPME_SYSCALL_CLONE_20_X:
+		case PPME_SYSCALL_FORK_20_X:
+		case PPME_SYSCALL_VFORK_20_X:
+		case PPME_SYSCALL_CLONE3_X:
+			/* We ignore only child events, so ret == 0! */
+			return ret == 0;
+#endif
+
+		/* If `CAPTURE_SCHED_PROC_EXEC` logic is enabled we collect execve-family
+		 * exit events through a dedicated tracepoint so we can ignore them here.
+		 */
+#ifdef CAPTURE_SCHED_PROC_EXEC
+		case PPME_SYSCALL_EXECVE_19_X:
+		case PPME_SYSCALL_EXECVEAT_X:
+			/* We ignore only successful events, so ret == 0! */
+			return ret == 0;
+#endif
+		default:
+			break;
+	}
+	return false;
 }
 
 TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret)
 {
-	int id;
-	long table_index;
-	const struct syscall_evt_pair *cur_g_syscall_table = g_syscall_table;
-	bool compat = false;
-#ifdef __NR_socketcall
-	int socketcall_syscall = __NR_socketcall;
-#else
-	int socketcall_syscall = -1;
-#endif
+	struct event_data_t event_data = {};
+	struct syscall_evt_pair event_pair = {};
+	long table_index = 0;
+	/* If @task is executing a system call or is at system call
+ 	 * tracing about to attempt one, returns the system call number.
+ 	 * If @task is not executing a system call, i.e. it's blocked
+ 	 * inside the kernel for a fault or signal, returns -1.
+	 * 
+	 * The syscall id could be overwritten if we are in a socket call.
+	 */
+	event_data.event_info.syscall_data.id = syscall_get_nr(current, regs);
+	if(event_data.event_info.syscall_data.id < 0)
+	{
+		return;
+	}
 
-	id = syscall_get_nr(current, regs);
+	event_data.category = PPMC_SYSCALL;
+	event_data.event_info.syscall_data.regs = regs;
+	event_data.socketcall_syscall_id = -1;
+	event_data.extract_socketcall_params = false;
+
+	/* By default we are on 64 bit */
+	event_data.event_info.syscall_data.cur_g_syscall_table = g_syscall_table;
+	event_data.compat = false;
+
+#ifdef __NR_socketcall
+	event_data.socketcall_syscall_id = __NR_socketcall;
+#endif
 
 #if defined(CONFIG_X86_64) && defined(CONFIG_IA32_EMULATION)
 	/*
@@ -2233,48 +2300,68 @@ TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret)
 	 * which is a very old syscall, not used anymore by most applications
 	 */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
-	if (in_ia32_syscall() && id != __NR_execve) {
+	if (in_ia32_syscall() && event_data.event_info.syscall_data.id != __NR_execve) {
 #else
-	if (unlikely((task_thread_info(current)->status & TS_COMPAT) && id != __NR_execve)) {
+	if (unlikely((task_thread_info(current)->status & TS_COMPAT) && event_data.event_info.syscall_data.id != __NR_execve)) {
 #endif
-		cur_g_syscall_table = g_syscall_ia32_table;
-		socketcall_syscall = __NR_ia32_socketcall;
-		compat = true;
+		event_data.event_info.syscall_data.cur_g_syscall_table = g_syscall_ia32_table;
+		event_data.compat = true;
+		event_data.socketcall_syscall_id = __NR_ia32_socketcall;
 	}
 #endif
 
 	g_n_tracepoint_hit_inc();
 
-	table_index = id - SYSCALL_TABLE_ID0;
-	if (likely(table_index >= 0 && table_index < SYSCALL_TABLE_SIZE)) {
-		struct event_data_t event_data;
-		int used = cur_g_syscall_table[table_index].flags & UF_USED;
-		enum syscall_flags drop_flags = cur_g_syscall_table[table_index].flags;
-		enum ppm_event_type type;
-
 #ifdef _HAS_SOCKETCALL
-		if (id == socketcall_syscall) {
-			used = true;
-			drop_flags = UF_NEVER_DROP;
-			type = PPME_GENERIC_X;
-		} else
-			type = cur_g_syscall_table[table_index].exit_event_type;
-#else
-		type = cur_g_syscall_table[table_index].exit_event_type;
+	if(event_data.event_info.syscall_data.id == event_data.socketcall_syscall_id)
+	{
+		bool is_syscall_return;
+		int return_code = convert_network_syscalls(regs, &is_syscall_return);
+
+		/* If the return code is not the generic event we will need to extract parameters
+		 * with the socket call mechanism.
+		 */
+		event_data.extract_socketcall_params = true;
+
+		/* If we return an event code, it means we need to call directly `record_event_all_consumers` */
+		if(!is_syscall_return)
+		{
+			/* The user provided a wrong code, we will send a generic event, 
+			 * no need for socket call arguments extraction logic.
+			 */
+			if(return_code == PPME_GENERIC_E)
+			{
+				event_data.extract_socketcall_params = false;
+			}
+			/* we need to use `return_code + 1` because return_code
+			 * is the enter event.
+			 */
+			record_event_all_consumers(return_code + 1, return_code == PPME_GENERIC_E ? UF_ALWAYS_DROP : UF_USED, &event_data, KMOD_PROG_SYS_EXIT);
+			return;
+		}
+
+		/* If we return a syscall id we just set it */
+		event_data.event_info.syscall_data.id = return_code;
+	}
 #endif
 
-		event_data.category = PPMC_SYSCALL;
-		event_data.event_info.syscall_data.regs = regs;
-		event_data.event_info.syscall_data.id = id;
-		event_data.event_info.syscall_data.cur_g_syscall_table = cur_g_syscall_table;
-		event_data.socketcall_syscall = socketcall_syscall;
-		event_data.compat = compat;
-
-		if (used)
-			record_event_all_consumers(type, drop_flags, &event_data);
-		else
-			record_event_all_consumers(PPME_GENERIC_X, UF_ALWAYS_DROP, &event_data);
+	table_index = event_data.event_info.syscall_data.id - SYSCALL_TABLE_ID0;
+	if (unlikely(table_index < 0 || table_index >= SYSCALL_TABLE_SIZE))
+	{
+		return;
 	}
+
+	event_pair = event_data.event_info.syscall_data.cur_g_syscall_table[table_index];
+
+#if defined(CAPTURE_SCHED_PROC_FORK) || defined(CAPTURE_SCHED_PROC_EXEC)
+	if(kmod_drop_syscall_exit_events(ret, event_pair.exit_event_type))
+		return;
+#endif
+
+	if (event_pair.flags & UF_USED)
+		record_event_all_consumers(event_pair.exit_event_type, event_pair.flags, &event_data, KMOD_PROG_SYS_EXIT);
+	else
+		record_event_all_consumers(PPME_GENERIC_X, UF_ALWAYS_DROP, &event_data, KMOD_PROG_SYS_EXIT);
 }
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 1)
@@ -2303,7 +2390,7 @@ TRACEPOINT_PROBE(syscall_procexit_probe, struct task_struct *p)
 	event_data.event_info.context_data.sched_prev = p;
 	event_data.event_info.context_data.sched_next = p;
 
-	record_event_all_consumers(PPME_PROCEXIT_1_E, UF_NEVER_DROP, &event_data);
+	record_event_all_consumers(PPME_PROCEXIT_1_E, UF_NEVER_DROP, &event_data, KMOD_PROG_SCHED_PROC_EXIT);
 }
 
 #include <linux/ip.h>
@@ -2331,7 +2418,7 @@ TRACEPOINT_PROBE(sched_switch_probe, bool preempt, struct task_struct *prev, str
 	 * Need to indicate ATOMIC (i.e. interrupt) context to avoid the event
 	 * handler calling printk() and potentially deadlocking the system.
 	 */
-	record_event_all_consumers(PPME_SCHEDSWITCH_6_E, UF_USED | UF_ATOMIC, &event_data);
+	record_event_all_consumers(PPME_SCHEDSWITCH_6_E, UF_USED | UF_ATOMIC, &event_data, KMOD_PROG_SCHED_SWITCH);
 }
 #endif
 
@@ -2360,12 +2447,12 @@ TRACEPOINT_PROBE(signal_deliver_probe, int sig, struct siginfo *info, struct k_s
 		event_data.event_info.signal_data.info = info;
 	event_data.event_info.signal_data.ka = ka;
 
-	record_event_all_consumers(PPME_SIGNALDELIVER_E, UF_USED | UF_ALWAYS_DROP, &event_data);
+	record_event_all_consumers(PPME_SIGNALDELIVER_E, UF_USED | UF_ALWAYS_DROP, &event_data, KMOD_PROG_SIGNAL_DELIVER);
 }
 #endif
 
 #ifdef CAPTURE_PAGE_FAULTS
-TRACEPOINT_PROBE(page_fault_probe, unsigned long address, struct pt_regs *regs, unsigned long error_code)
+static void page_fault_probe(unsigned long address, struct pt_regs *regs, unsigned long error_code, kmod_prog_codes tp_type)
 {
 	struct event_data_t event_data;
 
@@ -2386,7 +2473,17 @@ TRACEPOINT_PROBE(page_fault_probe, unsigned long address, struct pt_regs *regs, 
 	event_data.event_info.fault_data.regs = regs;
 	event_data.event_info.fault_data.error_code = error_code;
 
-	record_event_all_consumers(PPME_PAGE_FAULT_E, UF_ALWAYS_DROP, &event_data);
+	record_event_all_consumers(PPME_PAGE_FAULT_E, UF_ALWAYS_DROP, &event_data, tp_type);
+}
+
+TRACEPOINT_PROBE(page_fault_user_probe, unsigned long address, struct pt_regs *regs, unsigned long error_code)
+{
+	return page_fault_probe(address, regs, error_code, KMOD_PROG_PAGE_FAULT_USER);
+}
+
+TRACEPOINT_PROBE(page_fault_kern_probe, unsigned long address, struct pt_regs *regs, unsigned long error_code)
+{
+	return page_fault_probe(address, regs, error_code, KMOD_PROG_PAGE_FAULT_KERNEL);
 }
 #endif
 
@@ -2404,7 +2501,7 @@ TRACEPOINT_PROBE(sched_proc_exec_probe, struct task_struct *p, pid_t old_pid, st
 	}
 
 	event_data.category = PPMC_SCHED_PROC_EXEC;
-	record_event_all_consumers(PPME_SYSCALL_EXECVE_19_X, UF_NEVER_DROP, &event_data);
+	record_event_all_consumers(PPME_SYSCALL_EXECVE_19_X, UF_NEVER_DROP, &event_data, KMOD_PROG_SCHED_PROC_EXEC);
 }
 #endif 
 
@@ -2420,12 +2517,12 @@ TRACEPOINT_PROBE(sched_proc_fork_probe, struct task_struct *parent, struct task_
 	 */
 	if(unlikely(current->flags & PF_KTHREAD))
 	{
-    	return;
+    	        return;
 	}
 
 	event_data.category = PPMC_SCHED_PROC_FORK;
 	event_data.event_info.sched_proc_fork_data.child = child;
-	record_event_all_consumers(PPME_SYSCALL_CLONE_20_X, UF_NEVER_DROP, &event_data);
+	record_event_all_consumers(PPME_SYSCALL_CLONE_20_X, UF_NEVER_DROP, &event_data, KMOD_PROG_SCHED_PROC_FORK);
 }
 #endif
 
@@ -2505,7 +2602,6 @@ static void reset_ring_buffer(struct ppm_ring_buffer_context *ring)
 	 * see ppm_open
 	 */
 	ring->open = false;
-	ring->capture_enabled = false;
 	ring->info->head = 0;
 	ring->info->tail = 0;
 	ring->nevents = 0;
@@ -2532,37 +2628,37 @@ static void reset_ring_buffer(struct ppm_ring_buffer_context *ring)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 15, 0))
 static void visit_tracepoint(struct tracepoint *tp, void *priv)
 {
-	if (!strcmp(tp->name, tp_names[SYS_ENTER]))
+	if (!strcmp(tp->name, kmod_prog_names[KMOD_PROG_SYS_ENTER]))
 		tp_sys_enter = tp;
-	else if (!strcmp(tp->name, tp_names[SYS_EXIT]))
+	else if (!strcmp(tp->name, kmod_prog_names[KMOD_PROG_SYS_EXIT]))
 		tp_sys_exit = tp;
-	else if (!strcmp(tp->name, tp_names[SCHED_PROC_EXIT]))
+	else if (!strcmp(tp->name, kmod_prog_names[KMOD_PROG_SCHED_PROC_EXIT]))
 		tp_sched_process_exit = tp;
 
 #ifdef CAPTURE_CONTEXT_SWITCHES
-	else if (!strcmp(tp->name, tp_names[SCHED_SWITCH]))
+	else if (!strcmp(tp->name, kmod_prog_names[KMOD_PROG_SCHED_SWITCH]))
 		tp_sched_switch = tp;
 #endif
 
 #ifdef CAPTURE_SIGNAL_DELIVERIES
-	else if (!strcmp(tp->name, tp_names[SIGNAL_DELIVER]))
+	else if (!strcmp(tp->name, kmod_prog_names[KMOD_PROG_SIGNAL_DELIVER]))
 		tp_signal_deliver = tp;
 #endif
 
 #ifdef CAPTURE_PAGE_FAULTS
-	else if (!strcmp(tp->name, tp_names[PAGE_FAULT_USER]))
+	else if (!strcmp(tp->name, kmod_prog_names[KMOD_PROG_PAGE_FAULT_USER]))
 		tp_page_fault_user = tp;
-	else if (!strcmp(tp->name, tp_names[PAGE_FAULT_KERN]))
+	else if (!strcmp(tp->name, kmod_prog_names[KMOD_PROG_PAGE_FAULT_KERNEL]))
 		tp_page_fault_kernel = tp;
 #endif
 
 #ifdef CAPTURE_SCHED_PROC_EXEC
-	else if (!strcmp(tp->name, tp_names[SCHED_PROC_EXEC]))
+	else if (!strcmp(tp->name, kmod_prog_names[KMOD_PROG_SCHED_PROC_EXEC]))
 		tp_sched_proc_exec = tp;
 #endif
 
 #ifdef CAPTURE_SCHED_PROC_FORK
-	else if (!strcmp(tp->name, tp_names[SCHED_PROC_FORK]))
+	else if (!strcmp(tp->name, kmod_prog_names[KMOD_PROG_SCHED_PROC_FORK]))
 		tp_sched_proc_fork = tp;	
 #endif
 }
@@ -2635,11 +2731,15 @@ static int get_tracepoint_handles(void)
 #endif
 
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+static char *ppm_devnode(const struct device *dev, umode_t *mode)
+#else
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 3, 0)
 static char *ppm_devnode(struct device *dev, umode_t *mode)
 #else
 static char *ppm_devnode(struct device *dev, mode_t *mode)
-#endif
+#endif /* LINUX_VERSION_CODE > KERNEL_VERSION(3, 3, 0) */
+#endif /* LINUX_VERSION_CODE > KERNEL_VERSION(6, 2, 0) */
 {
 	if (mode) {
 		*mode = 0400;
@@ -2683,7 +2783,7 @@ static int do_cpu_callback(unsigned long cpu, long sd_action)
 		event_data.category = PPMC_CONTEXT_SWITCH;
 		event_data.event_info.context_data.sched_prev = (void *)cpu;
 		event_data.event_info.context_data.sched_next = (void *)sd_action;
-		record_event_all_consumers(PPME_CPU_HOTPLUG_E, UF_NEVER_DROP, &event_data);
+		record_event_all_consumers(PPME_CPU_HOTPLUG_E, UF_NEVER_DROP, &event_data, INTERNAL_EVENTS);
 	}
 	return 0;
 }
@@ -2777,7 +2877,11 @@ int scap_init(void)
 		goto init_module_err;
 	}
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)
 	g_ppm_class = class_create(THIS_MODULE, DRIVER_DEVICE_NAME);
+#else
+	g_ppm_class = class_create(DRIVER_DEVICE_NAME);
+#endif
 	if (IS_ERR(g_ppm_class)) {
 		pr_err("can't allocate device class\n");
 		ret = -EFAULT;
@@ -2866,10 +2970,12 @@ int scap_init(void)
 	register_cpu_notifier(&cpu_notifier);
 #endif
 
-	/*
-	 * All ok. Final initializations.
-	 */
+	// Initialize globals
 	g_tracepoints_attached = 0;
+	for (j = 0; j < KMOD_PROG_ATTACHED_MAX; j++)
+	{
+		g_tracepoints_refs[j] = 0;
+	}
 
 	return 0;
 

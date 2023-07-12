@@ -234,10 +234,10 @@ struct scap_bpf_settings {
 	void *socket_file_ops;
 	uint32_t snaplen;
 	uint32_t sampling_ratio;
-	bool capture_enabled;
 	bool do_dynamic_snaplen;
 	bool dropping_mode;
 	bool is_dropping;
+	bool drop_failed;
 	bool tracers_enabled;
 	uint16_t fullcapture_port_range_start;
 	uint16_t fullcapture_port_range_end;
@@ -245,7 +245,7 @@ struct scap_bpf_settings {
 } __attribute__((packed));
 
 struct tail_context {
-	enum ppm_event_type evt_type;
+	ppm_event_code evt_type;
 	unsigned long long ts;
 	unsigned long curarg;
 	unsigned long curoff;

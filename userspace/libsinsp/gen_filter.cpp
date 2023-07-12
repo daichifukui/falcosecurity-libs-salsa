@@ -1,17 +1,18 @@
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2022 The Falco Authors.
 
-Falco is free software; you can redistribute it and/or modify
-it under the terms of the GNU General Public License version 2 as
-published by the Free Software Foundation.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-Falco is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
+    http://www.apache.org/licenses/LICENSE-2.0
 
-You should have received a copy of the GNU General Public License
-along with Falco.  If not, see <http://www.gnu.org/licenses/>.
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
 */
 
 #include <cstddef>
@@ -182,7 +183,7 @@ bool gen_event_filter_expression::compare(gen_event *evt)
 	return res;
 }
 
-bool gen_event_filter_expression::extract(gen_event *evt, vector<extract_value_t>& values, bool sanitize_strings)
+bool gen_event_filter_expression::extract(gen_event *evt, std::vector<extract_value_t>& values, bool sanitize_strings)
 {
 	return false;
 }
@@ -272,6 +273,12 @@ bool gen_event_filter_factory::filter_field_info::is_skippable()
 	return (tags.find("EPF_TABLE_ONLY") != tags.end());
 }
 
+bool gen_event_filter_factory::filter_field_info::is_deprecated()
+{
+	// Skip fields with the EPF_DEPRECATED flag.
+	return (tags.find("EPF_DEPRECATED") != tags.end());
+}
+
 uint32_t gen_event_filter_factory::filter_fieldclass_info::s_rightblock_start = 30;
 uint32_t gen_event_filter_factory::filter_fieldclass_info::s_width = 120;
 
@@ -301,9 +308,10 @@ void gen_event_filter_factory::filter_fieldclass_info::wrapstring(const std::str
 	}
 }
 
-std::string gen_event_filter_factory::filter_fieldclass_info::as_markdown(const std::set<std::string>& event_sources)
+std::string gen_event_filter_factory::filter_fieldclass_info::as_markdown(const std::set<std::string>& event_sources, bool include_deprecated)
 {
 	std::ostringstream os;
+	uint32_t deprecated_count = 0;
 
 	os << "## Field Class: " << name << std::endl << std::endl;
 
@@ -335,16 +343,27 @@ std::string gen_event_filter_factory::filter_fieldclass_info::as_markdown(const 
 		{
 			continue;
 		}
+		if(!include_deprecated && fld_info.is_deprecated())
+		{
+			deprecated_count++;
+			continue;
+		}
 
 		os << "`" << fld_info.name << "` | " << fld_info.data_type << " | " << fld_info.desc << std::endl;
+	}
+
+	if(deprecated_count == fields.size())
+	{
+		return "";
 	}
 
 	return os.str();
 }
 
-std::string gen_event_filter_factory::filter_fieldclass_info::as_string(bool verbose, const std::set<std::string>& event_sources)
+std::string gen_event_filter_factory::filter_fieldclass_info::as_string(bool verbose, const std::set<std::string>& event_sources, bool include_deprecated)
 {
 	std::ostringstream os;
+	uint32_t deprecated_count = 0;
 
 	os << "-------------------------------" << std::endl;
 
@@ -383,6 +402,11 @@ std::string gen_event_filter_factory::filter_fieldclass_info::as_string(bool ver
 		// (e.g. hidden fields)
 		if(fld_info.is_skippable())
 		{
+			continue;
+		}
+		if(!include_deprecated && fld_info.is_deprecated())
+		{
+			deprecated_count++;
 			continue;
 		}
 
@@ -424,6 +448,11 @@ std::string gen_event_filter_factory::filter_fieldclass_info::as_string(bool ver
 
 		wrapstring(desc, os);
 		os << std::endl;
+	}
+
+	if(deprecated_count == fields.size())
+	{
+		return "";
 	}
 
 	return os.str();

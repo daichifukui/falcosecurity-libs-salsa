@@ -23,7 +23,7 @@ limitations under the License.
 #include "scap.h"
 #include "sinsp.h"
 #include "filterchecks.h"
-#include "../../common/strlcpy.h"
+#include "strlcpy.h"
 #include "test_utils.h"
 
 class sinsp_with_test_input : public ::testing::Test {
@@ -55,7 +55,7 @@ protected:
 		m_inspector.open_test_input(m_test_data.get());
 	}
 
-	scap_evt* add_event(uint64_t ts, uint64_t tid, enum ppm_event_type event_type, uint32_t n, ...)
+	scap_evt* add_event(uint64_t ts, uint64_t tid, ppm_event_code event_type, uint32_t n, ...)
 	{
 		va_list args;
 		va_start(args, n);
@@ -65,39 +65,51 @@ protected:
 		return ret;
 	}
 
-	// adds an event and advances the inspector to the new timestamp
-	sinsp_evt* add_event_advance_ts(uint64_t ts, uint64_t tid, enum ppm_event_type event_type, uint32_t n, ...)
+	sinsp_evt* advance_ts_get_event(uint64_t ts)
 	{
 		sinsp_evt *sinsp_event;
-		va_list args;
-		va_start(args, n);
-		add_event_v(ts, tid, event_type, n, args);
-		va_end(args);
-
 		for (sinsp_event = next_event(); sinsp_event != nullptr; sinsp_event = next_event()) {
 			if (sinsp_event->get_ts() == ts) {
 				return sinsp_event;
 			}
 		}
 
-		throw std::runtime_error("could not retrieve last event or internal error (event vector size: " + m_events.size() + std::string(")"));
+		return nullptr;
 	}
 
-	scap_evt* add_event_v(uint64_t ts, uint64_t tid, enum ppm_event_type event_type, uint32_t n, va_list args)
+	// adds an event and advances the inspector to the new timestamp
+	sinsp_evt* add_event_advance_ts(uint64_t ts, uint64_t tid, ppm_event_code event_type, uint32_t n, ...)
+	{
+		va_list args;
+		va_start(args, n);
+		add_event_v(ts, tid, event_type, n, args);
+		va_end(args);
+
+		sinsp_evt *sinsp_event = advance_ts_get_event(ts);
+		if (sinsp_event != nullptr) {
+			return sinsp_event;
+		}
+
+		throw std::runtime_error("could not retrieve last event or internal error (event vector size: " + std::to_string(m_events.size()) + std::string(")"));
+	}
+
+	scap_evt* add_event_v(uint64_t ts, uint64_t tid, ppm_event_code event_type, uint32_t n, va_list args)
 	{
 		struct scap_sized_buffer event_buf = {NULL, 0};
-		size_t event_size;
+		size_t event_size = 0;
 		char error[SCAP_LASTERR_SIZE] = {'\0'};
 		va_list args2;
 		va_copy(args2, args);
 
 		if (ts <= m_last_recorded_timestamp) {
+			va_end(args2);
 			throw std::runtime_error("the test framework does not currently support equal timestamps or out of order events");
 		}
 
 		int32_t ret = scap_event_encode_params_v(event_buf, &event_size, error, event_type, n, args);
 
 		if(ret != SCAP_INPUT_TOO_SMALL) {
+			va_end(args2);
 			return nullptr;
 		}
 
@@ -105,6 +117,7 @@ protected:
 		event_buf.size = event_size;
 
 		if(event_buf.buf == NULL) {
+			va_end(args2);
 			return nullptr;
 		}
 
@@ -113,6 +126,7 @@ protected:
 		if(ret != SCAP_SUCCESS) {
 			free(event_buf.buf);
 			event_buf.size = 0;
+			va_end(args2);
 			return nullptr;
 		}
 
@@ -120,11 +134,13 @@ protected:
 		event->ts = ts;
 		event->tid = tid;
 
+		uint64_t evtoffset = m_events.size() - m_test_data->event_count;
 		m_events.push_back(event);
-		m_test_data->events = m_events.data();
-		m_test_data->event_count = m_events.size();
+		m_test_data->events = m_events.data() + evtoffset;
+		m_test_data->event_count = m_events.size() - evtoffset;
 		m_last_recorded_timestamp = ts;
 
+		va_end(args2);
 		return event;
 	}
 
@@ -244,19 +260,31 @@ protected:
 		return ret;
 	}
 
-	bool field_exists(sinsp_evt *evt, const std::string& field_name)
+	bool field_exists(sinsp_evt *evt, const std::string& field_name, filter_check_list& flist = g_filterlist)
 	{
-		std::unique_ptr<sinsp_filter_check> chk(g_filterlist.new_filter_check_from_fldname(field_name, &m_inspector, false));
-		chk->parse_field_name(field_name.c_str(), true, false);
+		std::unique_ptr<sinsp_filter_check> chk(flist.new_filter_check_from_fldname(field_name, &m_inspector, false));
+		int32_t parse_result = chk->parse_field_name(field_name.c_str(), true, false);
+		if (parse_result <= 0) {
+			throw sinsp_exception("The field " + field_name + " is not a valid field.");
+		}
+
 		std::vector<extract_value_t> values;
 		return chk->extract(evt, values);
 	}
 
-	std::string get_field_as_string(sinsp_evt *evt, const std::string& field_name)
+	std::string get_field_as_string(sinsp_evt *evt, const std::string& field_name, filter_check_list& flist = g_filterlist)
 	{
-		std::unique_ptr<sinsp_filter_check> chk(g_filterlist.new_filter_check_from_fldname(field_name, &m_inspector, false));
-		chk->parse_field_name(field_name.c_str(), true, false);
-		std::string result = chk->tostring(evt);
+		std::unique_ptr<sinsp_filter_check> chk(flist.new_filter_check_from_fldname(field_name, &m_inspector, false));
+		int32_t parse_result = chk->parse_field_name(field_name.c_str(), true, false);
+		if (parse_result <= 0) {
+			throw sinsp_exception("The field " + field_name + " is not a valid field.");
+		}
+
+		const char* result = chk->tostring(evt);
+		if (result == nullptr) {
+			throw sinsp_exception("The field " + field_name + " is NULL");
+		}
+
 		return result;
 	}
 

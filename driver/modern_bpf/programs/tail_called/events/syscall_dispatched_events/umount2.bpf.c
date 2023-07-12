@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022 The Falco Authors.
+ * Copyright (C) 2023 The Falco Authors.
  *
  * This file is dual licensed under either the MIT or GPL 2. See MIT.txt
  * or GPL2.txt for full copies of the license.
@@ -16,13 +16,12 @@ int BPF_PROG(umount2_e,
 	     long id)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, UMOUNT2_E_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, UMOUNT2_E_SIZE, PPME_SYSCALL_UMOUNT2_E))
 	{
 		return 0;
 	}
 
-	/// TODO: This event should be called `PPME_SYSCALL_UMOUNT2_E`.
-	ringbuf__store_event_header(&ringbuf, PPME_SYSCALL_UMOUNT_E, UMOUNT2_E_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -52,8 +51,7 @@ int BPF_PROG(umount2_x,
 		return 0;
 	}
 
-	/// TODO: This event should be called `PPME_SYSCALL_UMOUNT2_X`.
-	auxmap__preload_event_header(auxmap, PPME_SYSCALL_UMOUNT_X);
+	auxmap__preload_event_header(auxmap, PPME_SYSCALL_UMOUNT2_X);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -62,13 +60,13 @@ int BPF_PROG(umount2_x,
 
 	/* Parameter 2: name (type: PT_FSPATH) */
 	unsigned long target_pointer = extract__syscall_argument(regs, 0);
-	auxmap__store_charbuf_param(auxmap, target_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, target_pointer, MAX_PATH, USER);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }

@@ -31,7 +31,8 @@ limitations under the License.
 #include "gvisor.h"
 #include "pkg/sentry/seccheck/points/common.pb.h"
 
-#include "../../../common/strlcpy.h"
+#include "strlcpy.h"
+#include "scap_gvisor_stats.h"
 
 namespace scap_gvisor {
 
@@ -42,6 +43,13 @@ constexpr size_t max_message_size = 300 * 1024;
 constexpr size_t initial_event_buffer_size = 32;
 constexpr int listen_backlog_size = 128;
 const std::string default_root_path = "/var/run/docker/runtime-runc/moby";
+
+static const char * const gvisor_counters_stats_names[] = {
+	[scap_gvisor::stats::GVISOR_N_EVTS] = "n_evts",
+	[scap_gvisor::stats::GVISOR_N_DROPS_BUG] = "n_drops_bug",
+	[scap_gvisor::stats::GVISOR_N_DROPS_BUFFER_TOTAL] ="n_drops_buffer_total",
+	[scap_gvisor::stats::GVISOR_N_DROPS] = "n_drops",
+};
 
 sandbox_entry::sandbox_entry()
 {
@@ -63,7 +71,8 @@ int32_t sandbox_entry::expand_buffer(size_t size)
 {
 	void* new_buf;
 
-	if (m_buf.buf == nullptr) {
+	if (m_buf.buf == nullptr)
+	{
 		new_buf = malloc(size);
 	} else
 	{
@@ -72,6 +81,8 @@ int32_t sandbox_entry::expand_buffer(size_t size)
 
 	if (new_buf == nullptr)
 	{
+		// no need to clean up existing buffers in case of failed realloc
+		// since they will be cleaned up by the destructor
 		return SCAP_FAILURE;
 	}
 
@@ -94,7 +105,7 @@ engine::~engine()
 
 }
 
-int32_t engine::init(std::string config_path, std::string root_path)
+int32_t engine::init(std::string config_path, std::string root_path, bool no_events)
 {
 	if(root_path.empty())
 	{
@@ -124,6 +135,14 @@ int32_t engine::init(std::string config_path, std::string root_path)
 		return config_result.status;
 	}
 
+	// Check if runsc is installed in the system
+	runsc::result version = runsc::version();
+	if(version.error)
+	{
+		strlcpy(m_lasterr, "Cannot find runsc binary", SCAP_LASTERR_SIZE);
+		return SCAP_FAILURE;
+	}
+
 	// Initialize the listen fd
 	m_socket_path = config_result.socket_path;
 	if (m_socket_path.empty())
@@ -132,15 +151,13 @@ int32_t engine::init(std::string config_path, std::string root_path)
 		return SCAP_FAILURE;
 	}
 
-	unlink(m_socket_path.c_str());
-	
-	// Check if runsc is installed in the system
-	runsc::result version = runsc::version();
-	if(version.error)
+	m_no_events = no_events;
+	if(no_events)
 	{
-		strlcpy(m_lasterr, "Cannot find runsc binary", SCAP_LASTERR_SIZE);
-		return SCAP_FAILURE;
+		return SCAP_SUCCESS;
 	}
+
+	unlink(m_socket_path.c_str());
 
 	int sock = socket(PF_UNIX, SOCK_SEQPACKET, 0);
 	if(sock == -1)
@@ -186,6 +203,11 @@ int32_t engine::init(std::string config_path, std::string root_path)
 
 int32_t engine::close()
 {
+	if(m_no_events)
+	{
+		return SCAP_SUCCESS;
+	}
+
 	stop_capture();
 	unlink(m_socket_path.c_str());
     return SCAP_SUCCESS;
@@ -263,6 +285,10 @@ static void accept_thread(int listenfd, int epollfd)
 
 int32_t engine::start_capture()
 {
+	if(m_no_events)
+	{
+		return SCAP_FAILURE;
+	}
 	//
 	// Retrieve all running sandboxes
 	// We will need to recreate a session for each of them
@@ -287,11 +313,10 @@ int32_t engine::start_capture()
 		runsc::result trace_create_res = runsc::trace_create(m_root_path, m_trace_session_path, sandbox, true);
 		if(trace_create_res.error)
 		{
-			snprintf(m_lasterr, SCAP_LASTERR_SIZE, "Cannot create session for sandbox %s", sandbox.c_str());
-			return SCAP_FAILURE;
+			// some sandboxes may not be traced, we can skip them safely
+			continue;
 		}
 	}
-
 
 	// Catch all sandboxes that might have been created in the meantime
 	runsc::result new_sandboxes_res = runsc::list(m_root_path);
@@ -320,8 +345,8 @@ int32_t engine::start_capture()
 		runsc::result trace_create_res = runsc::trace_create(m_root_path, m_trace_session_path, sandbox, false);
 		if(trace_create_res.error)
 		{
-			snprintf(m_lasterr, SCAP_LASTERR_SIZE, "Cannot create session for sandbox %s", sandbox.c_str());
-			return SCAP_FAILURE;
+			// some sandboxes may not be traced, we can skip them safely
+			continue;
 		}
 	}
 
@@ -372,10 +397,18 @@ uint32_t engine::get_threadinfos(uint64_t *n, const scap_threadinfo **tinfos)
 	for(const auto &sandbox : sandboxes)
 	{
 		runsc::result procfs_res = runsc::trace_procfs(m_root_path, sandbox);
+
+		// We may be unable to read procfs for several reasons, e.g. the pause container on k8s or a sandbox that was
+		// being removed
+		if (procfs_res.error != 0)
+		{
+			continue;
+		}
+
 		for(const auto &line : procfs_res.output)
 		{
 			// skip first line of the output and empty lines
-			if(line.find("PROCFS DUMP") != std::string::npos || line.compare("\n") == 0)
+			if(line.find("PROCFS DUMP") != std::string::npos || std::all_of(line.begin(), line.end(), isspace))
 			{
 				continue;
 			}
@@ -422,6 +455,33 @@ int32_t engine::get_stats(scap_stats *stats)
 	stats->n_drops_buffer = m_gvisor_stats.n_drops_gvisor;
 	stats->n_evts = m_gvisor_stats.n_evts;
 	return SCAP_SUCCESS;
+}
+
+const struct scap_stats_v2* engine::get_stats_v2(uint32_t flags, uint32_t* nstats, int32_t* rc)
+{
+	*nstats = scap_gvisor::stats::MAX_GVISOR_COUNTERS_STATS;
+	scap_stats_v2* stats = engine::m_stats;
+	if (!stats)
+	{
+		*nstats = 0;
+		*rc = SCAP_FAILURE;
+		return NULL;
+	}
+
+	/* GVISOR STATS COUNTERS */
+	for(uint32_t stat = 0; stat < scap_gvisor::stats::MAX_GVISOR_COUNTERS_STATS; stat++)
+	{
+		stats[stat].type = STATS_VALUE_TYPE_U64;
+		stats[stat].value.u64 = 0;
+		strlcpy(stats[stat].name, gvisor_counters_stats_names[stat], STATS_NAME_MAX);
+	}
+	stats[scap_gvisor::stats::GVISOR_N_EVTS].value.u64 = m_gvisor_stats.n_evts;
+	stats[scap_gvisor::stats::GVISOR_N_DROPS_BUG].value.u64 = m_gvisor_stats.n_drops_parsing;
+	stats[scap_gvisor::stats::GVISOR_N_DROPS_BUFFER_TOTAL].value.u64 = m_gvisor_stats.n_drops_parsing + m_gvisor_stats.n_drops_gvisor;
+	stats[scap_gvisor::stats::GVISOR_N_DROPS].value.u64 = m_gvisor_stats.n_drops_gvisor;
+
+	*rc = SCAP_SUCCESS;
+	return stats;
 }
 
 // Reads one gvisor message from the specified fd, stores the resulting events overwriting m_buffers and adds pointers to m_event_queue.
@@ -495,6 +555,11 @@ int32_t engine::process_message_from_fd(int fd)
 
 int32_t engine::next(scap_evt **pevent, uint16_t *pcpuid)
 {
+	if(m_no_events)
+	{
+		return SCAP_FAILURE;
+	}
+
 	epoll_event evts[max_ready_sandboxes];
 	*pcpuid = 0;
 

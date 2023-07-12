@@ -21,6 +21,60 @@ limitations under the License.
 #include <vector>
 #include <set>
 #include <unordered_set>
+#include <netinet/in.h>
+#include <event_stats.h>
+
+#define ASSERT_NAMES_EQ(a, b)                                                                                \
+	{                                                                                                        \
+		auto a1 = a;                                                                                         \
+		auto b1 = b;                                                                                         \
+		EXPECT_EQ(a1.size(), b1.size());                                                                     \
+		ASSERT_EQ(std::set<std::string>(a1.begin(), a1.end()), std::set<std::string>(b1.begin(), b1.end())); \
+	}
+
+// `merge` requires cpp17...
+#define ASSERT_CONTAINS(a, b)            \
+	{                                    \
+		auto a1 = a;                     \
+		auto b1 = b;                     \
+		uint32_t prev_size = a1.size();  \
+		for(const auto& val : b1)        \
+		{                                \
+			a1.insert(val);              \
+		}                                \
+		ASSERT_EQ(prev_size, a1.size()); \
+	}
+
+// `merge` requires cpp17...
+#define ASSERT_NOT_CONTAINS(a, b)                    \
+	{                                                \
+		auto a1 = a;                                 \
+		auto b1 = b;                                 \
+		uint32_t prev_size = a1.size();              \
+		for(const auto& val : b1)                    \
+		{                                            \
+			a1.insert(val);                          \
+		}                                            \
+		ASSERT_EQ(prev_size + b1.size(), a1.size()); \
+	}
+
+#define ASSERT_PPM_EVENT_CODES_EQ(a, b)                                                                                                              \
+	{                                                                                                                                            \
+		auto a1 = a;                                                                                                                         \
+		auto b1 = b;                                                                                                                         \
+		EXPECT_EQ(a1.size(), b1.size());                                                                                               \
+		ASSERT_EQ(libsinsp::events::set<ppm_event_code>(a1.begin(), a1.end()), libsinsp::events::set<ppm_event_code>(b1.begin(), b1.end())); \
+		ASSERT_TRUE(a1.equals(b1));                                                                                                          \
+	}
+
+#define ASSERT_PPM_SC_CODES_EQ(a, b)                                                                                                           \
+	{                                                                                                                                      \
+		auto a1 = a;                                                                                                                   \
+		auto b1 = b;                                                                                                                   \
+		EXPECT_EQ(a1.size(), b1.size());                                                                                               \
+		ASSERT_EQ(libsinsp::events::set<ppm_sc_code>(a1.begin(), a1.end()), libsinsp::events::set<ppm_sc_code>(b1.begin(), b1.end())); \
+		ASSERT_TRUE(a1.equals(b1));                                                                                                    \
+	}
 
 namespace test_utils {
 
@@ -31,5 +85,14 @@ std::string to_null_delimited(std::vector<std::string> list);
 // This helper is used to convert an unordered set into an ordered set.
 template<typename T>
 std::set<T> unordered_set_to_ordered(std::unordered_set<T> unordered_set);
+
+struct sockaddr_in fill_sockaddr_in(int32_t ipv4_port, const char* ipv4_string);
+struct sockaddr_in6 fill_sockaddr_in6(int32_t ipv6_port, const char* ipv6_string);
+std::vector<uint8_t> pack_sockaddr(sockaddr *sa);
+std::vector<uint8_t> pack_socktuple(sockaddr *src, sockaddr *dest);
+
+void print_bytes(uint8_t *buf, size_t size);
+
+std::string describe_string(const char* nullable_string);
 
 } // namespace test_utils

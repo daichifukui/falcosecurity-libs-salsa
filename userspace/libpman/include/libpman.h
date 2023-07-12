@@ -25,8 +25,12 @@ extern "C"
 {
 #endif
 
+	/* Forward declare them */
+	struct scap_stats_v2;
+	struct scap_stats;
+
 	/* `libpman` return values convention:
-	 * In case of success `0` is return otherwise `errno`. If `errno` is not
+	 * In case of success `0` is returned otherwise `errno`. If `errno` is not
 	 * available `-1` is returned.
 	 *
 	 * Please Note:
@@ -47,17 +51,31 @@ extern "C"
 	 *
 	 * @param verbosity use `true` if you want to activate libbpf verbosity.
 	 * @param buf_bytes_dim dimension of a single per-CPU buffer in bytes.
+	 * @param cpus_for_each_buffer number of CPUs to which we want to associate a ring buffer.
+	 * @param allocate_online_only if true, allocate ring buffers taking only into account online CPUs.
 	 * @return `0` on success, `-1` in case of error.
 	 */
-	int pman_init_state(bool verbosity, unsigned long buf_bytes_dim);
+	int pman_init_state(bool verbosity, unsigned long buf_bytes_dim, uint16_t cpus_for_each_buffer, bool allocate_online_only);
 
 	/**
-	 * @brief Return the number of available CPUs on the system, not the
-	 * online CPUs!
-	 *
-	 * @return number of available CPUs on success, `-1` in case of error.
+	 * @brief Clear the `libpman` global state before it is used.
+	 * This API could be useful if we open the modern bpf engine multiple times.
 	 */
-	int pman_get_cpus_number(void);
+	void pman_clear_state(void);
+
+	/**
+	 * @brief Return the number of allocated ring buffers.
+	 *
+	 * @return number of allocated ring buffers.
+	 */
+	int pman_get_required_buffers(void);
+
+	/**
+	 * @brief Return whether modern bpf is supported by running kernel.
+	 *
+	 * @return supported true or false.
+	 */
+	bool pman_check_support();
 
 	/////////////////////////////
 	// PROBE LIFECYCLE
@@ -84,6 +102,7 @@ extern "C"
 	 * - bpf_skeleton
 	 * - ringbuffer manager
 	 * - consumers/producers vectors
+	 * - stats buffer dynamically allocated
 	 */
 	void pman_close_probe(void);
 
@@ -91,20 +110,7 @@ extern "C"
 	// ATTACH PROGRAMS
 	/////////////////////////////
 
-	/**
-	 * @brief Attach all available BPF programs
-	 *
-	 * @return `0` on success, `errno` in case of error.
-	 */
-	int pman_attach_all_programs(void);
-
-	/**
-	 * @brief Detach all available BPF programs
-	 *
-	 * @return `0` on success, `errno` in case of error.
-	 */
-	int pman_detach_all_programs(void);
-
+	/// todo(@Andreagit97): these methods probably shouldn't be exposed to the final users
 	/**
 	 * @brief Attach only the syscall_exit_dispatcher
 	 *
@@ -161,6 +167,76 @@ extern "C"
 	 */
 	int pman_detach_sched_switch(void);
 
+	/**
+	 * @brief Attach only the sched_proc_exec tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_attach_sched_proc_exec(void);
+
+	/**
+	 * @brief Detach only the sched_proc_exec tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_detach_sched_proc_exec(void);
+
+	/**
+	 * @brief Attach only the sched_proc_fork tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_attach_sched_proc_fork(void);
+
+	/**
+	 * @brief Detach only the sched_proc_fork tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_detach_sched_proc_fork(void);
+
+	/**
+	 * @brief Attach only the page_fault_user tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_attach_page_fault_user(void);
+
+	/**
+	 * @brief Detach only the page_fault_user tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_detach_page_fault_user(void);
+
+	/**
+	 * @brief Attach only the page_fault_kernel tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_attach_page_fault_kernel(void);
+
+	/**
+	 * @brief Detach only the page_fault_kernel tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_detach_page_fault_kernel(void);
+
+	/**
+	 * @brief Attach only the signal_deliver tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_attach_signal_deliver(void);
+
+	/**
+	 * @brief Detach only the signal_deliver tracepoint
+	 *
+	 * @return `0` on success, `errno` in case of error.
+	 */
+	int pman_detach_signal_deliver(void);
+
 	/////////////////////////////
 	// MANAGE RINGBUFFERS
 	/////////////////////////////
@@ -186,42 +262,49 @@ extern "C"
 	int pman_finalize_ringbuf_array_after_loading(void);
 
 	/**
-	 * @brief Search for one event to read in all the ringbufs.
+	 * @brief Search for the event with the lowest timestamp in
+	 * all the ring buffers.
 	 *
 	 * @param event_ptr in case of success return a pointer
 	 * to the event, otherwise return NULL.
-	 * @param cpu_id in case of success returns the id of the CPU
-	 * on which we have found the event, otherwise return NULL
-	 * @return `0` if an event is found otherwise returns `-1`
+	 * @param buffer_id in case of success returns the id of the ring buffer
+	 * from which we retrieved the event, otherwise return `-1`.
 	 */
-	int pman_consume_one_from_buffers(void** event_ptr, uint16_t* cpu_id);
+	void pman_consume_first_event(void** event_ptr, int16_t* buffer_id);
 
 	/////////////////////////////
 	// CAPTURE (EXCHANGE VALUES WITH BPF SIDE)
 	/////////////////////////////
 
 	/**
-	 * @brief Enable BPF-capture if we have previously
-	 * disabled it.
+	 * @brief Instrument the bpf probe with the right sc_set. This API
+	 * sets both interesting syscalls and interesting tracepoints.
+	 *
+	 * @param sc_set pointer to the interesting sc_set
+	 *
+	 * @return `0` on success, `1` in case of error.
 	 */
-	void pman_enable_capture(void);
-
-	/**
-	 * @brief Disable BPF capture for example when we
-	 * want to dump a particular event.
-	 */
-	void pman_disable_capture(void);
+	int pman_enforce_sc_set(bool* sc_set);
 
 	/**
 	 * @brief Receive a pointer to `struct scap_stats` and fill it
 	 * with info about the number of events and number of drops.
 	 *
-	 * @param scap_stats_struct opaque pointer to `struct scap_stats`.
-	 * We used an opaque pointer because we don't want to introduce scap
-	 * definitions in this file.
+	 * @param scap_stats_struct pointer to `struct scap_stats`.
 	 * @return `0` on success, `errno` in case of error.
 	 */
-	int pman_get_scap_stats(void* scap_stats_struct);
+	int pman_get_scap_stats(struct scap_stats* scap_stats_struct);
+
+	/**
+	 * @brief Return a `scap_stats_v2` struct filled with statistics.
+	 *
+	 * @param flags holding statistics category flags.
+	 * @param nstats number of stats allocated.
+	 * @param rc return code, SCAP_FAILURE in case of error.
+	 *
+	 * @return pointer to `struct scap_stats_v2`
+	 */
+	struct scap_stats_v2* pman_get_scap_stats_v2(uint32_t flags, uint32_t* nstats, int32_t* rc);
 
 	/**
 	 * @brief Receive an array with `nCPUs` elements. For every CPU
@@ -243,6 +326,48 @@ extern "C"
 	 * @param desired_snaplen maximum length we accept
 	 */
 	void pman_set_snaplen(uint32_t desired_snaplen);
+
+	/**
+	 * @brief Set the boot_time so all the events generated
+	 * by the probe can provide a full timestamp based on Epoch.
+	 *
+	 * @param boot_time system boot_time from Epoch.
+	 */
+	void pman_set_boot_time(uint64_t boot_time);
+
+	void pman_set_dropping_mode(bool value);
+
+	void pman_set_sampling_ratio(uint32_t value);
+
+	/**
+	 * @brief Ask driver to drop failed syscalls.
+	 * It only applied to syscall exit events.
+	 *
+	 * @param drop_failed whether to enable the drop failed mode.
+	 */
+	void pman_set_drop_failed(bool drop_failed);
+
+	/**
+	 * @brief Ask driver to enable/disable dynamic_snaplen.
+	 *
+	 * @param do_dynamic_snaplen whether to enable the dynamic_snaplen.
+	 */
+	void pman_set_do_dynamic_snaplen(bool do_dynamic_snaplen);
+
+	/**
+	 * @brief Ask driver to set a range of interesting ports.
+	 *
+	 * @param range_start first interesting port.
+	 * @param range_end last interesting port.
+	 */
+	void pman_set_fullcapture_port_range(uint16_t range_start, uint16_t range_end);
+
+	/**
+	 * @brief Ask driver to set a specific statsd_port.
+	 *
+	 * @param statsd_port port number.
+	 */
+	void pman_set_statsd_port(uint16_t statsd_port);
 
 	/**
 	 * @brief Get API version to check it a runtime.
@@ -319,43 +444,6 @@ extern "C"
 	 *
 	 */
 	void pman_mark_single_64bit_syscall(int syscall_id, bool interesting);
-
-	/**
-	 * @brief Mark all syscalls as uninteresting.
-	 */
-	void pman_clean_all_64bit_interesting_syscalls(void);
-
-	/////////////////////////////
-	// TEST HELPERS
-	/////////////////////////////
-#ifdef TEST_HELPERS
-
-	/**
-	 * @brief Print some statistics about events captured and
-	 * events dropped
-	 *
-	 * @return `0` on success, `errno` in case of error.
-	 */
-	int pman_print_stats(void);
-
-	/**
-	 * @brief Given the event type, returns the number of params
-	 * for that event.
-	 *
-	 * @param event_type event type
-	 * @return number of params associated with the event type
-	 */
-	uint8_t pman_get_event_params(int event_type);
-
-	/**
-	 * @brief Given the event type, returns the name of the BPF
-	 * program associated with that event.
-	 *
-	 * @param event_type event type
-	 * @return name of the BPF program associated with the event type
-	 */
-	const char* pman_get_event_prog_name(int event_type);
-#endif
 
 #ifdef __cplusplus
 }

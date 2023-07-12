@@ -16,12 +16,12 @@ int BPF_PROG(link_e,
 	     long id)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, LINK_E_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, LINK_E_SIZE, PPME_SYSCALL_LINK_2_E))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_SYSCALL_LINK_2_E, LINK_E_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -58,17 +58,17 @@ int BPF_PROG(link_x,
 
 	/* Parameter 2: oldpath (type: PT_FSPATH) */
 	unsigned long old_path_pointer = extract__syscall_argument(regs, 0);
-	auxmap__store_charbuf_param(auxmap, old_path_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, old_path_pointer, MAX_PATH, USER);
 
 	/* Parameter 3: newpath (type: PT_FSPATH) */
 	unsigned long new_path_pointer = extract__syscall_argument(regs, 1);
-	auxmap__store_charbuf_param(auxmap, new_path_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, new_path_pointer, MAX_PATH, USER);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }

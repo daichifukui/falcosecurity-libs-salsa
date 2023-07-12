@@ -36,6 +36,54 @@
 
 /*=============================== ARCH SPECIFIC ===========================*/
 
+/*=============================== SIGNALS ===========================*/
+
+#define SI_QUEUE -1
+#define SI_USER 0
+#define SIGHUP 1
+#define SIGINT 2
+#define SIGQUIT 3
+#define SIGILL 4
+#define SIGTRAP 5
+#define SIGABRT 6
+#define SIGIOT 6
+#define SIGBUS 7
+#define SIGFPE 8
+#define SIGKILL 9
+#define SIGUSR1 10
+#define SIGSEGV 11
+#define SIGUSR2 12
+#define SIGPIPE 13
+#define SIGALRM 14
+#define SIGTERM 15
+#define SIGSTKFLT 16
+#define SIGCHLD 17
+#define SIGCONT 18
+#define SIGSTOP 19
+#define SIGTSTP 20
+#define SIGTTIN 21
+#define SIGTTOU 22
+#define SIGURG 23
+#define SIGXCPU 24
+#define SIGXFSZ 25
+#define SIGVTALRM 26
+#define SIGPROF 27
+#define SIGWINCH 28
+#define SIGIO 29
+#define SIGPOLL SIGIO
+/*
+#define SIGLOST		29
+*/
+#define SIGPWR 30
+#define SIGSYS 31
+#define SIGUNUSED 31
+#define SIGRTMIN 32
+#define __SIGRTMAX 64
+#define _NSIG (__SIGRTMAX + 1)
+#define SIGRTMAX _NSIG
+
+/*=============================== SIGNALS ===========================*/
+
 /*=============================== FLAGS ===========================*/
 
 //////////////////////////
@@ -336,12 +384,15 @@
 #define SO_RCVLOWAT 18
 #define SO_SNDLOWAT 19
 
-/* In kernel definitions they are called `SO_RCVTIMEO_OLD` and `SO_SNDTIMEO_OLD`,
- * since there are new definitions `SO_RCVTIMEO_NEW` `SO_SNDTIMEO_NEW`.
- * We keep names without `OLD` for compatibility with our `sockopt_optname_to_scap()`
+/* Define all flavours just to be sure to catch at least one of them
+ * https://github.com/torvalds/linux/commit/a9beb86ae6e55bd92f38453c8623de60b8e5a308
  */
-#define SO_RCVTIMEO 20 /* SO_RCVTIMEO_OLD */
-#define SO_SNDTIMEO 21 /* SO_SNDTIMEO_OLD */
+#define SO_RCVTIMEO 20
+#define SO_RCVTIMEO_OLD 20
+#define SO_RCVTIMEO_NEW 66
+#define SO_SNDTIMEO 21
+#define SO_SNDTIMEO_OLD 21
+#define SO_SNDTIMEO_NEW 67
 
 /* Security levels - as per NRL IPv6 - don't actually do anything */
 #define SO_SECURITY_AUTHENTICATION 22
@@ -659,6 +710,30 @@
 #define S_IWOTH 00002
 #define S_IXOTH 00001
 
+//////////////////////////
+// epoll_create1 flags
+//////////////////////////
+
+#define EPOLL_CLOEXEC 02000000
+
+//////////////////////////
+// mlock2 flags
+//////////////////////////
+
+/* `/include/uapi/asm-generic/mman-common.h` from kernel source tree. */
+
+#define MLOCK_ONFAULT 0x01 /* Lock pages in range after they are faulted in, do not prefault */
+
+//////////////////////////
+// mlockall flags
+//////////////////////////
+
+/* `/include/uapi/asm-generic/mman.h` from kernel source tree. */
+
+#define MCL_CURRENT 1 /* lock all current mappings */
+#define MCL_FUTURE 2  /* lock all future mappings */
+#define MCL_ONFAULT 4 /* lock all pages that are faulted in */
+
 /*=============================== FLAGS ===========================*/
 
 /*=============================== PROTOCOL/ADDRESS FAMILIES ===========================*/
@@ -840,6 +915,13 @@
 /*=============================== CAPABILITIES ===========================*/
 
 /* `/include/uapi/linux/capability.h` from kernel source tree. */
+
+/*
+ * Bit location of each capability (used by user-space library and kernel)
+ */
+
+#define CAP_TO_INDEX(x) ((x) >> 5)	/* 1 << 5 == bits in __u32 */
+#define CAP_TO_MASK(x) (1U << ((x)&31)) /* mask for indexed __u32 */
 
 /* In a system with the [_POSIX_CHOWN_RESTRICTED] option defined, this
    overrides the restriction of changing file ownership and group
@@ -1152,6 +1234,12 @@
 
 #define CAP_LAST_CAP CAP_CHECKPOINT_RESTORE
 
+/* `/include/linux/capability.h` from kernel source tree. */
+
+#define cap_raised(c, flag) ((c).cap[CAP_TO_INDEX(flag)] & CAP_TO_MASK(flag))
+
+#define cap_raised___v6_3(c, flag) (((c).val & (1 << (flag))) != 0)
+
 /*=============================== CAPABILITIES ===========================*/
 
 /*=============================== DIRECTORY_NOTIFICATIONS ===========================*/
@@ -1194,6 +1282,7 @@
 #define MAJOR(dev) ((unsigned int)((dev) >> MINORBITS))
 #define MINOR(dev) ((unsigned int)((dev)&MINORMASK))
 #define MKDEV(ma, mi) (((ma) << MINORBITS) | (mi))
+#define PPM_NULL_RDEV MKDEV(1, 3)
 
 /*=============================== DEVICE_VERSIONS ===========================*/
 
@@ -1285,5 +1374,144 @@
 #define IIF_ALL (IIF_BGRACE | IIF_IGRACE | IIF_FLAGS)
 
 /*=============================== QUOTACTL SYSCALL ===========================*/
+
+/*=============================== SPLICE SYSCALL =============================*/
+
+#define SPLICE_F_MOVE	   (0x01)	
+#define SPLICE_F_NONBLOCK  (0x02) 
+#define SPLICE_F_MORE	   (0x04)	
+#define SPLICE_F_GIFT	   (0x08)	
+
+#define SPLICE_F_ALL (SPLICE_F_MOVE|SPLICE_F_NONBLOCK|SPLICE_F_MORE|SPLICE_F_GIFT)
+
+/*=============================== SPLICE SYSCALL =============================*/
+
+/*=============================== INODE/SUPERBLOCK FLAGS ===========================*/
+
+/* `/include/linux/fs.h` from kernel source tree. */
+
+#define SB_RDONLY 1	     /* Mount read-only */
+#define S_IMMUTABLE (1 << 3) /* Immutable file */
+
+/* `/include/uapi/linux/stat.h` from kernel source tree. */
+
+#define S_IFMT 00170000
+#define S_IFSOCK 0140000
+#define S_IFLNK 0120000
+#define S_IFREG 0100000
+#define S_IFBLK 0060000
+#define S_IFDIR 0040000
+#define S_IFCHR 0020000
+#define S_IFIFO 0010000
+#define S_ISUID 0004000
+#define S_ISGID 0002000
+#define S_ISVTX 0001000
+#define S_ISREG(m) (((m)&S_IFMT) == S_IFREG)
+#define S_ISDIR(m) (((m)&S_IFMT) == S_IFDIR)
+#define S_ISLNK(m) (((m)&S_IFMT) == S_IFLNK)
+
+/*=============================== INODE/SUPERBLOCK FLAGS ===========================*/
+
+/*=============================== SOCKETCALL CODES ===========================*/
+
+#define SYS_SOCKET 1	  /* sys_socket(2)		*/
+#define SYS_BIND 2	  /* sys_bind(2)			*/
+#define SYS_CONNECT 3	  /* sys_connect(2)		*/
+#define SYS_LISTEN 4	  /* sys_listen(2)		*/
+#define SYS_ACCEPT 5	  /* sys_accept(2)		*/
+#define SYS_GETSOCKNAME 6 /* sys_getsockname(2)		*/
+#define SYS_GETPEERNAME 7 /* sys_getpeername(2)		*/
+#define SYS_SOCKETPAIR 8  /* sys_socketpair(2)		*/
+#define SYS_SEND 9	  /* sys_send(2)			*/
+#define SYS_RECV 10	  /* sys_recv(2)			*/
+#define SYS_SENDTO 11	  /* sys_sendto(2)		*/
+#define SYS_RECVFROM 12	  /* sys_recvfrom(2)		*/
+#define SYS_SHUTDOWN 13	  /* sys_shutdown(2)		*/
+#define SYS_SETSOCKOPT 14 /* sys_setsockopt(2)		*/
+#define SYS_GETSOCKOPT 15 /* sys_getsockopt(2)		*/
+#define SYS_SENDMSG 16	  /* sys_sendmsg(2)		*/
+#define SYS_RECVMSG 17	  /* sys_recvmsg(2)		*/
+#define SYS_ACCEPT4 18	  /* sys_accept4(2)		*/
+#define SYS_RECVMMSG 19	  /* sys_recvmmsg(2)		*/
+#define SYS_SENDMMSG 20	  /* sys_sendmmsg(2)		*/
+
+/*=============================== SOCKETCALL CODES ===========================*/
+
+/*=============================== OPENED FILE DESCRIPTORS ===========================*/
+
+/* `/include/asm-generic/bitsperlong.h` from kernel source tree. */
+
+#define BITS_PER_LONG 64
+#define BIT_WORD(nr)		((nr) / BITS_PER_LONG)
+
+/*=============================== OPENED FILE DESCRIPTORS ===========================*/
+
+/*==================================== PRCTL OPTIONS ================================*/
+
+#define PR_SET_PDEATHSIG  1
+#define PR_GET_PDEATHSIG  2
+#define PR_GET_DUMPABLE   3
+#define PR_SET_DUMPABLE   4
+#define PR_GET_UNALIGN	  5
+#define PR_SET_UNALIGN	  6
+#define PR_GET_KEEPCAPS   7
+#define PR_SET_KEEPCAPS   8
+#define PR_GET_FPEMU  9
+#define PR_SET_FPEMU 10
+#define PR_GET_FPEXC	11
+#define PR_SET_FPEXC	12
+#define PR_GET_TIMING   13
+#define PR_SET_TIMING   14
+#define PR_SET_NAME    15
+#define PR_GET_NAME    16
+#define PR_GET_ENDIAN	19
+#define PR_SET_ENDIAN	20
+#define PR_GET_SECCOMP	21
+#define PR_SET_SECCOMP	22
+#define PR_CAPBSET_READ 23
+#define PR_CAPBSET_DROP 24
+#define PR_GET_TSC 25
+#define PR_SET_TSC 26
+#define PR_GET_SECUREBITS 27
+#define PR_SET_SECUREBITS 28
+#define PR_SET_TIMERSLACK 29
+#define PR_GET_TIMERSLACK 30
+#define PR_TASK_PERF_EVENTS_DISABLE		31
+#define PR_TASK_PERF_EVENTS_ENABLE		32
+#define PR_MCE_KILL	33
+#define PR_MCE_KILL_GET 34
+#define PR_SET_MM		35
+#define PR_SET_PTRACER 0x59616d61
+#define PR_SET_CHILD_SUBREAPER	36
+#define PR_GET_CHILD_SUBREAPER	37
+#define PR_SET_NO_NEW_PRIVS	38
+#define PR_GET_NO_NEW_PRIVS	39
+#define PR_GET_TID_ADDRESS	40
+#define PR_SET_THP_DISABLE	41
+#define PR_GET_THP_DISABLE	42
+#define PR_MPX_ENABLE_MANAGEMENT  43
+#define PR_MPX_DISABLE_MANAGEMENT 44
+#define PR_SET_FP_MODE		45
+#define PR_GET_FP_MODE		46
+#define PR_CAP_AMBIENT			47
+#define PR_SVE_SET_VL			50
+#define PR_SVE_GET_VL			51
+#define PR_GET_SPECULATION_CTRL		52
+#define PR_SET_SPECULATION_CTRL		53
+#define PR_PAC_RESET_KEYS		54
+#define PR_SET_TAGGED_ADDR_CTRL		55
+#define PR_GET_TAGGED_ADDR_CTRL		56
+#define PR_SET_IO_FLUSHER		57
+#define PR_GET_IO_FLUSHER		58
+#define PR_SET_SYSCALL_USER_DISPATCH	59
+#define PR_PAC_SET_ENABLED_KEYS		60
+#define PR_PAC_GET_ENABLED_KEYS		61
+#define PR_SCHED_CORE			62
+#define PR_SME_SET_VL			63
+#define PR_SME_GET_VL			64
+#define PR_SET_VMA		0x53564d41
+
+/*==================================== PRCTL OPTIONS ================================*/
+
 
 #endif /* __MISSING_DEFINITIONS_H__ */
