@@ -50,11 +50,19 @@ std::string get_event_category_name(ppm_event_category category)
 //
 // Get the string representation of a ppm_event_type
 //
-std::string get_event_type_name(uint16_t type)
+std::string get_event_type_name(sinsp& inspector, sinsp_evt* ev)
 {
-	if (type < PPM_EVENT_MAX && type != PPME_GENERIC_E && type != PPME_GENERIC_X)
+	uint16_t type = ev->get_type();
+	if (type >= PPM_EVENT_MAX)
 	{
-		return g_infotables.m_event_info[type].name;
+		return "UNKNOWN " + std::to_string(type);
 	}
-	return "UNKNOWN " + to_string(type);
+	if (type != PPME_GENERIC_E && type != PPME_GENERIC_X)
+	{
+		return scap_get_event_info_table()[type].name;
+	}
+
+	sinsp_evt_param *parinfo = ev->get_param(0);
+	uint16_t ppm_sc = *(uint16_t *)parinfo->m_val;
+	return scap_get_ppm_sc_name((ppm_sc_code)ppm_sc);
 }

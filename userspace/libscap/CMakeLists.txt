@@ -13,20 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../../common")
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../common")
 
 option(USE_BUNDLED_DEPS "Enable bundled dependencies instead of using the system ones" ON)
 
 option(BUILD_LIBSCAP_MODERN_BPF "Enable modern bpf probe" OFF)
-
-if(NOT MSVC)
-	if(CMAKE_SYSTEM_NAME MATCHES "Linux")
-		add_definitions(-DHAS_CAPTURE)
-	endif()
-else() # MSVC
-	# todo(leogr): this should be removed - double check
-	add_definitions(-DHAS_CAPTURE)
-endif()
 
 include(ExternalProject)
 
@@ -55,12 +46,13 @@ if(NOT DEFINED SCAP_HOST_ROOT_ENV_VAR_NAME)
 endif()
 add_definitions(-DSCAP_HOST_ROOT_ENV_VAR_NAME="${SCAP_HOST_ROOT_ENV_VAR_NAME}")
 
-if (DEFINED SCAP_BPF_PROGS_MAX)
-	add_definitions(-DBPF_PROGS_MAX=${SCAP_BPF_PROGS_MAX})
+if(NOT DEFINED SCAP_HOSTNAME_ENV_VAR)
+	set(SCAP_HOSTNAME_ENV_VAR "SCAP_HOSTNAME")
 endif()
+add_definitions(-DSCAP_HOSTNAME_ENV_VAR="${SCAP_HOSTNAME_ENV_VAR}")
 
-if(CYGWIN)
-include_directories("${WIN_HAL_INCLUDE}")
+if (DEFINED SCAP_BPF_PROGS_TAIL_CALLED_MAX)
+	add_definitions(-DBPF_PROGS_TAIL_CALLED_MAX=${SCAP_BPF_PROGS_TAIL_CALLED_MAX})
 endif()
 
 list(APPEND targetfiles
@@ -69,37 +61,25 @@ list(APPEND targetfiles
 	scap_iflist.c
 	scap_savefile.c
 	scap_procs.c
-	scap_userlist.c)
+	scap_userlist.c
+	scap_machine_agent.c
+	scap_suppress.c)
 
 if(CMAKE_SYSTEM_NAME MATCHES "Linux")
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}) # temporary
     include_directories(${PROJECT_BINARY_DIR}/driver/src)
 endif()
 
-if(CYGWIN OR WIN32)
-	list(APPEND targetfiles
-		windows_hal.c)
-endif()
-
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
-add_library(scap STATIC
+add_library(scap
 	${targetfiles})
 
-if(USE_BUNDLED_ZLIB AND NOT MINIMAL_BUILD)
-	add_dependencies(scap zlib)
-endif()
+set_scap_target_properties(scap)
 
 if (CMAKE_SYSTEM_NAME MATCHES "SunOS")
 	target_link_libraries(scap
 		socket nsl)
-elseif (WIN32)
-	target_link_libraries(scap
-		Ws2_32.lib)
-elseif (CYGWIN)
-	target_link_libraries(scap
-		/lib/w32api/libpsapi.a
-		${WIN_HAL_LIB}/dragent_win_hal.lib)
 endif()
 
 if(NOT MINIMAL_BUILD)
@@ -107,14 +87,14 @@ target_link_libraries(scap
 	"${ZLIB_LIB}")
 endif()
 
+add_library(scap_error strerror.c)
+
+target_link_libraries(scap scap_error)
+
+set_scap_target_properties(scap_error)
+
 if(CMAKE_SYSTEM_NAME MATCHES "Linux")
-    option(BUILD_LIBSCAP_EXAMPLES "Build libscap examples" ON)
-
-    if (BUILD_LIBSCAP_EXAMPLES)
-        add_subdirectory(examples/01-open)
-        add_subdirectory(examples/02-validatebuffer)
-    endif()
-
+	option(BUILD_LIBSCAP_EXAMPLES "Build libscap examples" ON)
 	include(FindMakedev)
 endif()
 
@@ -141,54 +121,75 @@ elseif(APPLE)
 	include_directories(macos)
 endif()
 
+target_link_libraries(scap scap_platform)
+
 add_library(scap_event_schema
 		scap_event.c
-		syscall_info_table.c
+		ppm_sc_names.c
 		../../driver/dynamic_params_table.c
 		../../driver/event_table.c
 		../../driver/flags_table.c
-		../../driver/tp_table.c)
+        )
+
 target_link_libraries(scap scap_event_schema)
+
+set_scap_target_properties(scap_event_schema)
 
 if(CMAKE_SYSTEM_NAME MATCHES "Linux")
 	add_library(driver_event_schema
-		../../driver/syscall_table.c
+		../../driver/syscall_table64.c
 		../../driver/fillers_table.c)
 	target_link_libraries(scap_event_schema driver_event_schema)
+	set_scap_target_properties(scap_event_schema)
 endif()
 
-add_library(scap_engine_util
-	scap_engine_util.c
-	ringbuffer/devset.c
-	ringbuffer/ringbuffer.c)
+if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+	add_library(scap_engine_util
+		scap_engine_util.c
+		ringbuffer/devset.c
+		ringbuffer/ringbuffer.c)
 
-target_link_libraries(scap scap_engine_util)
+	target_link_libraries(scap scap_engine_util)
+	set_scap_target_properties(scap_engine_util)
+endif()
 
 add_definitions(-DHAS_ENGINE_NOOP)
 add_subdirectory(engine/noop)
 # don't link the noop engine to libscap directly,
 # it's a helper library for other engines (it's completely useless on its own)
 
-add_definitions(-DHAS_ENGINE_NODRIVER)
-add_subdirectory(engine/nodriver)
-target_link_libraries(scap scap_engine_nodriver)
+if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+	add_definitions(-DHAS_ENGINE_NODRIVER)
+	add_subdirectory(engine/nodriver)
+	target_link_libraries(scap scap_engine_nodriver)
+endif()
 
 add_definitions(-DHAS_ENGINE_SAVEFILE)
 add_subdirectory(engine/savefile)
-target_link_libraries(scap scap_engine_savefile)
+# The static and shared build differs here because a shared scap_engine_savefile
+# will result in circular dependencies.
+if(NOT BUILD_SHARED_LIBS)
+	target_link_libraries(scap scap_engine_savefile)
+endif()
 
 add_definitions(-DHAS_ENGINE_SOURCE_PLUGIN)
 add_subdirectory(engine/source_plugin)
 target_link_libraries(scap scap_engine_source_plugin)
 
-add_definitions(-DHAS_ENGINE_UDIG)
-add_subdirectory(engine/udig)
-target_link_libraries(scap scap_engine_udig)
-
 if(CMAKE_SYSTEM_NAME MATCHES "Linux")
-	add_definitions(-DHAS_ENGINE_BPF)
-	add_subdirectory(engine/bpf)
-	target_link_libraries(scap scap_engine_bpf)
+	add_definitions(-DHAS_ENGINE_UDIG)
+	add_subdirectory(engine/udig)
+	target_link_libraries(scap scap_engine_udig)
+
+	if (NOT MINIMAL_BUILD OR BUILD_LIBSCAP_MODERN_BPF)
+		include(libelf)
+	endif()
+
+	if (NOT MINIMAL_BUILD)
+		add_definitions(-DHAS_ENGINE_BPF)
+		add_subdirectory(engine/bpf)
+		target_link_libraries(scap scap_engine_bpf)
+	endif()
 
 	add_definitions(-DHAS_ENGINE_KMOD)
 	add_subdirectory(engine/kmod)
@@ -208,6 +209,46 @@ if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND CMAKE_SYSTEM_NAME MATCHES "Linux
 	if (BUILD_LIBSCAP_GVISOR)
 		add_definitions(-DHAS_ENGINE_GVISOR)
 		add_subdirectory(engine/gvisor)
-		target_link_libraries(scap scap_engine_gvisor)
+		# The static and shared build differs here because a shared scap_engine_gvisor
+		# will result in circular dependencies.
+		if(BUILD_SHARED_LIBS)
+			# We can move this to the gvisor CMakeFile when we use
+			# CMake 3.13 or later.
+			# https://cmake.org/cmake/help/latest/policy/CMP0079.html
+			target_link_libraries(scap
+				${CMAKE_THREAD_LIBS_INIT}
+				${PROTOBUF_LIB}
+				${JSONCPP_LIB}
+			)
+		else()
+			target_link_libraries(scap scap_engine_gvisor)
+		endif()
 	endif()
+endif()
+
+# We might need to filter this.
+get_target_property(scap_link_libraries scap LINK_LIBRARIES)
+if(TARGET scap_engine_bpf)
+	get_target_property(scap_engine_bpf_link_libraries scap_engine_bpf LINK_LIBRARIES)
+	if (scap_engine_bpf_link_libraries)
+		list(APPEND scap_link_libraries ${scap_engine_bpf_link_libraries})
+	endif()
+endif()
+#get_target_property(scap_engine_kmod_link_libraries scap_engine_kmod LINK_LIBRARIES)
+get_target_property(scap_event_schema_link_libraries scap_event_schema LINK_LIBRARIES)
+if (scap_event_schema_link_libraries)
+	list(APPEND scap_link_libraries ${scap_event_schema_link_libraries})
+endif()
+
+set(scap_link_flags "")
+foreach(link_library scap_engine_noop ${scap_link_libraries})
+	list(APPEND scap_link_flags "-l${link_library}")
+endforeach()
+list(REMOVE_DUPLICATES scap_link_flags)
+string(REPLACE ";" " " SCAP_LINK_LIBRARIES_FLAGS "${scap_link_flags}")
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/libscap.pc.in ${CMAKE_CURRENT_BINARY_DIR}/libscap.pc @ONLY)
+
+if (BUILD_LIBSCAP_EXAMPLES)
+	add_subdirectory(examples/01-open)
+	add_subdirectory(examples/02-validatebuffer)
 endif()

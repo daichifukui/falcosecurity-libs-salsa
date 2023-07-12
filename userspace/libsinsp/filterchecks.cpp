@@ -32,6 +32,10 @@ limitations under the License.
 #include "tracers.h"
 #include "value_parser.h"
 
+#include "strlcpy.h"
+
+using namespace std;
+
 extern sinsp_evttables g_infotables;
 int32_t g_screen_w = -1;
 bool g_filterchecks_force_raw_times = false;
@@ -65,7 +69,7 @@ bool g_filterchecks_force_raw_times = false;
 int32_t gmt2local(time_t t)
 {
 	int dt, dir;
-	struct tm *gmt, *loc;
+	struct tm *gmt, *tmp_gmt, *loc;
 	struct tm sgmt;
 
 	if(t == 0)
@@ -74,8 +78,17 @@ int32_t gmt2local(time_t t)
 	}
 
 	gmt = &sgmt;
-	*gmt = *gmtime(&t);
+	tmp_gmt = gmtime(&t);
+	if (tmp_gmt == NULL)
+	{
+		throw sinsp_exception("cannot get gmtime");
+	}
+	*gmt = *tmp_gmt;
 	loc = localtime(&t);
+	if(loc == NULL)
+	{
+		throw sinsp_exception("cannot get localtime");
+	}
 
 	dt = (loc->tm_hour - gmt->tm_hour) * 60 * 60 + (loc->tm_min - gmt->tm_min) * 60;
 
@@ -181,6 +194,7 @@ bool sinsp_filter_check_fd::extract_fdname_from_creator(sinsp_evt *evt, OUT uint
 	case PPME_SOCKET_ACCEPT_5_X:
 	case PPME_SOCKET_ACCEPT4_X:
 	case PPME_SOCKET_ACCEPT4_5_X:
+	case PPME_SOCKET_ACCEPT4_6_X:
 	case PPME_SYSCALL_CREAT_X:
 		{
 			const char* argstr = evt->get_param_as_str(1, &resolved_argstr,
@@ -252,8 +266,7 @@ bool sinsp_filter_check_fd::extract_fdname_from_creator(sinsp_evt *evt, OUT uint
 				sdir.c_str(),
 				(uint32_t)sdir.length(),
 				name,
-				namelen,
-				m_inspector->m_is_windows);
+				namelen);
 
 			if(fd_nameraw)
 			{
@@ -410,6 +423,7 @@ uint8_t* sinsp_filter_check_fd::extract_from_null_fd(sinsp_evt *evt, OUT uint32_
 		case PPME_SOCKET_ACCEPT_5_E:
 		case PPME_SOCKET_ACCEPT4_E:
 		case PPME_SOCKET_ACCEPT4_5_E:
+		case PPME_SOCKET_ACCEPT4_6_E:
                 	//
                 	// Note, this is not accurate, because it always
                 	// returns IPv4 even if this could be IPv6 or unix.
@@ -420,14 +434,17 @@ uint8_t* sinsp_filter_check_fd::extract_from_null_fd(sinsp_evt *evt, OUT uint32_
                 	m_tcstr[1] = 0;
                 	return m_tcstr;
 		case PPME_SYSCALL_PIPE_E:
+		case PPME_SYSCALL_PIPE2_E:
 			m_tcstr[0] = CHAR_FD_FIFO;
 			m_tcstr[1] = 0;
 			return m_tcstr;
 		case PPME_SYSCALL_EVENTFD_E:
+		case PPME_SYSCALL_EVENTFD2_E:
 			m_tcstr[0] = CHAR_FD_EVENT;
 			m_tcstr[1] = 0;
 			return m_tcstr;
 		case PPME_SYSCALL_SIGNALFD_E:
+		case PPME_SYSCALL_SIGNALFD4_E:
 			m_tcstr[0] = CHAR_FD_SIGNAL;
 			m_tcstr[1] = 0;
 			return m_tcstr;
@@ -436,6 +453,7 @@ uint8_t* sinsp_filter_check_fd::extract_from_null_fd(sinsp_evt *evt, OUT uint32_
 			m_tcstr[1] = 0;
 			return m_tcstr;
 		case PPME_SYSCALL_INOTIFY_INIT_E:
+		case PPME_SYSCALL_INOTIFY_INIT1_E:
 			m_tcstr[0] = CHAR_FD_INOTIFY;
 			m_tcstr[1] = 0;
 			return m_tcstr;
@@ -517,6 +535,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 			sanitize_string(m_tstr);
 		}
 		RETURN_EXTRACT_STRING(m_tstr);
+		break;
 	case TYPE_FDTYPE:
 		if(m_fdinfo == NULL)
 		{
@@ -527,7 +546,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 			uint8_t *typestr = (uint8_t*)m_fdinfo->get_typestring();
 			RETURN_EXTRACT_CSTR(typestr);
 		}
-
+		break;
 	case TYPE_DIRECTORY:
 	case TYPE_CONTAINERDIRECTORY:
 		{
@@ -570,6 +589,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 
 			RETURN_EXTRACT_STRING(m_tstr);
 		}
+		break;
 	case TYPE_FILENAME:
 		{
 			if(m_fdinfo == NULL)
@@ -603,6 +623,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 
 			RETURN_EXTRACT_STRING(m_tstr);
 		}
+		break;
 	case TYPE_FDTYPECHAR:
 		if(m_fdinfo == NULL)
 		{
@@ -636,7 +657,6 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip);
 			}
 		}
-
 		break;
 	case TYPE_CLIENTIP_NAME:
 		{
@@ -666,7 +686,6 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				RETURN_EXTRACT_STRING(m_tstr);
 			}
 		}
-
 		break;
 	case TYPE_SNET:
 	case TYPE_SERVERIP:
@@ -699,7 +718,6 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_ip);
 			}
 		}
-
 		break;
 	case TYPE_SERVERIP_NAME:
 		{
@@ -737,7 +755,6 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				RETURN_EXTRACT_STRING(m_tstr);
 			}
 		}
-
 		break;
 	case TYPE_LNET:
 	case TYPE_RNET:
@@ -763,6 +780,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				return NULL;
 			}
 
+			/* With local we mean that the client address corresponds to one of our local interfaces */
 			bool is_local;
 
 			if(evt_type == SCAP_FD_IPV4_SOCK)
@@ -912,6 +930,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport);
 			}
 		}
+		break;
 	case TYPE_CLIENTPROTO:
 		{
 			if(m_fdinfo == NULL)
@@ -938,6 +957,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 
 			RETURN_EXTRACT_STRING(m_tstr);
 		}
+		break;
 	case TYPE_SERVERPORT:
 		{
 			if(m_fdinfo == NULL)
@@ -978,6 +998,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				return NULL;
 			}
 		}
+		break;
 	case TYPE_SERVERPROTO:
 		{
 			if(m_fdinfo == NULL)
@@ -1030,6 +1051,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 
 			RETURN_EXTRACT_STRING(m_tstr);
 		}
+		break;
 	case TYPE_LPORT:
 	case TYPE_RPORT:
 		{
@@ -1061,7 +1083,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				is_local = m_inspector->get_ifaddr_list()->is_ipv6addr_in_local_machine(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip, m_tinfo);
 			}
 
- 	                if(is_local)
+ 	        if(is_local)
 			{
 				if(m_field_id == TYPE_LPORT || m_field_id == TYPE_LPROTO)
 				{
@@ -1112,7 +1134,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				}
 			}
 		}
-
+		break;
 
 	case TYPE_LPROTO:
 	case TYPE_RPROTO:
@@ -1202,6 +1224,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 			m_tstr = port_to_string(nport, this->m_fdinfo->get_l4proto(), m_inspector->m_hostname_and_port_resolution_enabled);
 			RETURN_EXTRACT_STRING(m_tstr);
 		}
+		break;
 
 	case TYPE_L4PROTO:
 		{
@@ -1233,6 +1256,7 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 
 			RETURN_EXTRACT_STRING(m_tstr);
 		}
+		break;
 	case TYPE_IS_SERVER:
 		{
 			if(m_fdinfo == NULL)
@@ -1288,11 +1312,10 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 		break;
 	case TYPE_UID:
 		{
-			if(evt->get_type() == PPME_CONTAINER_JSON_E || evt->get_type() == PPME_CONTAINER_JSON_2_E)
+			if(m_tinfo == nullptr)
 			{
 				return NULL;
 			}
-			ASSERT(m_tinfo != NULL);
 
 			m_tstr = to_string(m_tinfo->m_tid) + to_string(m_tinfo->m_lastevent_fd);
 			RETURN_EXTRACT_STRING(m_tstr);
@@ -1365,9 +1388,9 @@ uint8_t* sinsp_filter_check_fd::extract(sinsp_evt *evt, OUT uint32_t* len, bool 
 				return NULL;
 			}
 
-			m_tbool = m_fdinfo->get_ino();
+			m_conv_uint64 = m_fdinfo->get_ino();
 
-			RETURN_EXTRACT_VAR(m_tbool);
+			RETURN_EXTRACT_VAR(m_conv_uint64);
 		}
 		break;
 	case TYPE_FDNAMERAW:
@@ -1849,62 +1872,79 @@ bool sinsp_filter_check_fd::compare(sinsp_evt *evt)
 ///////////////////////////////////////////////////////////////////////////////
 const filtercheck_field_info sinsp_filter_check_thread_fields[] =
 {
-	{PT_INT64, EPF_NONE, PF_ID, "proc.pid", "Process ID", "the id of the process generating the event."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.exe", "First Argument", "the first command line argument (usually the executable name or a custom one)."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.name", "Name", "the name (excluding the path) of the executable generating the event."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.args", "Arguments", "the arguments passed on the command line when starting the process generating the event."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.env", "Environment", "the environment variables of the process generating the event."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.cmdline", "Command Line", "full process command line, i.e. proc.name + proc.args."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.exeline", "Executable Command Line", "full process command line, with exe as first argument, i.e. proc.exe + proc.args."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.cwd", "Current Working Directory", "the current working directory of the event."},
-	{PT_UINT32, EPF_NONE, PF_DEC, "proc.nthreads", "Threads", "the number of threads that the process generating the event currently has, including the main process thread."},
-	{PT_UINT32, EPF_NONE, PF_DEC, "proc.nchilds", "Children", "the number of child threads that the process generating the event currently has. This excludes the main process thread."},
-	{PT_INT64, EPF_NONE, PF_ID, "proc.ppid", "Parent Process ID", "the pid of the parent of the process generating the event."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.pname", "Parent Name", "the name (excluding the path) of the parent of the process generating the event."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.pcmdline", "Parent Command Line", "the full command line (proc.name + proc.args) of the parent of the process generating the event."},
-	{PT_INT64, EPF_NONE, PF_ID, "proc.apid", "Ancestor Process ID", "the pid of one of the process ancestors. E.g. proc.apid[1] returns the parent pid, proc.apid[2] returns the grandparent pid, and so on. proc.apid[0] is the pid of the current process. proc.apid without arguments can be used in filters only and matches any of the process ancestors, e.g. proc.apid=1234."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.aname", "Ancestor Name", "the name (excluding the path) of one of the process ancestors. E.g. proc.aname[1] returns the parent name, proc.aname[2] returns the grandparent name, and so on. proc.aname[0] is the name of the current process. proc.aname without arguments can be used in filters only and matches any of the process ancestors, e.g. proc.aname=bash."},
-	{PT_INT64, EPF_NONE, PF_ID, "proc.loginshellid", "Login Shell ID", "the pid of the oldest shell among the ancestors of the current process, if there is one. This field can be used to separate different user sessions, and is useful in conjunction with chisels like spy_user."},
-	{PT_RELTIME, EPF_NONE, PF_DEC, "proc.duration", "Duration", "number of nanoseconds since the process started."},
-	{PT_UINT64, EPF_NONE, PF_DEC, "proc.fdopencount", "FD Count", "number of open FDs for the process"},
-	{PT_INT64, EPF_NONE, PF_DEC, "proc.fdlimit", "FD Limit", "maximum number of FDs the process can open."},
-	{PT_DOUBLE, EPF_NONE, PF_DEC, "proc.fdusage", "FD Usage", "the ratio between open FDs and maximum available FDs for the process."},
-	{PT_UINT64, EPF_NONE, PF_DEC, "proc.vmsize", "VM Size", "total virtual memory for the process (as kb)."},
-	{PT_UINT64, EPF_NONE, PF_DEC, "proc.vmrss", "VM RSS", "resident non-swapped memory for the process (as kb)."},
-	{PT_UINT64, EPF_NONE, PF_DEC, "proc.vmswap", "VM Swap", "swapped memory for the process (as kb)."},
-	{PT_UINT64, EPF_NONE, PF_DEC, "thread.pfmajor", "Major Page Faults", "number of major page faults since thread start."},
-	{PT_UINT64, EPF_NONE, PF_DEC, "thread.pfminor", "Minor Page Faults", "number of minor page faults since thread start."},
-	{PT_INT64, EPF_NONE, PF_ID, "thread.tid", "Thread ID", "the id of the thread generating the event."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.exe", "First Argument", "The first command line argument argv[0] (truncated after 4096 bytes) which is usually the executable name but it could be also a custom string, it depends on what the user specifies. This field is collected from the syscalls args or, as a fallback, extracted from /proc/<pid>/cmdline."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.pexe", "Parent First Argument", "The proc.exe (first command line argument argv[0]) of the parent process."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.aexe", "Ancestor First Argument", "The proc.exe (first command line argument argv[0]) for a specific process ancestor. You can access different levels of ancestors by using indices. For example, proc.aexe[1] retrieves the proc.exe of the parent process, proc.aexe[2] retrieves the proc.exe of the grandparent process, and so on. The current process's proc.exe line can be obtained using proc.aexe[0]. When used without any arguments, proc.aexe is applicable only in filters and matches any of the process ancestors. For instance, you can use `proc.aexe endswith java` to match any process ancestor whose proc.exe ends with the term `java`."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.exepath", "Process Executable Path", "The full executable path of the process (truncated after 1024 bytes). This field is collected only if the executable lives on the filesystem. This field is collected from the syscalls args or, as a fallback, extracted resolving the path of /proc/<pid>/exe."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.pexepath", "Parent Process Executable Path", "The proc.exepath (full executable path) of the parent process."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.aexepath", "Ancestor Executable Path", "The proc.exepath (full executable path) for a specific process ancestor. You can access different levels of ancestors by using indices. For example, proc.aexepath[1] retrieves the proc.exepath of the parent process, proc.aexepath[2] retrieves the proc.exepath of the grandparent process, and so on. The current process's proc.exepath line can be obtained using proc.aexepath[0]. When used without any arguments, proc.aexepath is applicable only in filters and matches any of the process ancestors. For instance, you can use `proc.aexepath endswith java` to match any process ancestor whose path ends with the term `java`."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.name", "Name", "The process name (truncated after 16 characters) generating the event (task->comm). This field is collected from the syscalls args or, as a fallback, extracted from /proc/<pid>/status. The name of the process and the name of the executable file on disk (if applicable) can be different if a process is given a custom name which is often the case for example for java applications."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.pname", "Parent Name", "The proc.name truncated after 16 characters) of the process generating the event."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.aname", "Ancestor Name", "The proc.name (truncated after 16 characters) for a specific process ancestor. You can access different levels of ancestors by using indices. For example, proc.aname[1] retrieves the proc.name of the parent process, proc.aname[2] retrieves the proc.name of the grandparent process, and so on. The current process's proc.name line can be obtained using proc.aname[0]. When used without any arguments, proc.aname is applicable only in filters and matches any of the process ancestors. For instance, you can use `proc.aname=bash` to match any process ancestor whose name is `bash`."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.args", "Arguments", "The arguments passed on the command line when starting the process generating the event excluding argv[0] (truncated after 4096 bytes). This field is collected from the syscalls args or, as a fallback, extracted from /proc/<pid>/cmdline."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.cmdline", "Command Line", "The concatenation of `proc.name + proc.args` (truncated after 4096 bytes) when starting the process generating the event."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.pcmdline", "Parent Command Line", "The proc.cmdline (full command line (proc.name + proc.args)) of the parent of the process generating the event."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.acmdline", "Ancestor Command Line", "The full command line (proc.name + proc.args) for a specific process ancestor. You can access different levels of ancestors by using indices. For example, proc.acmdline[1] retrieves the full command line of the parent process, proc.acmdline[2] retrieves the proc.cmdline of the grandparent process, and so on. The current process's full command line can be obtained using proc.acmdline[0].  When used without any arguments, proc.acmdline is applicable only in filters and matches any of the process ancestors. For instance, you can use `proc.acmdline contains base64` to match any process ancestor whose command line contains the term base64."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "proc.cmdnargs", "Number of Command Line args", "The number of command line args (proc.args)."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "proc.cmdlenargs", "Total Count of Characters in Command Line args", "The total count of characters / length of the comamnd line args (proc.args) combined excluding whitespaces between args."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.exeline", "Executable Command Line", "The full command line, with exe as first argument (proc.exe + proc.args) when starting the process generating the event."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.env", "Environment", "The environment variables of the process generating the event."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.cwd", "Current Working Directory", "The current working directory of the event."},
+	{PT_INT64, EPF_NONE, PF_ID, "proc.loginshellid", "Login Shell ID", "The pid of the oldest shell among the ancestors of the current process, if there is one. This field can be used to separate different user sessions, and is useful in conjunction with chisels like spy_user."},
+	{PT_INT32, EPF_NONE, PF_ID, "proc.tty", "Process TTY", "The controlling terminal of the process. 0 for processes without a terminal."},
+	{PT_INT64, EPF_NONE, PF_ID, "proc.pid", "Process ID", "The id of the process generating the event."},
+	{PT_INT64, EPF_NONE, PF_ID, "proc.ppid", "Parent Process ID", "The pid of the parent of the process generating the event."},
+	{PT_INT64, EPF_NONE, PF_ID, "proc.apid", "Ancestor Process ID", "The pid for a specific process ancestor. You can access different levels of ancestors by using indices. For example, proc.apid[1] retrieves the pid of the parent process, proc.apid[2] retrieves the pid of the grandparent process, and so on. The current process's pid can be obtained using proc.apid[0].  When used without any arguments, proc.acmdline is applicable only in filters and matches any of the process ancestors. For instance, you can use `proc.apid=1337` to match any process ancestor whose pid is equal to 1337."},
+	{PT_INT64, EPF_NONE, PF_ID, "proc.vpid", "Virtual Process ID", "The id of the process generating the event as seen from its current PID namespace."},
+	{PT_INT64, EPF_NONE, PF_ID, "proc.pvpid", "Parent Virtual Process ID", "The id of the parent process generating the event as seen from its current PID namespace."},
+	{PT_INT64, EPF_NONE, PF_ID, "proc.sid", "Process Session ID", "The session id of the process generating the event."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.sname", "Process Session Name", "The name of the current process's session leader. This is either the process with pid=proc.sid or the eldest ancestor that has the same sid as the current process."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.sid.exe", "Process Session First Argument", "The first command line argument argv[0] (usually the executable name or a custom one) of the current process's session leader. This is either the process with pid=proc.sid or the eldest ancestor that has the same sid as the current process."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.sid.exepath", "Process Session Executable Path", "The full executable path of the current process's session leader. This is either the process with pid=proc.sid or the eldest ancestor that has the same sid as the current process."},
+	{PT_INT64, EPF_NONE, PF_ID, "proc.vpgid", "Process Virtual Group ID", "The process group id of the process generating the event, as seen from its current PID namespace."},
+	{PT_RELTIME, EPF_NONE, PF_DEC, "proc.duration", "Process Duration", "Number of nanoseconds since the process started."},
+	{PT_RELTIME, EPF_NONE, PF_DEC, "proc.ppid.duration", "Parent Process Duration", "Number of nanoseconds since the parent process started."},
+	{PT_RELTIME, EPF_NONE, PF_DEC, "proc.pid.ts", "Process start ts", "Start of process as epoch timestamp in nanoseconds."},
+	{PT_RELTIME, EPF_NONE, PF_DEC, "proc.ppid.ts", "Parent Process start ts", "Start of parent process as epoch timestamp in nanoseconds."},
+	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_exe_writable", "Process Executable Is Writable", "'true' if this process' executable file is writable by the same user that spawned the process."},
+	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_exe_upper_layer", "Process Executable Is In Upper Layer", "'true' if this process' executable file is in upper layer in overlayfs. This field value can only be trusted if the underlying kernel version is greater or equal than 3.18.0, since overlayfs was introduced at that time."},
+	{PT_INT64, EPF_NONE, PF_DEC, "proc.exe_ino", "Inode number of executable file on disk", "The inode number of the executable file on disk. Can be correlated with fd.ino."},
+	{PT_ABSTIME, EPF_NONE, PF_DEC, "proc.exe_ino.ctime", "Last status change time (ctime) of executable file", "Last status change time of executable file (inode->ctime) as epoch timestamp in nanoseconds. Time is changed by writing or by setting inode information e.g. owner, group, link count, mode etc."},
+	{PT_ABSTIME, EPF_NONE, PF_DEC, "proc.exe_ino.mtime", "Last modification time (mtime) of executable file", "Last modification time of executable file (inode->mtime) as epoch timestamp in nanoseconds. Time is changed by file modifications, e.g. by mknod, truncate, utime, write of more than zero bytes etc. For tracking changes in owner, group, link count or mode, use proc.exe_ino.ctime instead."},
+	{PT_ABSTIME, EPF_NONE, PF_DEC, "proc.exe_ino.ctime_duration_proc_start", "Number of nanoseconds between ctime exe file and proc clone ts", "Number of nanoseconds between modifying status of executable image and spawning a new process using the changed executable image."},
+	{PT_ABSTIME, EPF_NONE, PF_DEC, "proc.exe_ino.ctime_duration_pidns_start", "Number of nanoseconds between pidns start ts and ctime exe file", "Number of nanoseconds between PID namespace start ts and ctime exe file if PID namespace start predates ctime."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "proc.pidns_init_start_ts", "Start ts of pid namespace", "Start of PID namespace (container or non container pid namespace) as epoch timestamp in nanoseconds."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cap_permitted", "Permitted capabilities", "The permitted capabilities set"},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cap_inheritable", "Inheritable capabilities", "The inheritable capabilities set"},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cap_effective", "Effective capabilities", "The effective capabilities set"},
+	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_container_healthcheck", "Process Is Container Healthcheck", "'true' if this process is running as a part of the container's health check."},
+	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_container_liveness_probe", "Process Is Container Liveness", "'true' if this process is running as a part of the container's liveness probe."},
+	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_container_readiness_probe", "Process Is Container Readiness", "'true' if this process is running as a part of the container's readiness probe."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "proc.fdopencount", "FD Count", "Number of open FDs for the process"},
+	{PT_INT64, EPF_NONE, PF_DEC, "proc.fdlimit", "FD Limit", "Maximum number of FDs the process can open."},
+	{PT_DOUBLE, EPF_NONE, PF_NA, "proc.fdusage", "FD Usage", "The ratio between open FDs and maximum available FDs for the process."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "proc.vmsize", "VM Size", "Total virtual memory for the process (as kb)."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "proc.vmrss", "VM RSS", "Resident non-swapped memory for the process (as kb)."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "proc.vmswap", "VM Swap", "Swapped memory for the process (as kb)."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "thread.pfmajor", "Major Page Faults", "Number of major page faults since thread start."},
+	{PT_UINT64, EPF_NONE, PF_DEC, "thread.pfminor", "Minor Page Faults", "Number of minor page faults since thread start."},
+	{PT_INT64, EPF_NONE, PF_ID, "thread.tid", "Thread ID", "The id of the thread generating the event."},
 	{PT_BOOL, EPF_NONE, PF_NA, "thread.ismain", "Main Thread", "'true' if the thread generating the event is the main one in the process."},
+	{PT_INT64, EPF_NONE, PF_ID, "thread.vtid", "Virtual Thread ID", "The id of the thread generating the event as seen from its current PID namespace."},
+	{PT_CHARBUF, EPF_TABLE_ONLY, PF_NA, "thread.nametid", "Thread Name + ID", "This field chains the process name and tid of a thread and can be used as a specific identifier of a thread for a specific execve."},
 	{PT_RELTIME, EPF_NONE, PF_DEC, "thread.exectime", "Scheduled Thread CPU Time", "CPU time spent by the last scheduled thread, in nanoseconds. Exported by switch events only."},
 	{PT_RELTIME, EPF_NONE, PF_DEC, "thread.totexectime", "Current Thread CPU Time", "Total CPU time, in nanoseconds since the beginning of the capture, for the current thread. Exported by switch events only."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cgroups", "Thread Cgroups", "all the cgroups the thread belongs to, aggregated into a single string."},
-	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "thread.cgroup", "Thread Cgroup", "the cgroup the thread belongs to, for a specific subsystem. E.g. thread.cgroup.cpuacct."},
-	{PT_INT64, EPF_NONE, PF_ID, "thread.vtid", "Virtual Thread ID", "the id of the thread generating the event as seen from its current PID namespace."},
-	{PT_INT64, EPF_NONE, PF_ID, "proc.vpid", "Virtual Process ID", "the id of the process generating the event as seen from its current PID namespace."},
-	{PT_DOUBLE, EPF_NONE, PF_NA, "thread.cpu", "Thread CPU", "the CPU consumed by the thread in the last second."},
-	{PT_DOUBLE, EPF_NONE, PF_NA, "thread.cpu.user", "Thread User CPU", "the user CPU consumed by the thread in the last second."},
-	{PT_DOUBLE, EPF_NONE, PF_NA, "thread.cpu.system", "Thread System CPU", "the system CPU consumed by the thread in the last second."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cgroups", "Thread Cgroups", "All cgroups the thread belongs to, aggregated into a single string."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "thread.cgroup", "Thread Cgroup", "The cgroup the thread belongs to, for a specific subsystem. e.g. thread.cgroup.cpuacct."},
+	{PT_UINT32, EPF_NONE, PF_DEC, "proc.nthreads", "Threads", "The number of threads that the process generating the event currently has, including the main process thread."},
+	{PT_UINT32, EPF_NONE, PF_DEC, "proc.nchilds", "Children", "The number of child threads that the process generating the event currently has. This excludes the main process thread."},
+	{PT_DOUBLE, EPF_NONE, PF_NA, "thread.cpu", "Thread CPU", "The CPU consumed by the thread in the last second."},
+	{PT_DOUBLE, EPF_NONE, PF_NA, "thread.cpu.user", "Thread User CPU", "The user CPU consumed by the thread in the last second."},
+	{PT_DOUBLE, EPF_NONE, PF_NA, "thread.cpu.system", "Thread System CPU", "The system CPU consumed by the thread in the last second."},
 	{PT_UINT64, EPF_NONE, PF_DEC, "thread.vmsize", "Thread VM Size (kb)", "For the process main thread, this is the total virtual memory for the process (as kb). For the other threads, this field is zero."},
 	{PT_UINT64, EPF_NONE, PF_DEC, "thread.vmrss", "Thread VM RSS (kb)", "For the process main thread, this is the resident non-swapped memory for the process (as kb). For the other threads, this field is zero."},
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "thread.vmsize.b", "Thread VM Size (b)", "For the process main thread, this is the total virtual memory for the process (in bytes). For the other threads, this field is zero."},
 	{PT_UINT64, EPF_TABLE_ONLY, PF_DEC, "thread.vmrss.b", "Thread VM RSS (b)", "For the process main thread, this is the resident non-swapped memory for the process (in bytes). For the other threads, this field is zero."},
-	{PT_INT64, EPF_NONE, PF_ID, "proc.sid", "Process Session ID", "the session id of the process generating the event."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.sname", "Process Session Name", "the name of the current process's session leader. This is either the process with pid=proc.sid or the eldest ancestor that has the same sid as the current process."},
-	{PT_INT32, EPF_NONE, PF_ID, "proc.tty", "Process TTY", "The controlling terminal of the process. 0 for processes without a terminal."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "proc.exepath", "Process Executable Path", "The full executable path of the process."},
-	{PT_CHARBUF, EPF_TABLE_ONLY, PF_NA, "thread.nametid", "Thread Name + ID", "this field chains the process name and tid of a thread and can be used as a specific identifier of a thread for a specific execve."},
-	{PT_INT64, EPF_NONE, PF_ID, "proc.vpgid", "Process Virtual Group ID", "the process group id of the process generating the event, as seen from its current PID namespace."},
-	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_container_healthcheck", "Process Is Container Healthcheck", "true if this process is running as a part of the container's health check."},
-	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_container_liveness_probe", "Process Is Container Liveness", "true if this process is running as a part of the container's liveness probe."},
-	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_container_readiness_probe", "Process Is Container Readiness", "true if this process is running as a part of the container's readiness probe."},
-	{PT_BOOL, EPF_NONE, PF_NA, "proc.is_exe_writable", "Process Executable Is Writable", "true if this process' executable file is writable by the same user that spawned the process."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cap_permitted", "Permitted capabilities", "The permitted capabilities set"},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cap_inheritable", "Inheritable capabilities", "The inheritable capabilities set"},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "thread.cap_effective", "Effective capabilities", "The effective capabilities set"},
-	{PT_UINT64, EPF_NONE, PF_DEC, "proc.cmdnargs", "Number of cmd args", "The number of cmd args."},
-	{PT_UINT64, EPF_NONE, PF_DEC, "proc.cmdlenargs", "Total Count of Chars in cmd args", "The total count of characters / length of all cmd args combined excluding whitespaces."},
-	{PT_INT64, EPF_NONE, PF_ID, "proc.pvpid", "Parent Virtual Process ID", "the id of the parent process generating the event as seen from its current PID namespace."},
 };
 
 sinsp_filter_check_thread::sinsp_filter_check_thread()
@@ -1931,7 +1971,7 @@ int32_t sinsp_filter_check_thread::extract_arg(string fldname, string val, OUT c
 	//
 	// 'arg' and 'resarg' are handled in a custom way
 	//
-	if(m_field_id == TYPE_APID || m_field_id == TYPE_ANAME)
+	if(m_field_id == TYPE_APID || m_field_id == TYPE_ANAME || m_field_id == TYPE_AEXE || m_field_id == TYPE_AEXEPATH || m_field_id == TYPE_ACMDLINE )
 	{
 		if(val[fldname.size()] == '[')
 		{
@@ -2026,6 +2066,73 @@ int32_t sinsp_filter_check_thread::parse_field_name(const char* str, bool alloc_
 
 		return res;
 	}
+	else if(STR_MATCH("proc.aexepath"))
+	{
+		m_field_id = TYPE_AEXEPATH;
+		m_field = &m_info.m_fields[m_field_id];
+
+		int32_t res = 0;
+
+		try
+		{
+			res = extract_arg("proc.aexepath", val, NULL);
+		}
+		catch(...)
+		{
+			if(val == "proc.aexepath")
+			{
+				m_argid = -1;
+				res = (int32_t)val.size();
+			}
+		}
+
+		return res;
+	}
+	/* note: because of str similarity of proc.aexe to proc.aexepath, this needs to be placed after proc.aexepath */
+	else if(STR_MATCH("proc.aexe"))
+	{
+		m_field_id = TYPE_AEXE;
+		m_field = &m_info.m_fields[m_field_id];
+
+		int32_t res = 0;
+
+		try
+		{
+			res = extract_arg("proc.aexe", val, NULL);
+		}
+		catch(...)
+		{
+			if(val == "proc.aexe")
+			{
+				m_argid = -1;
+				res = (int32_t)val.size();
+			}
+		}
+
+		return res;
+	}
+	else if(STR_MATCH("proc.acmdline"))
+	{
+		m_field_id = TYPE_ACMDLINE;
+		m_field = &m_info.m_fields[m_field_id];
+
+		int32_t res = 0;
+
+		try
+		{
+			res = extract_arg("proc.acmdline", val, NULL);
+		}
+		catch(...)
+		{
+			if(val == "proc.acmdline")
+			{
+				m_argid = -1;
+				res = (int32_t)val.size();
+			}
+		}
+
+		return res;
+	}
 	else if(STR_MATCH("thread.totexectime"))
 	{
 		//
@@ -2033,7 +2140,8 @@ int32_t sinsp_filter_check_thread::parse_field_name(const char* str, bool alloc_
 		//
 		if(alloc_state)
 		{
-			m_th_state_id = m_inspector->reserve_thread_memory(sizeof(uint64_t));
+			auto acc = m_inspector->m_thread_manager->dynamic_fields()->add_field<uint64_t>("_tmp_sinsp_filter_thread_totexectime");
+			m_thread_dyn_field_accessor.reset(new libsinsp::state::dynamic_struct::field_accessor<uint64_t>(acc.new_accessor<uint64_t>()));
 		}
 
 		return sinsp_filter_check::parse_field_name(str, alloc_state, needed_for_filtering);
@@ -2050,7 +2158,8 @@ int32_t sinsp_filter_check_thread::parse_field_name(const char* str, bool alloc_
 	{
 		if(alloc_state)
 		{
-			m_th_state_id = m_inspector->reserve_thread_memory(sizeof(uint64_t));
+			auto acc = m_inspector->m_thread_manager->dynamic_fields()->add_field<uint64_t>("_tmp_sinsp_filter_thread_cpu");
+			m_thread_dyn_field_accessor.reset(new libsinsp::state::dynamic_struct::field_accessor<uint64_t>(acc.new_accessor<uint64_t>()));
 		}
 
 		return sinsp_filter_check::parse_field_name(str, alloc_state, needed_for_filtering);
@@ -2119,10 +2228,10 @@ uint8_t* sinsp_filter_check_thread::extract_thread_cpu(sinsp_evt *evt, OUT uint3
 
 		tcpu = user + system;
 
-		uint64_t* last_t_tot_cpu = (uint64_t*)tinfo->get_private_state(m_th_state_id);
-		if(*last_t_tot_cpu != 0)
+		uint64_t last_t_tot_cpu = tinfo->get_dynamic_field(*m_thread_dyn_field_accessor.get());
+		if(last_t_tot_cpu != 0)
 		{
-			uint64_t deltaval = tcpu - *last_t_tot_cpu;
+			uint64_t deltaval = tcpu - last_t_tot_cpu;
 			m_dval = (double)deltaval;// / (ONE_SECOND_IN_NS / 100);
 			if(m_dval > 100)
 			{
@@ -2134,7 +2243,7 @@ uint8_t* sinsp_filter_check_thread::extract_thread_cpu(sinsp_evt *evt, OUT uint3
 			m_dval = 0;
 		}
 
-		*last_t_tot_cpu = tcpu;
+		tinfo->set_dynamic_field(*m_thread_dyn_field_accessor.get(), tcpu);
 
 		RETURN_EXTRACT_VAR(m_dval);
 	}
@@ -2223,6 +2332,94 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 				// mt has been updated to the highest process that has the same session id.
 				// mt's comm is considered the session leader.
 				m_tstr = mt->get_comm();
+				RETURN_EXTRACT_STRING(m_tstr);
+			}
+		}
+	case TYPE_SID_EXE:
+		{
+			//
+			// Relying on the convention that a session id is the process id of the session leader
+			//
+			sinsp_threadinfo* sinfo =
+				m_inspector->get_thread_ref(tinfo->m_sid, false, true).get();
+
+			if(sinfo != NULL)
+			{
+				m_tstr = sinfo->get_exe();
+				RETURN_EXTRACT_STRING(m_tstr);
+			}
+			else
+			{
+				// This can occur when the session leader process has exited.
+				// Find the highest ancestor process that has the same session id and
+				// declare it to be the session leader.
+				sinsp_threadinfo* mt = tinfo->get_main_thread();
+
+				if(mt == NULL)
+				{
+					return NULL;
+				}
+
+				int64_t sid = mt->m_sid;
+				sinsp_threadinfo::visitor_func_t visitor = [sid, &mt] (sinsp_threadinfo *pt)
+				{
+					if(pt->m_sid != sid)
+					{
+						return false;
+					}
+					mt = pt;
+					return true;
+				};
+
+				mt->traverse_parent_state(visitor);
+
+				// mt has been updated to the highest process that has the same session id.
+				// mt's comm is considered the session leader.
+				m_tstr = mt->get_exe();
+				RETURN_EXTRACT_STRING(m_tstr);
+			}
+		}
+	case TYPE_SID_EXEPATH:
+		{
+			//
+			// Relying on the convention that a session id is the process id of the session leader
+			//
+			sinsp_threadinfo* sinfo =
+				m_inspector->get_thread_ref(tinfo->m_sid, false, true).get();
+
+			if(sinfo != NULL)
+			{
+				m_tstr = sinfo->get_exepath();
+				RETURN_EXTRACT_STRING(m_tstr);
+			}
+			else
+			{
+				// This can occur when the session leader process has exited.
+				// Find the highest ancestor process that has the same session id and
+				// declare it to be the session leader.
+				sinsp_threadinfo* mt = tinfo->get_main_thread();
+
+				if(mt == NULL)
+				{
+					return NULL;
+				}
+
+				int64_t sid = mt->m_sid;
+				sinsp_threadinfo::visitor_func_t visitor = [sid, &mt] (sinsp_threadinfo *pt)
+				{
+					if(pt->m_sid != sid)
+					{
+						return false;
+					}
+					mt = pt;
+					return true;
+				};
+
+				mt->traverse_parent_state(visitor);
+
+				// mt has been updated to the highest process that has the same session id.
+				// mt's comm is considered the session leader.
+				m_tstr = mt->get_exepath();
 				RETURN_EXTRACT_STRING(m_tstr);
 			}
 		}
@@ -2345,9 +2542,10 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 
 			if(tinfo != NULL)
 			{
-				uint64_t* ptot = (uint64_t*)tinfo->get_private_state(m_th_state_id);
-				*ptot += m_u64val;
-				RETURN_EXTRACT_PTR(ptot);
+				uint64_t ptot = tinfo->get_dynamic_field(*m_thread_dyn_field_accessor.get());
+				m_u64val += ptot;
+				tinfo->set_dynamic_field(*m_thread_dyn_field_accessor.get(), m_u64val);
+				RETURN_EXTRACT_VAR(m_u64val);
 			}
 			else
 			{
@@ -2409,6 +2607,36 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 			{
 				return NULL;
 			}
+		}
+		case TYPE_ACMDLINE:
+		{
+			sinsp_threadinfo* mt = NULL;
+
+			if(tinfo->is_main_thread())
+			{
+				mt = tinfo;
+			}
+			else
+			{
+				mt = tinfo->get_main_thread();
+
+				if(mt == NULL)
+				{
+					return NULL;
+				}
+			}
+
+			for(int32_t j = 0; j < m_argid; j++)
+			{
+				mt = mt->get_parent_thread();
+
+				if(mt == NULL)
+				{
+					return NULL;
+				}
+			}
+			sinsp_threadinfo::populate_cmdline(m_tstr, mt);
+			RETURN_EXTRACT_STRING(m_tstr);
 		}
 	case TYPE_APID:
 		{
@@ -2478,6 +2706,98 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 			m_tstr = mt->get_comm();
 			RETURN_EXTRACT_STRING(m_tstr);
 		}
+	case TYPE_PEXE:
+		{
+			sinsp_threadinfo* ptinfo =
+				m_inspector->get_thread_ref(tinfo->m_ptid, false, true).get();
+
+			if(ptinfo != NULL)
+			{
+				m_tstr = ptinfo->get_exe();
+				RETURN_EXTRACT_STRING(m_tstr);
+			}
+			else
+			{
+				return NULL;
+			}
+		}
+	case TYPE_AEXE:
+		{
+			sinsp_threadinfo* mt = NULL;
+
+			if(tinfo->is_main_thread())
+			{
+				mt = tinfo;
+			}
+			else
+			{
+				mt = tinfo->get_main_thread();
+
+				if(mt == NULL)
+				{
+					return NULL;
+				}
+			}
+
+			for(int32_t j = 0; j < m_argid; j++)
+			{
+				mt = mt->get_parent_thread();
+
+				if(mt == NULL)
+				{
+					return NULL;
+				}
+			}
+
+			m_tstr = mt->get_exe();
+			RETURN_EXTRACT_STRING(m_tstr);
+		}
+	case TYPE_PEXEPATH:
+		{
+			sinsp_threadinfo* ptinfo =
+				m_inspector->get_thread_ref(tinfo->m_ptid, false, true).get();
+
+			if(ptinfo != NULL)
+			{
+				m_tstr = ptinfo->get_exepath();
+				RETURN_EXTRACT_STRING(m_tstr);
+			}
+			else
+			{
+				return NULL;
+			}
+		}
+	case TYPE_AEXEPATH:
+		{
+			sinsp_threadinfo* mt = NULL;
+
+			if(tinfo->is_main_thread())
+			{
+				mt = tinfo;
+			}
+			else
+			{
+				mt = tinfo->get_main_thread();
+
+				if(mt == NULL)
+				{
+					return NULL;
+				}
+			}
+
+			for(int32_t j = 0; j < m_argid; j++)
+			{
+				mt = mt->get_parent_thread();
+
+				if(mt == NULL)
+				{
+					return NULL;
+				}
+			}
+
+			m_tstr = mt->get_exepath();
+			RETURN_EXTRACT_STRING(m_tstr);
+		}
 	case TYPE_LOGINSHELLID:
 		{
 			sinsp_threadinfo* mt = NULL;
@@ -2527,6 +2847,25 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 		else
 		{
 			return NULL;
+		}
+	case TYPE_PPID_DURATION:
+		{
+			sinsp_threadinfo* ptinfo =
+				m_inspector->get_thread_ref(tinfo->m_ptid, false, true).get();
+
+			if(ptinfo != NULL)
+			{
+				if(ptinfo->m_clone_ts != 0)
+				{
+					m_s64val = evt->get_ts() - ptinfo->m_clone_ts;
+					ASSERT(m_s64val > 0);
+					RETURN_EXTRACT_VAR(m_s64val);
+				}
+			}
+			else
+			{
+				return NULL;
+			}
 		}
 	case TYPE_FDOPENCOUNT:
 		m_u64val = tinfo->get_fd_opencount();
@@ -2736,6 +3075,9 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 	case TYPE_IS_EXE_WRITABLE:
 		m_tbool = tinfo->m_exe_writable;
 		RETURN_EXTRACT_VAR(m_tbool);
+	case TYPE_IS_EXE_UPPER_LAYER:
+		m_tbool = tinfo->m_exe_upper_layer;
+		RETURN_EXTRACT_VAR(m_tbool);
 	case TYPE_CAP_PERMITTED:
 		m_tstr = sinsp_utils::caps_to_string(tinfo->m_cap_permitted);
 		RETURN_EXTRACT_STRING(m_tstr);
@@ -2771,6 +3113,63 @@ uint8_t* sinsp_filter_check_thread::extract(sinsp_evt *evt, OUT uint32_t* len, b
 			if(ptinfo != NULL)
 			{
 				RETURN_EXTRACT_VAR(ptinfo->m_vpid);
+			}
+			else
+			{
+				return NULL;
+			}
+		}
+	case TYPE_EXE_INO:
+		// Inode 0 is used as a NULL value to indicate that there is no inode.
+		if(tinfo->m_exe_ino == 0)
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_VAR(tinfo->m_exe_ino);
+	case TYPE_EXE_INO_CTIME:
+		if(tinfo->m_exe_ino_ctime == 0)
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_VAR(tinfo->m_exe_ino_ctime);
+	case TYPE_EXE_INO_MTIME:
+		if(tinfo->m_exe_ino_mtime == 0)
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_VAR(tinfo->m_exe_ino_mtime);
+	case TYPE_EXE_INO_CTIME_DURATION_CLONE_TS:
+		if(tinfo->m_exe_ino_ctime_duration_clone_ts == 0)
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_VAR(tinfo->m_exe_ino_ctime_duration_clone_ts);
+	case TYPE_EXE_INO_CTIME_DURATION_PIDNS_START:
+		if(tinfo->m_exe_ino_ctime_duration_pidns_start == 0)
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_VAR(tinfo->m_exe_ino_ctime_duration_pidns_start);
+	case TYPE_PIDNS_INIT_START_TS:
+		if(tinfo->m_pidns_init_start_ts == 0)
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_VAR(tinfo->m_pidns_init_start_ts);
+	case TYPE_PID_CLONE_TS:
+		if(tinfo->m_clone_ts == 0)
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_VAR(tinfo->m_clone_ts);
+	case TYPE_PPID_CLONE_TS:
+		{
+			sinsp_threadinfo* ptinfo =
+				m_inspector->get_thread_ref(tinfo->m_ptid, false, true).get();
+
+			if(ptinfo != NULL)
+			{
+				RETURN_EXTRACT_VAR(ptinfo->m_clone_ts);
 			}
 			else
 			{
@@ -2889,6 +3288,167 @@ bool sinsp_filter_check_thread::compare_full_aname(sinsp_evt *evt)
 	return found;
 }
 
+bool sinsp_filter_check_thread::compare_full_aexe(sinsp_evt *evt)
+{
+	sinsp_threadinfo* tinfo = evt->get_thread_info();
+
+	if(tinfo == NULL)
+	{
+		return false;
+	}
+
+	sinsp_threadinfo* mt = NULL;
+
+	if(tinfo->is_main_thread())
+	{
+		mt = tinfo;
+	}
+	else
+	{
+		mt = tinfo->get_main_thread();
+
+		if(mt == NULL)
+		{
+			return false;
+		}
+	}
+
+	//
+	// No id specified, search in all of the ancestors
+	//
+	bool found = false;
+	sinsp_threadinfo::visitor_func_t visitor = [this, &found] (sinsp_threadinfo *pt)
+	{
+		bool res;
+
+		res = flt_compare(m_cmpop,
+				  PT_CHARBUF,
+				  (void*)pt->m_exe.c_str());
+
+		if(res == true)
+		{
+			found = true;
+
+			// Can stop traversing parent state
+			return false;
+		}
+
+		return true;
+	};
+
+	mt->traverse_parent_state(visitor);
+
+	return found;
+}
+
+bool sinsp_filter_check_thread::compare_full_aexepath(sinsp_evt *evt)
+{
+	sinsp_threadinfo* tinfo = evt->get_thread_info();
+
+	if(tinfo == NULL)
+	{
+		return false;
+	}
+
+	sinsp_threadinfo* mt = NULL;
+
+	if(tinfo->is_main_thread())
+	{
+		mt = tinfo;
+	}
+	else
+	{
+		mt = tinfo->get_main_thread();
+
+		if(mt == NULL)
+		{
+			return false;
+		}
+	}
+
+	//
+	// No id specified, search in all of the ancestors
+	//
+	bool found = false;
+	sinsp_threadinfo::visitor_func_t visitor = [this, &found] (sinsp_threadinfo *pt)
+	{
+		bool res;
+
+		res = flt_compare(m_cmpop,
+				  PT_CHARBUF,
+				  (void*)pt->m_exepath.c_str());
+
+		if(res == true)
+		{
+			found = true;
+
+			// Can stop traversing parent state
+			return false;
+		}
+
+		return true;
+	};
+
+	mt->traverse_parent_state(visitor);
+
+	return found;
+}
+
+bool sinsp_filter_check_thread::compare_full_acmdline(sinsp_evt *evt)
+{
+	sinsp_threadinfo* tinfo = evt->get_thread_info();
+
+	if(tinfo == NULL)
+	{
+		return false;
+	}
+
+	sinsp_threadinfo* mt = NULL;
+
+	if(tinfo->is_main_thread())
+	{
+		mt = tinfo;
+	}
+	else
+	{
+		mt = tinfo->get_main_thread();
+
+		if(mt == NULL)
+		{
+			return false;
+		}
+	}
+
+	//
+	// No id specified, search in all of the ancestors
+	//
+	bool found = false;
+	sinsp_threadinfo::visitor_func_t visitor = [this, &found] (sinsp_threadinfo *pt)
+	{
+		bool res;
+		std::string cmdline;
+		sinsp_threadinfo::populate_cmdline(cmdline, pt);
+
+		res = flt_compare(m_cmpop,
+				  PT_CHARBUF,
+				  (void*)cmdline.c_str());
+
+		if(res == true)
+		{
+			found = true;
+
+			// Can stop traversing parent state
+			return false;
+		}
+
+		return true;
+	};
+
+	mt->traverse_parent_state(visitor);
+
+	return found;
+}
+
 bool sinsp_filter_check_thread::compare(sinsp_evt *evt)
 {
 	if(m_field_id == TYPE_APID)
@@ -2905,8 +3465,34 @@ bool sinsp_filter_check_thread::compare(sinsp_evt *evt)
 			return compare_full_aname(evt);
 		}
 	}
+	else if(m_field_id == TYPE_AEXE)
+	{
+		if(m_argid == -1)
+		{
+			return compare_full_aexe(evt);
+		}
+	}
+	else if(m_field_id == TYPE_AEXEPATH)
+	{
+		if(m_argid == -1)
+		{
+			return compare_full_aexepath(evt);
+		}
+	}
+	else if(m_field_id == TYPE_ACMDLINE)
+	{
+		if(m_argid == -1)
+		{
+			return compare_full_acmdline(evt);
+		}
+	}
 
 	return sinsp_filter_check::compare(evt);
+}
+
+int32_t sinsp_filter_check_thread::get_argid()
+{
+	return m_argid;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -2926,8 +3512,11 @@ const filtercheck_field_info sinsp_filter_check_gen_event_fields[] =
 	{PT_RELTIME, EPF_NONE, PF_10_PADDED_DEC, "evt.reltime", "Relative Time", "number of nanoseconds from the beginning of the capture."},
 	{PT_RELTIME, EPF_NONE, PF_DEC, "evt.reltime.s", "Relative Time (s)", "number of seconds from the beginning of the capture."},
 	{PT_RELTIME, EPF_NONE, PF_10_PADDED_DEC, "evt.reltime.ns", "Relative Time (ns)", "fractional part (in ns) of the time from the beginning of the capture."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.pluginname", "Plugin Name", "if the event comes from a plugin, the name of the plugin that generated it. The plugin must be currently loaded."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.plugininfo", "Plugin Info", "if the event comes from a plugin, a summary of the event as formatted by the plugin. The plugin must be currently loaded."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.pluginname", "Plugin Name", "if the event comes from a plugin-defined event source, the name of the plugin that generated it. The plugin must be currently loaded."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.plugininfo", "Plugin Info", "if the event comes from a plugin-defined event source, a summary of the event as formatted by the plugin. The plugin must be currently loaded."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.source", "Event Source", "the name of the source that produced the event."},
+	{PT_BOOL, EPF_NONE, PF_NA, "evt.is_async", "Async Event", "'true' for asynchronous events, 'false' otherwise."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "evt.asynctype", "Async-Event Type", "If the event is asynchronous, the type of the event (e.g. 'container')."},
 };
 
 sinsp_filter_check_gen_event::sinsp_filter_check_gen_event()
@@ -2977,7 +3566,7 @@ Json::Value sinsp_filter_check_gen_event::extract_as_js(sinsp_evt *evt, OUT uint
 uint8_t* sinsp_filter_check_gen_event::extract(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings)
 {
 
-	std::shared_ptr<sinsp_plugin_cap_sourcing> plugin;
+	std::shared_ptr<sinsp_plugin> plugin;
 
 	*len = 0;
 	switch(m_field_id)
@@ -3043,6 +3632,33 @@ uint8_t* sinsp_filter_check_gen_event::extract(sinsp_evt *evt, OUT uint32_t* len
 		}
 
 		RETURN_EXTRACT_STRING(m_strstorage);
+	case TYPE_SOURCE:
+		if (evt->get_source_idx() == sinsp_no_event_source_idx
+			|| evt->get_source_name() == sinsp_no_event_source_name)
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_CSTR(evt->get_source_name());
+	case TYPE_ISASYNC:
+		if (libsinsp::events::is_metaevent((ppm_event_code) evt->get_type()))
+		{
+			m_u32val = 1;
+		}
+		else
+		{
+			m_u32val = 0;
+		}
+		RETURN_EXTRACT_VAR(m_u32val);
+	case TYPE_ASYNCTYPE:
+		if (!libsinsp::events::is_metaevent((ppm_event_code) evt->get_type()))
+		{
+			return NULL;
+		}
+		if (evt->get_type() == PPME_ASYNCEVENT_E)
+		{
+			RETURN_EXTRACT_CSTR(evt->get_param(1)->m_val);
+		}
+		RETURN_EXTRACT_CSTR(evt->get_name());
 	default:
 		ASSERT(false);
 		return NULL;
@@ -3285,14 +3901,6 @@ int32_t sinsp_filter_check_event::parse_field_name(const char* str, bool alloc_s
 		STR_MATCH("evt.latency.quantized") ||
 		STR_MATCH("evt.latency.human"))
 	{
-		//
-		// These fields need to store the previous event type in the thread state
-		//
-		if(alloc_state)
-		{
-			m_th_state_id = m_inspector->reserve_thread_memory(sizeof(uint16_t));
-		}
-
 		res = sinsp_filter_check::parse_field_name(str, alloc_state, needed_for_filtering);
 	}
 	else if(STR_MATCH("evt.abspath"))
@@ -3357,7 +3965,6 @@ void sinsp_filter_check_event::validate_filter_value(const char* str, uint32_t l
 	{
 		sinsp_evttables* einfo = m_inspector->get_event_info_tables();
 		const struct ppm_event_info* etable = einfo->m_event_info;
-		const struct ppm_syscall_desc* stable = einfo->m_syscall_info_table;
 		string stype(str, len);
 
 		for(uint32_t j = 0; j < PPM_EVENT_MAX; j++)
@@ -3368,11 +3975,27 @@ void sinsp_filter_check_event::validate_filter_value(const char* str, uint32_t l
 			}
 		}
 
-		for(uint32_t j = 0; j < PPM_SC_MAX; j++)
+		for(uint16_t j = 0; j < PPM_SC_MAX; j++)
 		{
-			if(stype == stable[j].name)
+			if(stype == scap_get_ppm_sc_name((ppm_sc_code)j))
 			{
 				return;
+			}
+		}
+
+		// note: plugins can potentially define meta-events with a certain
+		// name, which will be extracted as valid values for evt.type
+		// we loop over all plugins and check if at least one defines a
+		// meta-event with the given name
+		for (auto& p : m_inspector->get_plugin_manager()->plugins())
+		{
+			if (p->caps() & CAP_ASYNC)
+			{
+				const auto& names = p->async_event_names();
+				if (names.find(stype) != names.end())
+				{
+					return;
+				}
 			}
 		}
 
@@ -3476,7 +4099,7 @@ uint8_t *sinsp_filter_check_event::extract_abspath(sinsp_evt *evt, OUT uint32_t 
 			parinfo = evt->get_param(3);
 
 			sinsp_utils::concatenate_paths(fullname, SCAP_MAX_PATH_SIZE, "", 0,
-				parinfo->m_val, parinfo->m_len, m_inspector->m_is_windows);
+				parinfo->m_val, parinfo->m_len);
 
 			m_strstorage = fullname;
 			RETURN_EXTRACT_STRING(m_strstorage);
@@ -3509,6 +4132,11 @@ uint8_t *sinsp_filter_check_event::extract_abspath(sinsp_evt *evt, OUT uint32_t 
 	{
 		dirfdarg = "dirfd";
 		patharg = "filename";
+	}
+	else if(etype == PPME_SYSCALL_FCHOWNAT_X)
+	{
+		dirfdarg = "dirfd";
+		patharg = "pathname";
 	}
 
 	if(!dirfdarg || !patharg)
@@ -3584,7 +4212,7 @@ uint8_t *sinsp_filter_check_event::extract_abspath(sinsp_evt *evt, OUT uint32_t 
 
 	char fullname[SCAP_MAX_PATH_SIZE];
 	sinsp_utils::concatenate_paths(fullname, SCAP_MAX_PATH_SIZE, sdir.c_str(),
-		(uint32_t)sdir.length(), path, pathlen, m_inspector->m_is_windows);
+		(uint32_t)sdir.length(), path, pathlen);
 
 	m_strstorage = fullname;
 
@@ -3714,6 +4342,7 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 				}
 
 				m_converter->set_val(PT_RELTIME,
+					EPF_NONE,
 					(uint8_t*)&evt->m_tinfo->m_latency,
 					8,
 					0,
@@ -3889,13 +4518,36 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 			{
 				sinsp_evt_param *parinfo = evt->get_param(0);
 				ASSERT(parinfo->m_len == sizeof(uint16_t));
-				uint16_t evid = *(uint16_t *)parinfo->m_val;
+				uint16_t ppm_sc = *(uint16_t *)parinfo->m_val;
 
-				evname = (uint8_t*)g_infotables.m_syscall_info_table[evid].name;
+				// Only generic enter event has the nativeID as second param
+				if(m_inspector->is_capture() && ppm_sc == PPM_SC_UNKNOWN && etype == PPME_GENERIC_E)
+				{
+					// try to enforce a forward compatibility for syscalls added
+					// after a scap file was generated,
+					// by looking up using nativeID.
+					// Of course, this will only reliably work for
+					// same architecture scap capture->replay.
+					parinfo = evt->get_param(1);
+					ASSERT(parinfo->m_len == sizeof(uint16_t));
+					uint16_t nativeid = *(uint16_t *)parinfo->m_val;
+					ppm_sc = scap_native_id_to_ppm_sc(nativeid);
+				}
+				evname = (uint8_t*)scap_get_ppm_sc_name((ppm_sc_code)ppm_sc);
 			}
 			else
 			{
-				evname = (uint8_t*)evt->get_name();
+				// note: for async events, the event name is encoded
+				// inside the event itself. In this case libsinsp's evt.type
+				// field acts as an alias of evt.asynctype.
+				if (etype == PPME_ASYNCEVENT_E)
+				{
+					evname = (uint8_t*) evt->get_param(1)->m_val;
+				}
+				else
+				{
+					evname = (uint8_t*)evt->get_name();
+				}
 			}
 
 			RETURN_EXTRACT_CSTR(evname);
@@ -3920,8 +4572,8 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 	case TYPE_SYSCALL_TYPE:
 		{
 			uint8_t* evname;
-			uint16_t etype = evt->m_pevt->type;
-			if(!sinsp::is_syscall_event(etype))
+			ppm_event_code etype = (ppm_event_code)evt->m_pevt->type;
+			if(!libsinsp::events::is_syscall_event(etype))
 			{
 				return NULL;
 			}
@@ -3930,9 +4582,22 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 			{
 				sinsp_evt_param *parinfo = evt->get_param(0);
 				ASSERT(parinfo->m_len == sizeof(uint16_t));
-				uint16_t evid = *(uint16_t *)parinfo->m_val;
+				uint16_t ppm_sc = *(uint16_t *)parinfo->m_val;
 
-				evname = (uint8_t*)g_infotables.m_syscall_info_table[evid].name;
+				// Only generic enter event has the nativeID as second param
+				if (m_inspector->is_capture() && ppm_sc == PPM_SC_UNKNOWN && etype == PPME_GENERIC_E)
+				{
+					// try to enforce a forward compatibility for syscalls added
+					// after a scap file was generated,
+					// by looking up using nativeID.
+					// Of course, this will only reliably work for
+					// same architecture scap capture->replay.
+					parinfo = evt->get_param(1);
+					ASSERT(parinfo->m_len == sizeof(uint16_t));
+					uint16_t nativeid = *(uint16_t *)parinfo->m_val;
+					ppm_sc = scap_native_id_to_ppm_sc(nativeid);
+				}
+				evname = (uint8_t*)scap_get_ppm_sc_name((ppm_sc_code)ppm_sc);
 			}
 			else
 			{
@@ -4439,6 +5104,7 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 					etype == PPME_SOCKET_ACCEPT_5_X ||
 					etype == PPME_SOCKET_ACCEPT4_X ||
 					etype == PPME_SOCKET_ACCEPT4_5_X ||
+				        etype == PPME_SOCKET_ACCEPT4_6_X ||
 					etype == PPME_SOCKET_CONNECT_X)
 				{
 					return extract_error_count(evt, len);
@@ -4490,6 +5156,7 @@ uint8_t* sinsp_filter_check_event::extract(sinsp_evt *evt, OUT uint32_t* len, bo
 					etype == PPME_SOCKET_ACCEPT_5_X ||
 					etype == PPME_SOCKET_ACCEPT4_X ||
 					etype == PPME_SOCKET_ACCEPT4_5_X ||
+				        etype == PPME_SOCKET_ACCEPT4_6_X ||
 					etype == PPME_SOCKET_CONNECT_X ||
 					evt->get_category() == EC_MEMORY))
 				{
@@ -5171,33 +5838,41 @@ uint8_t* sinsp_filter_check_tracer::extract_args(sinsp_partial_tracer* pae, OUT 
 
 	if(m_storage_size < encoded_args_len)
 	{
-		m_storage = (char*)realloc(m_storage, encoded_args_len);
+		char *new_storage = (char*)realloc(m_storage, encoded_args_len);
+		if(new_storage == NULL)
+		{
+			return NULL;
+		}
+		m_storage = new_storage;
 		m_storage_size = encoded_args_len;
 	}
 
 	char* p = m_storage;
+	size_t storage_len = 0;
 
 	for(nameit = pae->m_argnames.begin(), valit = pae->m_argvals.begin(),
 		namesit = pae->m_argnamelens.begin(), valsit = pae->m_argvallens.begin();
 		nameit != pae->m_argnames.end();
 		++nameit, ++namesit, ++valit, ++valsit)
 	{
-		strcpy(p, *nameit);
-		p += (*namesit);
-		*p++ = '=';
+		strlcpy(p + storage_len, *nameit, m_storage_size - storage_len);
+		storage_len += (*namesit);
+		m_storage[storage_len] = '=';
+		storage_len++;
 
-		memcpy(p, *valit, (*valsit));
-		p += (*valsit);
-		*p++ = ',';
+		memcpy(p + storage_len, *valit, (*valsit));
+		storage_len += (*valsit);
+		m_storage[storage_len] = ',';
+		storage_len++;
 	}
 
-	if(p != m_storage)
+	if (storage_len == 0)
 	{
-		*--p = 0;
+		m_storage[0] = '\0';
 	}
 	else
 	{
-		*p = 0;
+		m_storage[storage_len - 1] = '\0';
 	}
 
 	RETURN_EXTRACT_CSTR(m_storage);
@@ -5323,7 +5998,12 @@ uint8_t* sinsp_filter_check_tracer::extract(sinsp_evt *evt, OUT uint32_t* len, b
 
 			if(m_storage_size < encoded_tags_len)
 			{
-				m_storage = (char*)realloc(m_storage, encoded_tags_len);
+				char *new_storage = (char*)realloc(m_storage, encoded_tags_len);
+				if(new_storage == NULL)
+				{
+					return NULL;
+				}
+				m_storage = new_storage;
 				m_storage_size = encoded_tags_len;
 			}
 
@@ -5427,6 +6107,7 @@ uint8_t* sinsp_filter_check_tracer::extract(sinsp_evt *evt, OUT uint32_t* len, b
 			else
 			{
 				m_converter->set_val(PT_RELTIME,
+					EPF_NONE,
 					(uint8_t*)&m_s64val,
 					8,
 					0,
@@ -5807,7 +6488,12 @@ inline uint8_t* sinsp_filter_check_evtin::extract_tracer(sinsp_evt *evt, sinsp_p
 
 		if(m_storage_size < encoded_tags_len)
 		{
-			m_storage = (char*)realloc(m_storage, encoded_tags_len);
+			char *new_storage = (char*)realloc(m_storage, encoded_tags_len);
+			if(new_storage == NULL)
+			{
+				return NULL;
+			}
+			m_storage = new_storage;
 			m_storage_size = encoded_tags_len;
 		}
 
@@ -5868,33 +6554,41 @@ inline uint8_t* sinsp_filter_check_evtin::extract_tracer(sinsp_evt *evt, sinsp_p
 
 		if(m_storage_size < encoded_args_len)
 		{
-			m_storage = (char*)realloc(m_storage, encoded_args_len);
+			char *new_storage = (char*)realloc(m_storage, encoded_args_len);
+			if(new_storage == NULL)
+			{
+				return NULL;
+			}
+			m_storage = new_storage;
 			m_storage_size = encoded_args_len;
 		}
 
 		char* p = m_storage;
+		size_t storage_len = 0;
 
 		for(nameit = pae->m_argnames.begin(), valit = pae->m_argvals.begin(),
 			namesit = pae->m_argnamelens.begin(), valsit = pae->m_argvallens.begin();
 			nameit != pae->m_argnames.end();
 			++nameit, ++namesit, ++valit, ++valsit)
 		{
-			strcpy(p, *nameit);
-			p += (*namesit);
-			*p++ = ':';
+			strlcpy(p + storage_len, *nameit, m_storage_size - storage_len);
+			storage_len += (*namesit);
+			m_storage[storage_len] = ':';
+			storage_len++;
 
-			memcpy(p, *valit, (*valsit));
-			p += (*valsit);
-			*p++ = ',';
+			memcpy(p + storage_len, *valit, (*valsit));
+			storage_len += (*valsit);
+			m_storage[storage_len] = ',';
+			storage_len++;
 		}
 
-		if(p != m_storage)
+		if (storage_len == 0)
 		{
-			*--p = 0;
+			m_storage[0] = '\0';
 		}
 		else
 		{
-			*p = 0;
+			m_storage[storage_len - 1] = '\0';
 		}
 
 		RETURN_EXTRACT_CSTR(m_storage);
@@ -6196,25 +6890,29 @@ uint8_t* sinsp_filter_check_syslog::extract(sinsp_evt *evt, OUT uint32_t* len, b
 ///////////////////////////////////////////////////////////////////////////////
 const filtercheck_field_info sinsp_filter_check_container_fields[] =
 {
-	{PT_CHARBUF, EPF_NONE, PF_NA, "container.id", "Container ID", "the container id."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "container.name", "Container Name", "the container name."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image", "Image Name", "the container image name (e.g. falcosecurity/falco:latest for docker)."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.id", "Image ID", "the container image id (e.g. 6f7e2741b66b)."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "container.type", "Type", "the container type, eg: docker or rkt"},
-	{PT_BOOL, EPF_NONE, PF_NA, "container.privileged", "Privileged", "true for containers running as privileged, false otherwise"},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.id", "Container ID", "The truncated container id (first 12 characters)."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.name", "Container Name", "The container name."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image", "Image Name", "The container image name (e.g. falcosecurity/falco:latest for docker)."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.id", "Image ID", "The container image id (e.g. 6f7e2741b66b)."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.type", "Type", "The container type, eg: docker or rkt"},
+	{PT_BOOL, EPF_NONE, PF_NA, "container.privileged", "Privileged", "'true' for containers running as privileged, false otherwise"},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "container.mounts", "Mounts", "A space-separated list of mount information. Each item in the list has the format <source>:<dest>:<mode>:<rdrw>:<propagation>"},
 	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount", "Mount", "Information about a single mount, specified by number (e.g. container.mount[0]) or mount source (container.mount[/usr/local]). The pathname can be a glob (container.mount[/usr/local/*]), in which case the first matching mount will be returned. The information has the format <source>:<dest>:<mode>:<rdrw>:<propagation>. If there is no mount with the specified index or matching the provided source, returns the string \"none\" instead of a NULL value."},
-	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.source", "Mount Source", "the mount source, specified by number (e.g. container.mount.source[0]) or mount destination (container.mount.source[/host/lib/modules]). The pathname can be a glob."},
-	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.dest", "Mount Destination", "the mount destination, specified by number (e.g. container.mount.dest[0]) or mount source (container.mount.dest[/lib/modules]). The pathname can be a glob."},
-	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.mode", "Mount Mode", "the mount mode, specified by number (e.g. container.mount.mode[0]) or mount source (container.mount.mode[/usr/local]). The pathname can be a glob."},
-	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.rdwr", "Mount Read/Write", "the mount rdwr value, specified by number (e.g. container.mount.rdwr[0]) or mount source (container.mount.rdwr[/usr/local]). The pathname can be a glob."},
-	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.propagation", "Mount Propagation", "the mount propagation value, specified by number (e.g. container.mount.propagation[0]) or mount source (container.mount.propagation[/usr/local]). The pathname can be a glob."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.repository", "Repository", "the container image repository (e.g. falcosecurity/falco)."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.tag", "Image Tag", "the container image tag (e.g. stable, latest)."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.digest", "Registry Digest", "the container image registry digest (e.g. sha256:d977378f890d445c15e51795296e4e5062f109ce6da83e0a355fc4ad8699d27)."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.source", "Mount Source", "The mount source, specified by number (e.g. container.mount.source[0]) or mount destination (container.mount.source[/host/lib/modules]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.dest", "Mount Destination", "The mount destination, specified by number (e.g. container.mount.dest[0]) or mount source (container.mount.dest[/lib/modules]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.mode", "Mount Mode", "The mount mode, specified by number (e.g. container.mount.mode[0]) or mount source (container.mount.mode[/usr/local]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.rdwr", "Mount Read/Write", "The mount rdwr value, specified by number (e.g. container.mount.rdwr[0]) or mount source (container.mount.rdwr[/usr/local]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "container.mount.propagation", "Mount Propagation", "The mount propagation value, specified by number (e.g. container.mount.propagation[0]) or mount source (container.mount.propagation[/usr/local]). The pathname can be a glob."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.repository", "Repository", "The container image repository (e.g. falcosecurity/falco)."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.tag", "Image Tag", "The container image tag (e.g. stable, latest)."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.image.digest", "Registry Digest", "The container image registry digest (e.g. sha256:d977378f890d445c15e51795296e4e5062f109ce6da83e0a355fc4ad8699d27)."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "container.healthcheck", "Health Check", "The container's health check. Will be the null value (\"N/A\") if no healthcheck configured, \"NONE\" if configured but explicitly not created, and the healthcheck command line otherwise"},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "container.liveness_probe", "Liveness", "The container's liveness probe. Will be the null value (\"N/A\") if no liveness probe configured, the liveness probe command line otherwise"},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "container.readiness_probe", "Readiness", "The container's readiness probe. Will be the null value (\"N/A\") if no readiness probe configured, the readiness probe command line otherwise"}
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.readiness_probe", "Readiness", "The container's readiness probe. Will be the null value (\"N/A\") if no readiness probe configured, the readiness probe command line otherwise"},
+	{PT_UINT64, EPF_NONE, PF_DEC, "container.start_ts", "Container start", "Container start as epoch timestamp in nanoseconds based on proc.pidns_init_start_ts."},
+	{PT_RELTIME, EPF_NONE, PF_DEC, "container.duration", "Number of nanoseconds since container.start_ts", "Number of nanoseconds since container.start_ts."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.ip", "Container ip address", "The container's / pod's primary ip address as retrieved from the container engine. Only ipv4 addresses are tracked. Consider container.cni.json (CRI use case) for logging ip addresses for each network interface."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "container.cni.json", "Container's / pod's CNI result json", "The container's / pod's CNI result field from the respective pod status info. It contains ip addresses for each network interface exposed as unparsed escaped JSON string. Supported for CRI container engine (containerd, cri-o runtimes), optimized for containerd (some non-critical JSON keys removed). Useful for tracking ips (ipv4 and ipv6, dual-stack support) for each network interface (multi-interface support)."},
 };
 
 sinsp_filter_check_container::sinsp_filter_check_container()
@@ -6335,10 +7033,19 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 		return NULL;
 	}
 
+	sinsp_container_info::ptr_t container_info = NULL;
+	bool is_host = true;
+
+	if(!tinfo->m_container_id.empty())
+	{
+		is_host = false;
+		container_info = m_inspector->m_container_manager.get_container(tinfo->m_container_id);
+	}
+
 	switch(m_field_id)
 	{
 	case TYPE_CONTAINER_ID:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			m_tstr = "host";
 		}
@@ -6349,14 +7056,12 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_CONTAINER_NAME:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			m_tstr = "host";
 		}
 		else
 		{
-			const sinsp_container_info::ptr_t container_info =
-				m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 			if(!container_info)
 			{
 				return NULL;
@@ -6372,14 +7077,12 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_CONTAINER_IMAGE:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			return NULL;
 		}
 		else
 		{
-			const sinsp_container_info::ptr_t container_info =
-				m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 			if(!container_info)
 			{
 				return NULL;
@@ -6398,14 +7101,12 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 	case TYPE_CONTAINER_IMAGE_REPOSITORY:
 	case TYPE_CONTAINER_IMAGE_TAG:
 	case TYPE_CONTAINER_IMAGE_DIGEST:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			return NULL;
 		}
 		else
 		{
-			const sinsp_container_info::ptr_t container_info =
-				m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 			if(!container_info)
 			{
 				return NULL;
@@ -6440,14 +7141,12 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_CONTAINER_TYPE:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			m_tstr = "host";
 		}
 		else
 		{
-			const sinsp_container_info::ptr_t container_info =
-				m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 			if(!container_info)
 			{
 				return NULL;
@@ -6488,14 +7187,12 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 		}
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_CONTAINER_PRIVILEGED:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			return NULL;
 		}
 		else
 		{
-			const sinsp_container_info::ptr_t container_info =
-				m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 			if(!container_info)
 			{
 				return NULL;
@@ -6515,14 +7212,12 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 		RETURN_EXTRACT_VAR(m_u32val);
 		break;
 	case TYPE_CONTAINER_MOUNTS:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			return NULL;
 		}
 		else
 		{
-			const sinsp_container_info::ptr_t container_info =
-				m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 			if(!container_info)
 			{
 				return NULL;
@@ -6549,15 +7244,12 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 
 		break;
 	case TYPE_CONTAINER_MOUNT:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			return NULL;
 		}
 		else
 		{
-
-			const sinsp_container_info::ptr_t container_info =
-				m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 			if(!container_info)
 			{
 				return NULL;
@@ -6592,15 +7284,12 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 	case TYPE_CONTAINER_MOUNT_MODE:
 	case TYPE_CONTAINER_MOUNT_RDWR:
 	case TYPE_CONTAINER_MOUNT_PROPAGATION:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			return NULL;
 		}
 		else
 		{
-
-			const sinsp_container_info::ptr_t container_info =
-				m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 			if(!container_info)
 			{
 				return NULL;
@@ -6654,14 +7343,12 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 	case TYPE_CONTAINER_HEALTHCHECK:
 	case TYPE_CONTAINER_LIVENESS_PROBE:
 	case TYPE_CONTAINER_READINESS_PROBE:
-		if(tinfo->m_container_id.empty())
+		if(is_host)
 		{
 			return NULL;
 		}
 		else
 		{
-			const sinsp_container_info::ptr_t container_info =
-				m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 			if(!container_info)
 			{
 				return NULL;
@@ -6694,7 +7381,55 @@ uint8_t* sinsp_filter_check_container::extract(sinsp_evt *evt, OUT uint32_t* len
 			m_tstr = "NONE";
 			RETURN_EXTRACT_STRING(m_tstr);
 		}
-
+		break;
+	case TYPE_CONTAINER_START_TS:
+		if(is_host || tinfo->m_pidns_init_start_ts == 0)
+		{
+			return NULL;
+		}
+		RETURN_EXTRACT_VAR(tinfo->m_pidns_init_start_ts);
+		break;
+	case TYPE_CONTAINER_DURATION:
+		if(is_host || tinfo->m_clone_ts == 0)
+		{
+			return NULL;
+		}
+		m_s64val = evt->get_ts() - tinfo->m_pidns_init_start_ts;
+		ASSERT(m_s64val > 0);
+		RETURN_EXTRACT_VAR(m_s64val);
+		break;
+	case TYPE_CONTAINER_IP_ADDR:
+		if(is_host)
+		{
+			return NULL;
+		}
+		else
+		{
+			if(!container_info)
+			{
+				return NULL;
+			}
+			m_u32val = htonl(container_info->m_container_ip);
+			char addrbuff[100];
+			inet_ntop(AF_INET, &m_u32val, addrbuff, sizeof(addrbuff));
+			m_tstr = addrbuff;
+			RETURN_EXTRACT_STRING(m_tstr);
+		}
+		break;
+	case TYPE_CONTAINER_CNIRESULT:
+		if(is_host)
+		{
+			return NULL;
+		}
+		else
+		{
+			if(!container_info)
+			{
+				return NULL;
+			}
+			RETURN_EXTRACT_STRING(container_info->m_pod_cniresult);
+		}
+		break;
 	default:
 		ASSERT(false);
 		break;
@@ -7354,6 +8089,8 @@ const filtercheck_field_info sinsp_filter_check_k8s_fields[] =
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.pod.id", "Pod ID", "Kubernetes pod id."},
 	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "k8s.pod.label", "Pod Label", "Kubernetes pod label. E.g. 'k8s.pod.label.foo'."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.pod.labels", "Pod Labels", "Kubernetes pod comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.pod.ip", "Pod Ip", "Kubernetes pod ip, same as container.ip field as each container in a pod shares the network stack of the sandbox / pod. Only ipv4 addresses are tracked. Consider k8s.pod.cni.json for logging ip addresses for each network interface."},
+	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.pod.cni.json", "Pod CNI result json", "Kubernetes pod CNI result field from the respective pod status info, same as container.cni.json field. It contains ip addresses for each network interface exposed as unparsed escaped JSON string. Supported for CRI container engine (containerd, cri-o runtimes), optimized for containerd (some non-critical JSON keys removed). Useful for tracking ips (ipv4 and ipv6, dual-stack support) for each network interface (multi-interface support)."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.rc.name", "Replication Controller Name", "Kubernetes replication controller name."},
 	{PT_CHARBUF, EPF_NONE, PF_NA, "k8s.rc.id", "Replication Controller ID", "Kubernetes replication controller id."},
 	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "k8s.rc.label", "Replication Controller Label", "Kubernetes replication controller label. E.g. 'k8s.rc.label.foo'."},
@@ -7724,6 +8461,19 @@ uint8_t* sinsp_filter_check_k8s::extract(sinsp_evt *evt, OUT uint32_t* len, bool
 
 			}
 			break;
+		case TYPE_K8S_POD_IP:
+			m_u32val = htonl(container_info->m_container_ip);
+			char addrbuff[100];
+			inet_ntop(AF_INET, &m_u32val, addrbuff, sizeof(addrbuff));
+			m_tstr = addrbuff;
+			RETURN_EXTRACT_STRING(m_tstr);
+			break;
+		case TYPE_K8S_POD_CNIRESULT:
+			RETURN_EXTRACT_STRING(container_info->m_pod_cniresult);
+			break;
+		default:
+			ASSERT(false);
+			break;
 		}
 	}
 
@@ -8016,18 +8766,18 @@ uint8_t* sinsp_filter_check_k8s::extract(sinsp_evt *evt, OUT uint32_t* len, bool
 
 const filtercheck_field_info sinsp_filter_check_mesos_fields[] =
 {
-	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.task.name", "Task Name", "Mesos task name."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.task.id", "Task ID", "Mesos task id."},
-	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "mesos.task.label", "Task Label", "Mesos task label. E.g. 'mesos.task.label.foo'."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.task.labels", "Task Labels", "Mesos task comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.framework.name", "Framework Name", "Mesos framework name."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "mesos.framework.id", "Framework ID", "Mesos framework id."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.app.name", "App Name", "Marathon app name."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.app.id", "App ID", "Marathon app id."},
-	{PT_CHARBUF, EPF_ARG_REQUIRED, PF_NA, "marathon.app.label", "App Label", "Marathon app label. E.g. 'marathon.app.label.foo'."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.app.labels", "App Labels", "Marathon app comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.group.name", "Group Name", "Marathon group name."},
-	{PT_CHARBUF, EPF_NONE, PF_NA, "marathon.group.id", "Group ID", "Marathon group id."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "mesos.task.name", "Task Name", "Mesos task name."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "mesos.task.id", "Task ID", "Mesos task id."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED|EPF_DEPRECATED, PF_NA, "mesos.task.label", "Task Label", "Mesos task label. E.g. 'mesos.task.label.foo'."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "mesos.task.labels", "Task Labels", "Mesos task comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "mesos.framework.name", "Framework Name", "Mesos framework name."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "mesos.framework.id", "Framework ID", "Mesos framework id."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "marathon.app.name", "App Name", "Marathon app name."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "marathon.app.id", "App ID", "Marathon app id."},
+	{PT_CHARBUF, EPF_ARG_REQUIRED|EPF_DEPRECATED, PF_NA, "marathon.app.label", "App Label", "Marathon app label. E.g. 'marathon.app.label.foo'."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "marathon.app.labels", "App Labels", "Marathon app comma-separated key/value labels. E.g. 'foo1:bar1,foo2:bar2'."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "marathon.group.name", "Group Name", "Marathon group name."},
+	{PT_CHARBUF, EPF_NONE|EPF_DEPRECATED, PF_NA, "marathon.group.id", "Group ID", "Marathon group id."},
 };
 
 sinsp_filter_check_mesos::sinsp_filter_check_mesos()

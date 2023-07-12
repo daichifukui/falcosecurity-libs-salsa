@@ -20,6 +20,8 @@ limitations under the License.
 #include <string>
 #include <vector>
 #include <list>
+#include <set>
+#include <unordered_set>
 #include <cctype>
 #include <algorithm>
 #include <locale>
@@ -28,7 +30,6 @@ limitations under the License.
 #include <tuples.h>
 #include <scap.h>
 #include "json/json.h"
-#include "../common/strlcpy.h"
 #include "../common/types.h"
 #include "sinsp_public.h"
 
@@ -93,9 +94,8 @@ public:
 	// If path2 is relative, the concatenation happens and the result is true.
 	// If path2 is absolute, the concatenation does not happen, target contains path2 and the result is false.
 	// Assumes that path1 is well formed.
-	// Supports both unix and windows paths. Use the windows_paths argument to specify which one you want.
 	//
-	static bool concatenate_paths(char* target, uint32_t targetlen, const char* path1, uint32_t len1, const char* path2, uint32_t len2, bool windows_paths);
+	static bool concatenate_paths(char* target, uint32_t targetlen, const char* path1, uint32_t len1, const char* path2, uint32_t len2);
 
 	//
 	// Determines if an IPv6 address is IPv4-mapped
@@ -430,3 +430,37 @@ inline void hash_combine(std::size_t &seed, const T& val)
 {
 	seed ^= std::hash<T>()(val) + 0x9e3779b9 + (seed<<6) + (seed>>2);
 }
+
+///////////////////////////////////////////////////////////////////////////////
+// Log helpers
+///////////////////////////////////////////////////////////////////////////////
+void sinsp_scap_debug_log_fn(const char* msg);
+
+///////////////////////////////////////////////////////////////////////////////
+// Set operation functions.
+///////////////////////////////////////////////////////////////////////////////
+
+
+template<typename T>
+std::set<T> unordered_set_to_ordered(const std::unordered_set<T>& unordered_set);
+
+template<typename T>
+std::unordered_set<T> unordered_set_difference(const std::unordered_set<T>& a, const std::unordered_set<T>& b);
+
+template<typename T>
+std::set<T> set_difference(const std::set<T>& a, const std::set<T>& b);
+
+template<typename T>
+std::unordered_set<T> unordered_set_union(const std::unordered_set<T>& a, const std::unordered_set<T>& b);
+
+template<typename T>
+std::set<T> set_union(const std::set<T>& a, const std::set<T>& b);
+
+template<typename T>
+std::unordered_set<T> unordered_set_intersection(const std::unordered_set<T>& a, const std::unordered_set<T>& b);
+
+template<typename T>
+std::set<T> set_intersection(const std::set<T>& a, const std::set<T>& b);
+
+std::string concat_set_in_order(const std::unordered_set<std::string>& s, const std::string& delim = ", ");
+std::string concat_set_in_order(const std::set<std::string>& s, const std::string& delim = ", ");

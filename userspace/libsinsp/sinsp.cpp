@@ -38,6 +38,7 @@ limitations under the License.
 #include "plugin.h"
 #include "plugin_manager.h"
 #include "plugin_filtercheck.h"
+#include "strlcpy.h"
 
 #ifndef CYGWING_AGENT
 #ifndef MINIMAL_BUILD
@@ -59,7 +60,7 @@ limitations under the License.
 #include "tracer_emitter.h"
 #endif
 
-void on_new_entry_from_proc(void* context, scap_t* handle, int64_t tid, scap_threadinfo* tinfo,
+void on_new_entry_from_proc(void* context, int64_t tid, scap_threadinfo* tinfo,
 							scap_fdinfo* fdinfo);
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -71,6 +72,7 @@ sinsp::sinsp(bool static_container, const std::string &static_id, const std::str
 	m_external_event_processor(),
 	m_evt(this),
 	m_lastevent_ts(0),
+	m_host_root(scap_get_host_root()),
 	m_container_manager(this, static_container, static_id, static_name, static_image),
 	m_usergroup_manager(this),
 	m_suppressed_comms(),
@@ -83,7 +85,6 @@ sinsp::sinsp(bool static_container, const std::string &static_id, const std::str
 #endif
 	m_h = NULL;
 	m_parser = NULL;
-	m_dumper = NULL;
 	m_is_dumping = false;
 	m_metaevt = NULL;
 	m_meinfo.m_piscapevt = NULL;
@@ -96,8 +97,9 @@ sinsp::sinsp(bool static_container, const std::string &static_id, const std::str
 	m_cycle_writer = NULL;
 	m_write_cycling = false;
 	m_filter = NULL;
-	m_fds_to_remove = new vector<int64_t>;
+	m_fds_to_remove = new std::vector<int64_t>;
 	m_machine_info = NULL;
+	m_agent_info = NULL;
 #ifdef SIMULATE_DROP_MODE
 	m_isdropping = false;
 #endif
@@ -128,6 +130,9 @@ sinsp::sinsp(bool static_container, const std::string &static_id, const std::str
 #if defined(HAS_CAPTURE)
 	m_self_pid = getpid();
 #endif
+
+	m_proc_scan_timeout_ms = SCAP_PROC_SCAN_TIMEOUT_NONE;
+	m_proc_scan_log_interval_ms = SCAP_PROC_SCAN_LOG_NONE;
 
 	uint32_t evlen = sizeof(scap_evt) + 2 * sizeof(uint16_t) + 2 * sizeof(uint64_t);
 	m_meinfo.m_piscapevt = (scap_evt*)new char[evlen];
@@ -161,11 +166,17 @@ sinsp::sinsp(bool static_container, const std::string &static_id, const std::str
 	m_mesos_last_watch_time_ns = 0;
 #endif // !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
 
-	m_filter_proc_table_when_saving = false;
-
 	m_replay_scap_evt = NULL;
 
-	m_plugin_manager = new sinsp_plugin_manager();
+	// the "syscall" event source is implemented by sinsp itself
+	// and is always present
+	m_plugin_parsers.clear();
+	m_event_sources.push_back(sinsp_syscall_event_source_name);
+	m_plugin_manager = std::make_shared<sinsp_plugin_manager>(m_event_sources);
+
+	// create state tables registry
+	m_table_registry = std::make_shared<libsinsp::state::table_registry>();
+	m_table_registry->add_table(m_thread_manager);
 }
 
 sinsp::~sinsp()
@@ -200,12 +211,6 @@ sinsp::~sinsp()
 		delete[] m_meinfo.m_piscapevt;
 	}
 
-	if(m_plugin_manager)
-	{
-		delete m_plugin_manager;
-		m_plugin_manager = NULL;
-	}
-
 	m_container_manager.cleanup();
 
 #if !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
@@ -227,16 +232,6 @@ sinsp::~sinsp()
 void sinsp::add_protodecoders()
 {
 	m_parser->add_protodecoder("syslog");
-}
-
-void sinsp::filter_proc_table_when_saving(bool filter)
-{
-	m_filter_proc_table_when_saving = filter;
-
-	if(m_h != NULL)
-	{
-		scap_set_refresh_proc_table_when_saving(m_h, !filter);
-	}
 }
 
 void sinsp::enable_tracers_capture()
@@ -327,11 +322,13 @@ void sinsp::init()
 	}
 
 	//
-	// XXX
-	// This will need to be integrated in the machine info
+	// Retrieve agent information
 	//
-	scap_os_platform platform = scap_get_os_platform(m_h);
-	m_is_windows = (platform == SCAP_PFORM_WINDOWS_I386 || platform == SCAP_PFORM_WINDOWS_X64);
+	m_agent_info = scap_get_agent_info(m_h);
+	if (m_agent_info == NULL)
+	{
+		ASSERT(false);
+	}
 
 	//
 	// Attach the protocol decoders
@@ -348,7 +345,7 @@ void sinsp::init()
 		m_cycle_writer = NULL;
 	}
 
-	m_cycle_writer = new cycle_writer(is_live());
+	m_cycle_writer = new cycle_writer(!is_offline());
 
 	//
 	// Basic inits
@@ -382,7 +379,7 @@ void sinsp::init()
 		consume_initialstate_events();
 	}
 
-	if(is_capture() || m_filter_proc_table_when_saving == true)
+	if(is_capture())
 	{
 		import_thread_table();
 	}
@@ -435,7 +432,7 @@ void sinsp::init()
 	}
 
 #if defined(HAS_CAPTURE)
-	if(m_mode == SCAP_MODE_LIVE)
+	if(is_live())
 	{
 		int32_t res = scap_getpid_global(m_h, &m_self_pid);
 		ASSERT(res == SCAP_SUCCESS || res == SCAP_NOT_SUPPORTED);
@@ -450,86 +447,10 @@ void sinsp::set_import_users(bool import_users)
 	m_usergroup_manager.m_import_users = import_users;
 }
 
-std::unordered_set<uint32_t> sinsp::enforce_sinsp_state_tp(std::unordered_set<uint32_t> tp_of_interest)
-{
-	std::vector<uint32_t> minimum_tracepoints(TP_VAL_MAX, 0);
-
-	/* Should never happen but just to be sure. */
-	if(scap_get_modifies_state_tracepoints(minimum_tracepoints.data()) != SCAP_SUCCESS)
-	{
-		throw sinsp_exception("'minimum_tracepoints' is an unexpected NULL vector!");
-	}
-
-	for(int tp = 0; tp < TP_VAL_MAX; tp++)
-	{
-		if(minimum_tracepoints[tp])
-		{
-			tp_of_interest.insert(tp);
-		}
-	}
-	return tp_of_interest;
-}
-
-std::unordered_set<std::string> sinsp::get_tp_names(const std::unordered_set<uint32_t>& tp_set)
-{
-	std::unordered_set<std::string> tp_names_set;
-	for(const auto& it : tp_set)
-	{
-		std::string tp_name = tp_names[it];
-		tp_names_set.insert(tp_name);
-	}
-	return tp_names_set;
-}
-
-void sinsp::fill_ppm_sc_of_interest(scap_open_args *oargs, const std::unordered_set<uint32_t> &ppm_sc_of_interest)
-{
-	for (int i = 0; i < PPM_SC_MAX; i++)
-	{
-		/* If the set is empty, fallback to all interesting syscalls */
-		if (ppm_sc_of_interest.empty())
-		{
-			oargs->ppm_sc_of_interest.ppm_sc[i] = true;
-		}
-		else
-		{
-			oargs->ppm_sc_of_interest.ppm_sc[i] = ppm_sc_of_interest.find(i) != ppm_sc_of_interest.end();
-		}
-	}
-}
-
-void sinsp::fill_tp_of_interest(scap_open_args *oargs, const std::unordered_set<uint32_t> &tp_of_interest)
-{
-	for(int i = 0; i < TP_VAL_MAX; i++)
-	{
-		/* If the set is empty, fallback to all interesting tracepoints */
-		if (tp_of_interest.empty())
-		{
-			oargs->tp_of_interest.tp[i] = true;
-		}
-		else
-		{
-			oargs->tp_of_interest.tp[i] = tp_of_interest.find(i) != tp_of_interest.end();
-		}
-	}
-}
-
-std::unordered_set<uint32_t> sinsp::get_all_tp()
-{
-	std::unordered_set<uint32_t> ppm_tp_array;
-
-	for(uint32_t tp = 0; tp < TP_VAL_MAX; tp++)
-	{
-		ppm_tp_array.insert(tp);
-	}
-
-	return ppm_tp_array;
-}
-
 /*=============================== OPEN METHODS ===============================*/
 
 void sinsp::open_common(scap_open_args* oargs)
 {
-	char error[SCAP_LASTERR_SIZE] = {0};
 	g_logger.log("Trying to open the right engine!");
 
 	/* Reset the thread manager */
@@ -538,7 +459,7 @@ void sinsp::open_common(scap_open_args* oargs)
 	/* We need to save the actual mode and the engine used by the inspector. */
 	m_mode = oargs->mode;
 
-	if(!m_filter_proc_table_when_saving)
+	if(oargs->mode != SCAP_MODE_CAPTURE)
 	{
 		oargs->proc_callback = ::on_new_entry_from_proc;
 		oargs->proc_callback_context = this;
@@ -550,16 +471,48 @@ void sinsp::open_common(scap_open_args* oargs)
 
 	add_suppressed_comms(oargs);
 
-	int32_t scap_rc = 0;
-	m_h = scap_open(oargs, error, &scap_rc);
+	oargs->debug_log_fn = &sinsp_scap_debug_log_fn;
+	oargs->proc_scan_timeout_ms = m_proc_scan_timeout_ms;
+	oargs->proc_scan_log_interval_ms = m_proc_scan_log_interval_ms;
+
+	m_h = scap_alloc();
 	if(m_h == NULL)
 	{
+		throw scap_open_exception("failed to allocate scap handle", SCAP_FAILURE);
+	}
+
+	int32_t scap_rc = scap_init(m_h, oargs);
+	if(scap_rc != SCAP_SUCCESS)
+	{
+		std::string error = scap_getlasterr(m_h);
+		scap_close(m_h);
+		m_h = NULL;
 		throw scap_open_exception(error, scap_rc);
 	}
 
-	scap_set_refresh_proc_table_when_saving(m_h, !m_filter_proc_table_when_saving);
-
 	init();
+
+	// enable generation of async meta-events for all loaded plugins supporting
+	// that capability. Meta-events are considered only during live captures,
+	// because offline captures will have the async events already encoded
+	// in the event stream.
+	if (!is_capture())
+	{
+		for (auto& p : m_plugin_manager->plugins())
+		{
+			if (p->caps() & CAP_ASYNC)
+			{
+				auto res = p->set_async_event_handler([this](auto& p, auto e){
+					this->handle_plugin_async_event(p, std::move(e));
+				});
+				if (!res)
+				{
+					throw sinsp_exception("can't set async event handler for plugin '"
+						+ p->name() + "' : " + p->get_last_error());
+				}
+			}
+		}
+	}
 }
 
 scap_open_args sinsp::factory_open_args(const char* engine_name, scap_mode_t scap_mode)
@@ -570,13 +523,47 @@ scap_open_args sinsp::factory_open_args(const char* engine_name, scap_mode_t sca
 	return oargs;
 }
 
-void sinsp::open_kmod(unsigned long driver_buffer_bytes_dim, const std::unordered_set<uint32_t> &ppm_sc_of_interest, const std::unordered_set<uint32_t> &tp_of_interest)
+void sinsp::mark_ppm_sc_of_interest(ppm_sc_code ppm_sc, bool enable)
+{
+	/* This API must be used only after the initialization phase. */
+	if (!m_inited)
+	{
+		throw sinsp_exception("you cannot use this method before opening the inspector!");
+	}
+	if (ppm_sc >= PPM_SC_MAX)
+	{
+		throw sinsp_exception("inexistent ppm_sc code: " + std::to_string(ppm_sc));
+	}
+	int ret = scap_set_ppm_sc(m_h, ppm_sc, enable);
+	if (ret != SCAP_SUCCESS)
+	{
+		throw sinsp_exception(scap_getlasterr(m_h));
+	}
+}
+
+
+static void fill_ppm_sc_of_interest(scap_open_args *oargs, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest)
+{
+	for (int i = 0; i < PPM_SC_MAX; i++)
+	{
+		/* If the set is empty, fallback to all interesting syscalls */
+		if (ppm_sc_of_interest.empty())
+		{
+			oargs->ppm_sc_of_interest.ppm_sc[i] = true;
+		}
+		else
+		{
+			oargs->ppm_sc_of_interest.ppm_sc[i] = ppm_sc_of_interest.contains((ppm_sc_code)i);
+		}
+	}
+}
+
+void sinsp::open_kmod(unsigned long driver_buffer_bytes_dim, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest)
 {
 	scap_open_args oargs = factory_open_args(KMOD_ENGINE, SCAP_MODE_LIVE);
 
 	/* Set interesting syscalls and tracepoints. */
 	fill_ppm_sc_of_interest(&oargs, ppm_sc_of_interest);
-	fill_tp_of_interest(&oargs, tp_of_interest);
 
 	/* Engine-specific args. */
 	struct scap_kmod_engine_params params;
@@ -585,7 +572,7 @@ void sinsp::open_kmod(unsigned long driver_buffer_bytes_dim, const std::unordere
 	open_common(&oargs);
 }
 
-void sinsp::open_bpf(const std::string& bpf_path, unsigned long driver_buffer_bytes_dim, const std::unordered_set<uint32_t> &ppm_sc_of_interest, const std::unordered_set<uint32_t> &tp_of_interest)
+void sinsp::open_bpf(const std::string& bpf_path, unsigned long driver_buffer_bytes_dim, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest)
 {
 	/* Validate the BPF path. */
 	if(bpf_path.empty())
@@ -597,7 +584,6 @@ void sinsp::open_bpf(const std::string& bpf_path, unsigned long driver_buffer_by
 
 	/* Set interesting syscalls and tracepoints. */
 	fill_ppm_sc_of_interest(&oargs, ppm_sc_of_interest);
-	fill_tp_of_interest(&oargs, tp_of_interest);
 
 	/* Engine-specific args. */
 	struct scap_bpf_engine_params params;
@@ -613,9 +599,13 @@ void sinsp::open_udig()
 	open_common(&oargs);
 }
 
-void sinsp::open_nodriver()
+void sinsp::open_nodriver(bool full_proc_scan)
 {
 	scap_open_args oargs = factory_open_args(NODRIVER_ENGINE, SCAP_MODE_NODRIVER);
+	struct scap_nodriver_engine_params params;
+	params.full_proc_scan = full_proc_scan;
+
+	oargs.engine_params = &params;
 	open_common(&oargs);
 }
 
@@ -623,8 +613,6 @@ void sinsp::open_savefile(const std::string& filename, int fd)
 {
 	scap_open_args oargs = factory_open_args(SAVEFILE_ENGINE, SCAP_MODE_CAPTURE);
 	struct scap_savefile_engine_params params;
-
-	m_filter_proc_table_when_saving = true;
 
 	m_input_filename = filename;
 	m_input_fd = fd; /* default is 0. */
@@ -671,7 +659,7 @@ void sinsp::open_plugin(const std::string& plugin_name, const std::string& plugi
 	open_common(&oargs);
 }
 
-void sinsp::open_gvisor(const std::string& config_path, const std::string& root_path)
+void sinsp::open_gvisor(const std::string& config_path, const std::string& root_path, bool no_events)
 {
 	if(config_path.empty())
 	{
@@ -682,30 +670,33 @@ void sinsp::open_gvisor(const std::string& config_path, const std::string& root_
 	struct scap_gvisor_engine_params params;
 	params.gvisor_root_path = root_path.c_str();
 	params.gvisor_config_path = config_path.c_str();
+	params.no_events = no_events;
 	oargs.engine_params = &params;
 	open_common(&oargs);
 
 	set_get_procs_cpu_from_driver(false);
 }
 
-void sinsp::open_modern_bpf(unsigned long driver_buffer_bytes_dim, const std::unordered_set<uint32_t> &ppm_sc_of_interest, const std::unordered_set<uint32_t> &tp_of_interest)
+void sinsp::open_modern_bpf(unsigned long driver_buffer_bytes_dim, uint16_t cpus_for_each_buffer, bool online_only, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest)
 {
 	scap_open_args oargs = factory_open_args(MODERN_BPF_ENGINE, SCAP_MODE_LIVE);
 
 	/* Set interesting syscalls and tracepoints. */
 	fill_ppm_sc_of_interest(&oargs, ppm_sc_of_interest);
-	fill_tp_of_interest(&oargs, tp_of_interest);
 
 	/* Engine-specific args. */
 	struct scap_modern_bpf_engine_params params;
 	params.buffer_bytes_dim = driver_buffer_bytes_dim;
+	params.cpus_for_each_buffer = cpus_for_each_buffer;
+	params.allocate_online_only = online_only;
+	params.verbose = g_logger.has_output() && g_logger.is_enabled(sinsp_logger::severity::SEV_DEBUG);
 	oargs.engine_params = &params;
 	open_common(&oargs);
 }
 
 void sinsp::open_test_input(scap_test_input_data* data)
 {
-	scap_open_args oargs = factory_open_args(TEST_INPUT_ENGINE, SCAP_MODE_LIVE);
+	scap_open_args oargs = factory_open_args(TEST_INPUT_ENGINE, SCAP_MODE_TEST);
 	struct scap_test_input_engine_params params;
 	params.test_input_data = data;
 	oargs.engine_params = &params;
@@ -732,7 +723,7 @@ std::string sinsp::generate_gvisor_config(std::string socket_path)
 
 int64_t sinsp::get_file_size(const std::string& fname, char *error)
 {
-	static string err_str = "Could not determine capture file size: ";
+	static std::string err_str = "Could not determine capture file size: ";
 	std::string errdesc;
 #ifdef _WIN32
 	LARGE_INTEGER li = { 0 };
@@ -776,9 +767,9 @@ unsigned sinsp::num_possible_cpus()
 	return m_num_possible_cpus;
 }
 
-vector<long> sinsp::get_n_tracepoint_hit()
+std::vector<long> sinsp::get_n_tracepoint_hit()
 {
-	vector<long> ret(num_possible_cpus(), 0);
+	std::vector<long> ret(num_possible_cpus(), 0);
 	if(scap_get_n_tracepoint_hit(m_h, ret.data()) != SCAP_SUCCESS)
 	{
 		throw sinsp_exception(scap_getlasterr(m_h));
@@ -818,10 +809,10 @@ void sinsp::close()
 		m_h = NULL;
 	}
 
-	if(NULL != m_dumper)
+	if(m_dumper != nullptr)
 	{
-		scap_dump_close(m_dumper);
-		m_dumper = NULL;
+		m_dumper->close();
+		m_dumper.reset(nullptr);
 	}
 
 	m_is_dumping = false;
@@ -833,6 +824,33 @@ void sinsp::close()
 		delete m_filter;
 		m_filter = NULL;
 	}
+
+	// unset the meta-event callback to all plugins that support it
+	if (!is_capture() && m_mode != SCAP_MODE_NONE)
+	{
+		std::string err;
+		for (auto& p : m_plugin_manager->plugins())
+		{
+			if (p->caps() & CAP_ASYNC)
+			{
+				// collect errors but let's make sure we reset all the handlers
+				// event in case of one failure.
+				auto res = p->set_async_event_handler(nullptr);
+				if (!res)
+				{
+					err += err.empty() ? "" : ", ";
+					err += "can't reset async event handler for plugin '"
+						+ p->name() + "' : " + p->get_last_error();
+				}
+			}
+		}
+		if (!err.empty())
+		{
+			throw sinsp_exception(err);
+		}
+	}
+
+	m_mode = SCAP_MODE_NONE;
 }
 
 //
@@ -850,32 +868,31 @@ void sinsp::deinit_state()
 	m_thread_manager->clear();
 }
 
-void sinsp::autodump_start(const string& dump_filename, bool compress)
+void sinsp::autodump_start(const std::string& dump_filename, bool compress)
 {
 	if(NULL == m_h)
 	{
 		throw sinsp_exception("inspector not opened yet");
 	}
 
+	std::unique_ptr<sinsp_dumper> dumper(new sinsp_dumper);
+
 	if(compress)
 	{
-		m_dumper = scap_dump_open(m_h, dump_filename.c_str(), SCAP_COMPRESSION_GZIP, false);
+		dumper->open(this, dump_filename.c_str(), SCAP_COMPRESSION_GZIP, false);
 	}
 	else
 	{
-		m_dumper = scap_dump_open(m_h, dump_filename.c_str(), SCAP_COMPRESSION_NONE, false);
+		dumper->open(this, dump_filename.c_str(), SCAP_COMPRESSION_NONE, false);
 	}
 
 	m_is_dumping = true;
 
-	if(NULL == m_dumper)
-	{
-		throw sinsp_exception(scap_getlasterr(m_h));
-	}
+	m_dumper = std::move(dumper);
 
-	m_container_manager.dump_containers(m_dumper);
+	m_container_manager.dump_containers(*m_dumper);
 
-	m_usergroup_manager.dump_users_groups(m_dumper);
+	m_usergroup_manager.dump_users_groups(*m_dumper);
 }
 
 void sinsp::autodump_next_file()
@@ -893,7 +910,7 @@ void sinsp::autodump_stop()
 
 	if(m_dumper != NULL)
 	{
-		scap_dump_close(m_dumper);
+		m_dumper->close();
 		m_dumper = NULL;
 	}
 
@@ -901,20 +918,17 @@ void sinsp::autodump_stop()
 }
 
 void sinsp::on_new_entry_from_proc(void* context,
-								   scap_t* handle,
 								   int64_t tid,
 								   scap_threadinfo* tinfo,
 								   scap_fdinfo* fdinfo)
 {
 	ASSERT(tinfo != NULL);
 
-	m_h = handle;
-
 	//
 	// Retrieve machine information if we don't have it yet
 	//
 	{
-		m_machine_info = scap_get_machine_info(handle);
+		m_machine_info = scap_get_machine_info(m_h);
 		if(m_machine_info != NULL)
 		{
 			m_num_cpus = m_machine_info->num_cpus;
@@ -978,13 +992,12 @@ void sinsp::on_new_entry_from_proc(void* context,
 }
 
 void on_new_entry_from_proc(void* context,
-							scap_t* handle,
 							int64_t tid,
 							scap_threadinfo* tinfo,
 							scap_fdinfo* fdinfo)
 {
 	sinsp* _this = (sinsp*)context;
-	_this->on_new_entry_from_proc(context, handle, tid, tinfo, fdinfo);
+	_this->on_new_entry_from_proc(context, tid, tinfo, fdinfo);
 }
 
 void sinsp::import_thread_table()
@@ -1031,12 +1044,12 @@ void sinsp::import_user_list()
 	{
 		for(j = 0; j < ul->nusers; j++)
 		{
-			m_usergroup_manager.add_user("", ul->users[j].uid, ul->users[j].gid, ul->users[j].name, ul->users[j].homedir, ul->users[j].shell);
+			m_usergroup_manager.add_user("", -1, ul->users[j].uid, ul->users[j].gid, ul->users[j].name, ul->users[j].homedir, ul->users[j].shell);
 		}
 
 		for(j = 0; j < ul->ngroups; j++)
 		{
-			m_usergroup_manager.add_group("", ul->groups[j].gid, ul->groups[j].name);
+			m_usergroup_manager.add_group("", -1, ul->groups[j].gid, ul->groups[j].name);
 		}
 	}
 }
@@ -1044,7 +1057,7 @@ void sinsp::import_user_list()
 void sinsp::refresh_ifaddr_list()
 {
 #if defined(HAS_CAPTURE) && !defined(_WIN32)
-	if(!is_capture())
+	if(is_live() || is_syscall_plugin())
 	{
 		ASSERT(m_network_interfaces);
 		scap_refresh_iflist(m_h);
@@ -1125,7 +1138,7 @@ void sinsp::restart_capture()
 	// scap's internal state.
 	if (scap_restart_capture(m_h) != SCAP_SUCCESS)
 	{
-		throw sinsp_exception(string("scap error: ") + scap_getlasterr(m_h));
+		throw sinsp_exception(std::string("scap error: ") + scap_getlasterr(m_h));
 	}
 
 	// Re-initialize the internal state
@@ -1175,7 +1188,7 @@ void sinsp::get_procs_cpu_from_driver(uint64_t ts)
 	m_meinfo.m_pli = scap_get_threadlist(m_h);
 	if(m_meinfo.m_pli == NULL)
 	{
-		throw sinsp_exception(string("scap error: ") + scap_getlasterr(m_h));
+		throw sinsp_exception(std::string("scap error: ") + scap_getlasterr(m_h));
 	}
 
 	m_meinfo.m_n_procinfo_evts = m_meinfo.m_pli->n_entries;
@@ -1208,13 +1221,11 @@ int32_t sinsp::next(OUT sinsp_evt **puevt)
 			m_meta_event_callback(this, m_meta_event_callback_data);
 		}
 	}
-#ifndef _WIN32
 	else if (m_pending_state_evts.try_pop(m_state_evt))
 	{
 		res = SCAP_SUCCESS;
 		evt = m_state_evt.get();
 	}
-#endif
 	else
 	{
 		evt = &m_evt;
@@ -1224,7 +1235,7 @@ int32_t sinsp::next(OUT sinsp_evt **puevt)
 		//
 		if(m_decoders_reset_list.size() != 0)
 		{
-			vector<sinsp_protodecoder*>::iterator it;
+			std::vector<sinsp_protodecoder*>::iterator it;
 			for(it = m_decoders_reset_list.begin(); it != m_decoders_reset_list.end(); ++it)
 			{
 				(*it)->on_reset(evt);
@@ -1279,6 +1290,20 @@ int32_t sinsp::next(OUT sinsp_evt **puevt)
 				return SCAP_TIMEOUT;
 
 			}
+			else if(res == SCAP_FILTERED_EVENT)
+			{
+				// This will happen if SCAP has filtered the event in userspace (tid suppression).
+				// A valid event was read from the driver, but we are choosing to not report it to
+				// the client at the client's request.
+				// However, we still need to return here so that the client doesn't time out the
+				// request.
+				if(m_external_event_processor)
+				{
+					m_external_event_processor->process_event(NULL, libsinsp::EVENT_RETURN_FILTERED);
+					*puevt = NULL;
+					return res;
+				}
+			}
 			else
 			{
 				m_lasterr = scap_getlasterr(m_h);
@@ -1289,13 +1314,12 @@ int32_t sinsp::next(OUT sinsp_evt **puevt)
 	}
 
 	/* Here we shouldn't receive unknown events */
-	ASSERT(!sinsp::is_unknown_event(evt->get_type()))
+	ASSERT(!libsinsp::events::is_unknown_event((ppm_event_code)evt->get_type()))
 
 	uint64_t ts = evt->get_ts();
 
 	if(m_firstevent_ts == 0 &&
-	   evt->m_pevt->type != PPME_CONTAINER_JSON_E && evt->m_pevt->type != PPME_CONTAINER_JSON_2_E &&
-	   evt->m_pevt->type != PPME_USER_ADDED_E && evt->m_pevt->type != PPME_GROUP_ADDED_E)
+		!libsinsp::events::is_metaevent((ppm_event_code) evt->get_type()))
 	{
 		m_firstevent_ts = ts;
 	}
@@ -1323,13 +1347,16 @@ int32_t sinsp::next(OUT sinsp_evt **puevt)
 		// Delayed removal of threads from the thread table, so that
 		// things like exit() or close() can be parsed.
 		//
-		if(m_tid_to_remove != -1)
+		// Note: remove_thread() may itself identify another thread that
+		// needs removal.
+		while (m_tid_to_remove != -1)
 		{
-			remove_thread(m_tid_to_remove, false);
+			uint64_t remove_tid = m_tid_to_remove;
 			m_tid_to_remove = -1;
+			remove_thread(remove_tid, false);
 		}
 
-		if(!is_capture())
+		if(!is_offline())
 		{
 			m_thread_manager->remove_inactive_threads();
 		}
@@ -1392,7 +1419,7 @@ int32_t sinsp::next(OUT sinsp_evt **puevt)
 	//
 	// Run the periodic connection, thread and users/groups table cleanup
 	//
-	if(!is_capture())
+	if(!is_offline())
 	{
 		m_container_manager.remove_inactive_containers();
 
@@ -1462,24 +1489,26 @@ int32_t sinsp::next(OUT sinsp_evt **puevt)
 	m_parser->process_event(evt);
 #endif
 
+	// run plugin-implemented parsers
+	// note: we run the parsers even if the event has been filtered out,
+	// because we have no guarantee that the plugin parsers will not use a given
+	// event for state updates. Sinsp understands this through the
+	// EF_MODIFIES_STATE flag, which however is only relevant in the context of
+	// the internal implementation of libsinsp.
+	for (auto& pp : m_plugin_parsers)
+	{
+		// todo(jason): should we log parsing errors here?
+		pp.process_event(evt, m_event_sources);
+	}
+
 	//
 	// If needed, dump the event to file
 	//
 	if(NULL != m_dumper)
 	{
-		scap_dump_flags dflags;
-
-		bool do_drop;
-		dflags = evt->get_dump_flags(&do_drop);
-		if(do_drop)
-		{
-			*puevt = evt;
-			return SCAP_TIMEOUT;
-		}
-
 		if(m_write_cycling)
 		{
-			switch(m_cycle_writer->consider(evt))
+			switch(m_cycle_writer->consider(evt, m_dumper->written_bytes()))
 			{
 				case cycle_writer::NEWFILE:
 					autodump_next_file();
@@ -1496,14 +1525,7 @@ int32_t sinsp::next(OUT sinsp_evt **puevt)
 			}
 		}
 
-		scap_evt* pdevt = (evt->m_poriginal_evt)? evt->m_poriginal_evt : evt->m_pevt;
-
-		res = scap_dump(m_h, m_dumper, pdevt, evt->m_cpuid, dflags);
-
-		if(SCAP_SUCCESS != res)
-		{
-			throw sinsp_exception(scap_getlasterr(m_h));
-		}
+		m_dumper->dump(evt);
 	}
 
 	if(evt->m_filtered_out)
@@ -1515,7 +1537,7 @@ int32_t sinsp::next(OUT sinsp_evt **puevt)
 		if(!(m_isinternal_events_enabled && (cat & EC_INTERNAL)))
 		{
 			*puevt = evt;
-			return SCAP_TIMEOUT;
+			return SCAP_FILTERED_EVENT;
 		}
 	}
 
@@ -1656,12 +1678,6 @@ void sinsp::set_cri_async(bool async)
 	m_container_manager.set_cri_async(async);
 }
 
-void sinsp::set_cri_delay(uint64_t)
-{
-	g_logger.format(sinsp_logger::SEV_WARNING, "%s is deprecated", __FUNCTION__);
-	ASSERT(false);
-}
-
 void sinsp::set_container_labels_max_len(uint32_t max_label_len)
 {
 	m_container_manager.set_container_labels_max_len(max_label_len);
@@ -1685,6 +1701,14 @@ void sinsp::set_snaplen(uint32_t snaplen)
 	}
 }
 
+void sinsp::set_dropfailed(bool dropfailed)
+{
+	if(is_live() && scap_set_dropfailed(m_h, dropfailed) != SCAP_SUCCESS)
+	{
+		throw sinsp_exception(scap_getlasterr(m_h));
+	}
+}
+
 void sinsp::set_fullcapture_port_range(uint16_t range_start, uint16_t range_end)
 {
 	//
@@ -1699,7 +1723,7 @@ void sinsp::set_fullcapture_port_range(uint16_t range_start, uint16_t range_end)
 
 	if(!is_live())
 	{
-		throw sinsp_exception("set_fullcapture_port_range called on a trace file");
+		throw sinsp_exception("set_fullcapture_port_range called on a trace file, plugin, or test engine");
 	}
 
 	if(scap_set_fullcapture_port_range(m_h, range_start, range_end) != SCAP_SUCCESS)
@@ -1722,7 +1746,7 @@ void sinsp::set_statsd_port(const uint16_t port)
 
 	if(!is_live())
 	{
-		throw sinsp_exception("set_statsd_port called on a trace file");
+		throw sinsp_exception("set_statsd_port called on a trace file, plugin, or test engine");
 	}
 
 	if(scap_set_statsd_port(m_h, port) != SCAP_SUCCESS)
@@ -1731,11 +1755,10 @@ void sinsp::set_statsd_port(const uint16_t port)
 	}
 }
 
-
 std::shared_ptr<sinsp_plugin> sinsp::register_plugin(const std::string& filepath)
 {
-	string errstr;
-	std::shared_ptr<sinsp_plugin> plugin = sinsp_plugin::create(filepath, errstr);
+	std::string errstr;
+	std::shared_ptr<sinsp_plugin> plugin = sinsp_plugin::create(filepath, m_table_registry, errstr);
 	if (!plugin)
 	{
 		throw sinsp_exception("cannot load plugin " + filepath + ": " + errstr.c_str());
@@ -1744,16 +1767,45 @@ std::shared_ptr<sinsp_plugin> sinsp::register_plugin(const std::string& filepath
 	try
 	{
 		m_plugin_manager->add(plugin);
+		if (plugin->caps() & CAP_PARSING)
+		{
+			m_plugin_parsers.push_back(sinsp_plugin_parser(plugin));
+		}
 	}
 	catch(sinsp_exception const& e)
 	{
-		throw sinsp_exception("cannot add plugin " + filepath + " to inspector: " + e.what());
+		throw sinsp_exception("cannot register plugin " + filepath + " in inspector: " + e.what());
 	}
 
 	return plugin;
 }
 
-void sinsp::set_input_plugin(const string& name, const string& params)
+std::shared_ptr<sinsp_plugin> sinsp::register_plugin(const plugin_api* api)
+{
+	std::string errstr;
+	std::shared_ptr<sinsp_plugin> plugin = sinsp_plugin::create(api, m_table_registry, errstr);
+	if (!plugin)
+	{
+		throw sinsp_exception("cannot load plugin with custom vtable: " + errstr);
+	}
+
+	try
+	{
+		m_plugin_manager->add(plugin);
+		if (plugin->caps() & CAP_PARSING)
+		{
+			m_plugin_parsers.push_back(sinsp_plugin_parser(plugin));
+		}
+	}
+	catch(sinsp_exception const& e)
+	{
+		throw sinsp_exception("cannot register plugin with custom vtable in inspector: " + std::string(e.what()));
+	}
+
+	return plugin;
+}
+
+void sinsp::set_input_plugin(const std::string& name, const std::string& params)
 {
 	for(auto& it : m_plugin_manager->plugins())
 	{
@@ -1769,11 +1821,6 @@ void sinsp::set_input_plugin(const string& name, const string& params)
 		}
 	}
 	throw sinsp_exception("plugin " + name + " does not exist");
-}
-
-const sinsp_plugin_manager* sinsp::get_plugin_manager()
-{
-	return m_plugin_manager;
 }
 
 void sinsp::stop_capture()
@@ -1795,7 +1842,7 @@ void sinsp::start_capture()
 #ifndef _WIN32
 void sinsp::stop_dropping_mode()
 {
-	if(m_mode == SCAP_MODE_LIVE)
+	if(is_live())
 	{
 		g_logger.format(sinsp_logger::SEV_INFO, "stopping drop mode");
 
@@ -1808,7 +1855,7 @@ void sinsp::stop_dropping_mode()
 
 void sinsp::start_dropping_mode(uint32_t sampling_ratio)
 {
-	if(m_mode == SCAP_MODE_LIVE)
+	if(is_live())
 	{
 		g_logger.format(sinsp_logger::SEV_INFO, "setting drop mode to %" PRIu32, sampling_ratio);
 
@@ -1831,7 +1878,7 @@ void sinsp::set_filter(sinsp_filter* filter)
 	m_filter = filter;
 }
 
-void sinsp::set_filter(const string& filter)
+void sinsp::set_filter(const std::string& filter)
 {
 	if(m_filter != NULL)
 	{
@@ -1842,11 +1889,17 @@ void sinsp::set_filter(const string& filter)
 	sinsp_filter_compiler compiler(this, filter);
 	m_filter = compiler.compile();
 	m_filterstring = filter;
+	m_internal_flt_ast = compiler.get_filter_ast();
 }
 
-const string sinsp::get_filter()
+const std::string sinsp::get_filter()
 {
 	return m_filterstring;
+}
+
+std::shared_ptr<libsinsp::filter::ast::expr> sinsp::get_filter_ast()
+{
+	return m_internal_flt_ast;
 }
 
 bool sinsp::run_filters_on_evt(sinsp_evt *evt)
@@ -1867,7 +1920,17 @@ const scap_machine_info* sinsp::get_machine_info()
 	return m_machine_info;
 }
 
-void sinsp::get_filtercheck_fields_info(OUT vector<const filter_check_info*>& list)
+const scap_agent_info* sinsp::get_agent_info()
+{
+	return m_agent_info;
+}
+
+scap_stats_v2* sinsp::get_sinsp_stats_v2_buffer()
+{
+	return m_sinsp_stats_v2;
+}
+
+void sinsp::get_filtercheck_fields_info(OUT std::vector<const filter_check_info*>& list)
 {
 	sinsp_utils::get_filtercheck_fields_info(list);
 }
@@ -1877,22 +1940,22 @@ sinsp_filter_check* sinsp::new_generic_filtercheck()
 	return new sinsp_filter_check_gen_event();
 }
 
-uint32_t sinsp::reserve_thread_memory(uint32_t size)
-{
-	if(m_h != NULL)
-	{
-		throw sinsp_exception("reserve_thread_memory can't be called after capture starts");
-	}
-
-	return m_thread_privatestate_manager.reserve(size);
-}
-
 void sinsp::get_capture_stats(scap_stats* stats) const
 {
-	if(scap_get_stats(m_h, stats) != SCAP_SUCCESS)
+	/* On purpose ignoring failures to not interrupt in case of stats retrieval failure. */
+	scap_get_stats(m_h, stats);
+}
+
+const struct scap_stats_v2* sinsp::get_capture_stats_v2(uint32_t flags, uint32_t* nstats, int32_t* rc) const
+{
+	/* On purpose ignoring failures to not interrupt in case of stats retrieval failure. */
+	const struct scap_stats_v2* stats_v2 = scap_get_stats_v2(m_h, flags, nstats, rc);
+	if (!stats_v2)
 	{
-		throw sinsp_exception(scap_getlasterr(m_h));
+		*nstats = 0;
+		return NULL;
 	}
+	return stats_v2;
 }
 
 #ifdef GATHER_INTERNAL_STATS
@@ -1947,7 +2010,7 @@ void sinsp::set_log_callback(sinsp_logger_callback cb)
 	}
 }
 
-void sinsp::set_log_file(string filename)
+void sinsp::set_log_file(std::string filename)
 {
 	g_logger.add_file_log(filename);
 }
@@ -1970,11 +2033,6 @@ sinsp_evttables* sinsp::get_event_info_tables()
 void sinsp::set_buffer_format(sinsp_evt::param_fmt format)
 {
 	m_buffer_format = format;
-}
-
-void sinsp::set_drop_event_flags(ppm_event_flags flags)
-{
-	m_parser->m_drop_event_flags = flags;
 }
 
 sinsp_evt::param_fmt sinsp::get_buffer_format()
@@ -2017,7 +2075,7 @@ void sinsp::set_max_evt_output_len(uint32_t len)
 	m_max_evt_output_len = len;
 }
 
-sinsp_protodecoder* sinsp::require_protodecoder(string decoder_name)
+sinsp_protodecoder* sinsp::require_protodecoder(std::string decoder_name)
 {
 	return m_parser->add_protodecoder(decoder_name);
 }
@@ -2032,7 +2090,7 @@ sinsp_parser* sinsp::get_parser()
 	return m_parser;
 }
 
-bool sinsp::setup_cycle_writer(string base_file_name, int rollover_mb, int duration_seconds, int file_limit, unsigned long event_limit, bool compress)
+bool sinsp::setup_cycle_writer(std::string base_file_name, int rollover_mb, int duration_seconds, int file_limit, unsigned long event_limit, bool compress)
 {
 	m_compress = compress;
 
@@ -2041,7 +2099,7 @@ bool sinsp::setup_cycle_writer(string base_file_name, int rollover_mb, int durat
 		m_write_cycling = true;
 	}
 
-	return m_cycle_writer->setup(base_file_name, rollover_mb, duration_seconds, file_limit, event_limit, &m_dumper);
+	return m_cycle_writer->setup(base_file_name, rollover_mb, duration_seconds, file_limit, event_limit);
 }
 
 double sinsp::get_read_progress_file()
@@ -2079,7 +2137,7 @@ void sinsp::set_metadata_download_params(uint32_t data_max_b,
 	m_metadata_download_params.m_data_watch_freq_sec = data_watch_freq_sec;
 }
 
-void sinsp::get_read_progress_plugin(OUT double* nres, string* sres)
+void sinsp::get_read_progress_plugin(OUT double* nres, std::string* sres)
 {
 	ASSERT(nres != NULL);
 	ASSERT(sres != NULL);
@@ -2116,11 +2174,11 @@ double sinsp::get_read_progress()
 	}
 }
 
-double sinsp::get_read_progress_with_str(OUT string* progress_str)
+double sinsp::get_read_progress_with_str(OUT std::string* progress_str)
 {
 	if(is_plugin())
 	{
-		double res;
+		double res = 0;
 		get_read_progress_plugin(&res, progress_str);
 		return res;
 	}
@@ -2137,7 +2195,7 @@ bool sinsp::remove_inactive_threads()
 }
 
 #if !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-void sinsp::init_mesos_client(string* api_server, bool verbose)
+void sinsp::init_mesos_client(std::string* api_server, bool verbose)
 {
 	m_verbose_json = verbose;
 	if(m_mesos_client == NULL)
@@ -2167,7 +2225,7 @@ void sinsp::init_mesos_client(string* api_server, bool verbose)
 	}
 }
 
-void sinsp::init_k8s_ssl(const string *ssl_cert)
+void sinsp::init_k8s_ssl(const std::string *ssl_cert)
 {
 #ifdef HAS_CAPTURE
 	if(ssl_cert != nullptr && !ssl_cert->empty()
@@ -2189,7 +2247,7 @@ void sinsp::init_k8s_ssl(const string *ssl_cert)
 			cert = ssl_cert->substr(0, pos);
 			if(cert.empty())
 			{
-				throw sinsp_exception(string("Invalid K8S SSL entry: ") + *ssl_cert);
+				throw sinsp_exception(std::string("Invalid K8S SSL entry: ") + *ssl_cert);
 			}
 
 			// pos < ssl_cert->length() so it's safe to take
@@ -2207,7 +2265,7 @@ void sinsp::init_k8s_ssl(const string *ssl_cert)
 			}
 			if(key.empty())
 			{
-				throw sinsp_exception(string("Invalid K8S SSL entry: ") + *ssl_cert);
+				throw sinsp_exception(std::string("Invalid K8S SSL entry: ") + *ssl_cert);
 			}
 
 			// Parse the password if it exists
@@ -2271,7 +2329,7 @@ void sinsp::make_k8s_client()
 	);
 }
 
-void sinsp::init_k8s_client(string* api_server, string* ssl_cert, string* node_name, bool verbose)
+void sinsp::init_k8s_client(std::string* api_server, std::string* ssl_cert, std::string* node_name, bool verbose)
 {
 	ASSERT(api_server);
 	m_verbose_json = verbose;
@@ -2316,10 +2374,18 @@ void sinsp::validate_k8s_node_name()
 
 		if(!found)
 		{
-			throw sinsp_exception(
+			// todo(jasondellaluce): we used to throw an exception here, however
+			// at this point we have no guarantee on whether the provided node
+			// name is wrong or if there was a failure in the k8s client event
+			// parsing logic. As such, it's unsafe to throw an exception that
+			// can potentially terminate the libs consumer. For now, we stick
+			// to error-level logging, however this is an issue we may want to
+			// further investigate in the future.
+			// see: https://github.com/falcosecurity/falco/issues/2358
+			g_logger.log(
 				"Failing to enrich events with Kubernetes metadata: "
 				"node name does not correspond to a node in the cluster: "
-				+ *m_k8s_node_name);
+				+ *m_k8s_node_name, sinsp_logger::SEV_ERROR);
 		}
 	}
 
@@ -2590,6 +2656,16 @@ void sinsp::set_thread_timeout_s(uint32_t val)
 	m_thread_timeout_ns = (uint64_t)val * ONE_SECOND_IN_NS;
 }
 
+void sinsp::set_proc_scan_timeout_ms(uint64_t val)
+{
+	m_proc_scan_timeout_ms = val;
+}
+
+void sinsp::set_proc_scan_log_interval_ms(uint64_t val)
+{
+	m_proc_scan_log_interval_ms = val;
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Note: this is defined here so we can inline it in sinso::next
 ///////////////////////////////////////////////////////////////////////////////
@@ -2667,9 +2743,9 @@ bool sinsp_thread_manager::remove_inactive_threads()
 }
 
 #if defined(HAS_CAPTURE) && !defined(_WIN32)
-std::shared_ptr<std::string> sinsp::lookup_cgroup_dir(const string& subsys)
+std::shared_ptr<std::string> sinsp::lookup_cgroup_dir(const std::string& subsys)
 {
-	shared_ptr<string> cgroup_dir;
+	std::shared_ptr<std::string> cgroup_dir;
 	static std::unordered_map<std::string, std::shared_ptr<std::string>> cgroup_dir_cache;
 
 	const auto& it = cgroup_dir_cache.find(subsys);
@@ -2723,4 +2799,71 @@ sinsp_threadinfo*
 libsinsp::event_processor::build_threadinfo(sinsp* inspector)
 {
 	return new sinsp_threadinfo(inspector);
+}
+
+void sinsp::handle_plugin_async_event(const sinsp_plugin& p, std::unique_ptr<sinsp_evt> evt)
+{
+	// note: this function can be invoked from different plugin threads,
+	// so we need to make sure that every variable we read is either constant
+	// during the lifetime of those threads, or that it is atomic.
+
+	// note: we make sure that async events are dequeued, however
+	// they are considered only during live captures, because
+	// offline captures will have the async events already encoded
+	// in the event stream.
+	if (!is_capture())
+	{
+		// note: async events get assigned the same event source as the
+		// currently-open one. In case no plugin is open, we set it to zero
+		// to indicate the regular "syscall" source. Otherwise we set the ID
+		// to the one of the currently-open ID, which can potentially be zero
+		// too in case the plugin does not define any specific event source.
+		// However, we also need to check if the plugin's async capability
+		// is compatible with the currently-open event source, and reject
+		// the event if that's not the case.
+		//
+		// todo(jasondellaluce): here we are assuming that the "syscall" event
+		// source is always at index 0 in the inspector's event source list,
+		// change this code if this assumption ever stops being true.
+		size_t cur_evtsrc_idx = 0;
+		uint32_t cur_plugin_id = 0;
+		if (is_plugin())
+		{
+			cur_plugin_id = m_input_plugin->id();
+			if (cur_plugin_id != 0)
+			{
+				bool found = false;
+				cur_evtsrc_idx = m_plugin_manager->source_idx_by_plugin_id(cur_plugin_id, found);
+				if (!found)
+				{
+					throw sinsp_exception("can't find event source for plugin ID: "
+						+ std::to_string(cur_plugin_id));
+				}
+			}
+		}
+		ASSERT(cur_evtsrc_idx < m_event_sources.size());
+		const auto& cur_evtsrc = m_event_sources[cur_evtsrc_idx];
+		if (!sinsp_plugin::is_source_compatible(p.async_event_sources(), cur_evtsrc))
+		{
+			throw sinsp_exception("async events of plugin '" + p.name()
+				+ "' are not compatible with open event source '" + cur_evtsrc + "'");
+		}
+
+		// if the async event is generated by a non-syscall event source, then
+		// async events must have no thread associated.
+		if (cur_plugin_id != 0 && evt->m_pevt->tid != (uint64_t) -1)
+		{
+			throw sinsp_exception("async events of plugin '" + p.name()
+				+ "' can have no thread associated with open event source '" + cur_evtsrc + "'");
+		}
+
+		// write plugin ID and timestamp in the event and kick it in the queue
+		auto plid = (uint32_t*)((uint8_t*) evt->m_pevt + sizeof(scap_evt) + 4+4+4);
+		*plid = cur_plugin_id;
+		evt->inspector(this);
+		evt->m_pevt->ts = (m_lastevent_ts == 0)
+			? sinsp_utils::get_current_time_ns()
+			: m_lastevent_ts;
+		m_pending_state_evts.push(std::move(evt));
+	}
 }

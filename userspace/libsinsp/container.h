@@ -37,6 +37,8 @@ limitations under the License.
 #include "container_engine/sinsp_container_type.h"
 #include "mutex.h"
 
+class sinsp_dumper;
+
 class sinsp_container_manager :
 	public libsinsp::container_engine::container_cache_interface
 {
@@ -118,7 +120,7 @@ public:
 	 * it may still be happening in the background asynchronously
 	 */
 	bool resolve_container(sinsp_threadinfo* tinfo, bool query_os_for_missing_info);
-	void dump_containers(scap_dumper_t* dumper);
+	void dump_containers(sinsp_dumper& dumper);
 	std::string get_container_name(sinsp_threadinfo* tinfo) const;
 
 	// Set tinfo's m_category based on the container context.  It
@@ -137,6 +139,22 @@ public:
 	typedef std::function<void(const sinsp_container_info&)> remove_container_cb;
 	void subscribe_on_new_container(new_container_cb callback);
 	void subscribe_on_remove_container(remove_container_cb callback);
+
+	/**
+	 * @brief Selectively enable/disable container engines
+	 * @param mask the bit mask of sinsp_container_type values
+	 *             for the engines to be enabled
+	 *
+	 *  Note: the CRI engine handles multiple container types which can only
+	 *  be enabled or disabled together.
+	 *
+	 *  This method *must* be called before the first container detection,
+	 *  i.e. before inspector->open()
+	 */
+	inline void set_container_engine_mask(uint64_t mask)
+	{
+		m_container_engine_mask = mask;
+	}
 
 	void create_engines();
 
@@ -217,6 +235,7 @@ private:
 	std::string m_static_id;
 	std::string m_static_name;
 	std::string m_static_image;
+	uint64_t m_container_engine_mask;
 
 	friend class test_helper;
 };

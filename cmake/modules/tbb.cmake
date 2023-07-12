@@ -16,26 +16,106 @@ elseif(NOT USE_BUNDLED_TBB)
 else()
 	set(TBB_SRC "${PROJECT_BINARY_DIR}/tbb-prefix/src/tbb")
 	set(TBB_INCLUDE_DIR "${TBB_SRC}/include/")
-	set(TBB_LIB "${TBB_SRC}/build/lib_release/libtbb.a")
+
+	if(BUILD_SHARED_LIBS)
+		set(TBB_LIB_PREFIX ${CMAKE_SHARED_LIBRARY_PREFIX})
+		set(TBB_LIB_SUFFIX ${CMAKE_SHARED_LIBRARY_SUFFIX})
+	else()
+		set(TBB_LIB_PREFIX ${CMAKE_STATIC_LIBRARY_PREFIX})
+		set(TBB_LIB_SUFFIX ${CMAKE_STATIC_LIBRARY_SUFFIX})
+	endif()
+
+	# lib name changes depending on platform and build type
+	string(TOLOWER "${CMAKE_BUILD_TYPE}" _build_type)
+	if(_build_type STREQUAL "debug")
+		set(TBB_LIB_BASEDIR "${TBB_SRC}/lib_debug")
+		if(NOT WIN32)
+			set(TBB_LIB_BASENAME "tbb_debug")
+		else()
+			set(TBB_LIB_BASENAME "tbb12_debug")
+		endif()
+	else()
+		set(TBB_LIB_BASEDIR "${TBB_SRC}/lib_${_build_type}")
+		if(NOT WIN32)
+			set(TBB_LIB_BASENAME "tbb")
+		else()
+			set(TBB_LIB_BASENAME "tbb12")
+		endif()
+	endif()	
+	set(TBB_LIB "${TBB_LIB_BASEDIR}/${TBB_LIB_PREFIX}${TBB_LIB_BASENAME}${TBB_LIB_SUFFIX}")
+
 	if(NOT TARGET tbb)
 		message(STATUS "Using bundled tbb in '${TBB_SRC}'")
+		set(TBB_SRC_URL "https://github.com/oneapi-src/oneTBB/archive/refs/tags/v2021.8.0.tar.gz")
+		set(TBB_SRC_URL_HASH "SHA256=eee380323bb7ce864355ed9431f85c43955faaae9e9bce35c62b372d7ffd9f8b")
+		set(TBB_FLAGS "")
+		if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+			# latest TBB has issues with GCC >= 12
+			# see: https://github.com/oneapi-src/oneTBB/issues/843#issuecomment-1152646035
+			set(TBB_FLAGS "-Wno-error=stringop-overflow")
+		endif()
 
-		ExternalProject_Add(tbb
-			PREFIX "${PROJECT_BINARY_DIR}/tbb-prefix"
-			URL "https://github.com/oneapi-src/oneTBB/archive/2020_U3.tar.gz"
-			URL_HASH "SHA256=2103cc6238c935664f87680618f6684d57501d4a2fa8ea8f6c97ad6ff7dc722a"
-			CONFIGURE_COMMAND ""
-			BUILD_COMMAND ${CMD_MAKE} tbb_build_dir=${TBB_SRC}/build tbb_build_prefix=lib extra_inc=big_iron.inc
-			BUILD_IN_SOURCE 1
-			BUILD_BYPRODUCTS ${TBB_LIB}
-			INSTALL_COMMAND "")
-		install(FILES "${TBB_LIB}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/${LIBS_PACKAGE_NAME}"
-				COMPONENT "libs-deps")
+		if(NOT WIN32)	
+			ExternalProject_Add(tbb
+				PREFIX "${PROJECT_BINARY_DIR}/tbb-prefix"
+				URL "${TBB_SRC_URL}"
+				URL_HASH "${TBB_SRC_URL_HASH}"
+				BUILD_IN_SOURCE 1
+				BUILD_COMMAND ${CMAKE_COMMAND} --build . --target tbb
+				CMAKE_ARGS
+					-DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
+					-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+					-DTBB_OUTPUT_DIR_BASE=lib
+					-DCMAKE_CXX_FLAGS="${TBB_FLAGS}"
+				BUILD_BYPRODUCTS ${TBB_LIB}
+				INSTALL_COMMAND "")
+		else()
+			# see: https://cmake.org/cmake/help/latest/policy/CMP0091.html
+			if(CMAKE_VERSION VERSION_LESS 3.15.0)
+				ExternalProject_Add(tbb
+					PREFIX "${PROJECT_BINARY_DIR}/tbb-prefix"
+					URL "${TBB_SRC_URL}"
+					URL_HASH "${TBB_SRC_URL_HASH}"
+					BUILD_IN_SOURCE 1
+					BUILD_COMMAND ${CMAKE_COMMAND} --build . --target tbb --config ${CMAKE_BUILD_TYPE}
+					CMAKE_ARGS
+						-DCMAKE_CXX_FLAGS_DEBUG="/MTd /Od"
+						-DCMAKE_CXX_FLAGS_RELEASE="/MT"
+						-DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
+						-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+						-DTBB_OUTPUT_DIR_BASE=lib
+						-DCMAKE_CXX_FLAGS="${TBB_FLAGS}"
+					BUILD_BYPRODUCTS ${TBB_LIB}
+					INSTALL_COMMAND "")
+			else()
+				ExternalProject_Add(tbb
+					PREFIX "${PROJECT_BINARY_DIR}/tbb-prefix"
+					URL "${TBB_SRC_URL}"
+					URL_HASH "${TBB_SRC_URL_HASH}"
+					BUILD_IN_SOURCE 1
+					BUILD_COMMAND ${CMAKE_COMMAND} --build . --target tbb --config ${CMAKE_BUILD_TYPE}
+					CMAKE_ARGS
+						-DCMAKE_POLICY_DEFAULT_CMP0091:STRING=NEW
+						-DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded$<$<CONFIG:Debug>:Debug>
+						-DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
+						-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+						-DTBB_OUTPUT_DIR_BASE=lib
+						-DCMAKE_CXX_FLAGS="${TBB_FLAGS}"
+					BUILD_BYPRODUCTS ${TBB_LIB}
+					INSTALL_COMMAND "")
+			endif()
+		endif()
+
+		install(DIRECTORY "${TBB_LIB_BASEDIR}/" DESTINATION "${CMAKE_INSTALL_LIBDIR}/${LIBS_PACKAGE_NAME}"
+				COMPONENT "libs-deps"
+				FILES_MATCHING PATTERN "${TBB_LIB_PREFIX}tbb*")
 		install(DIRECTORY "${TBB_INCLUDE_DIR}/tbb" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/${LIBS_PACKAGE_NAME}"
 				COMPONENT "libs-deps")
-		install(DIRECTORY "${TBB_INCLUDE_DIR}/serial" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/${LIBS_PACKAGE_NAME}"
-				COMPONENT "libs-deps")
 	endif()
+endif()
+
+if(NOT TARGET tbb)
+	add_custom_target(tbb)
 endif()
 
 include_directories("${TBB_INCLUDE_DIR}")

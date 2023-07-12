@@ -16,12 +16,12 @@ int BPF_PROG(accept_e,
 	     long id)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, ACCEPT_E_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, ACCEPT_E_SIZE, PPME_SOCKET_ACCEPT_5_E))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_SOCKET_ACCEPT_5_E, ACCEPT_E_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -75,9 +75,18 @@ int BPF_PROG(accept_x,
 	{
 		auxmap__store_socktuple_param(auxmap, (s32)ret, INBOUND);
 
+		/* Collect parameters at the beginning to  manage socketcalls */
+		unsigned long args[1];
+		extract__network_args(args, 1, regs);
+
 		/* Perform some computations to get queue information. */
+		/* If the syscall is successful the `sockfd` will be >= 0. We want
+		 * to extract information from the listening socket, not from the
+		 * new one.
+		 */
+		s32 sockfd = (s32)args[0];
 		struct file *file = NULL;
-		file = extract__file_struct_from_fd(ret);
+		file = extract__file_struct_from_fd(sockfd);
 		struct socket *socket = BPF_CORE_READ(file, private_data);
 		struct sock *sk = BPF_CORE_READ(socket, sk);
 		BPF_CORE_READ_INTO(&queuelen, sk, sk_ack_backlog);
@@ -105,7 +114,7 @@ int BPF_PROG(accept_x,
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }

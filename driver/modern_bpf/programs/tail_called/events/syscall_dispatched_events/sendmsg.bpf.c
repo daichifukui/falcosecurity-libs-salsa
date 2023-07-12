@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022 The Falco Authors.
+ * Copyright (C) 2023 The Falco Authors.
  *
  * This file is dual licensed under either the MIT or GPL 2. See MIT.txt
  * or GPL2.txt for full copies of the license.
@@ -23,13 +23,17 @@ int BPF_PROG(sendmsg_e,
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
+	/* Collect parameters at the beginning to manage socketcalls */
+	unsigned long args[2];
+	extract__network_args(args, 2, regs);
+
 	/* Parameter 1: fd (type: PT_FD) */
-	s32 socket_fd = (s32)extract__syscall_argument(regs, 0);
+	s32 socket_fd = (s32)args[0];
 	auxmap__store_s64_param(auxmap, (s64)socket_fd);
 
 	/* Parameter 2: size (type: PT_UINT32) */
-	unsigned long msghdr_pointer = extract__syscall_argument(regs, 1);
-	auxmap__store_iovec_size_param(auxmap, msghdr_pointer);
+	unsigned long msghdr_pointer = args[1];
+	auxmap__store_msghdr_size_param(auxmap, msghdr_pointer);
 
 	/* Parameter 3: tuple (type: PT_SOCKTUPLE)*/
 	/* TODO: Here we don't know if this fd is a socket or not,
@@ -51,7 +55,7 @@ int BPF_PROG(sendmsg_e,
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }
@@ -78,35 +82,31 @@ int BPF_PROG(sendmsg_x,
 	/* Parameter 1: res (type: PT_ERRNO) */
 	auxmap__store_s64_param(auxmap, ret);
 
-	/* Parameter 2: data (type: PT_BYTEBUF) */
-	/* Here we want to read some data sent by the `sendmsg()` syscall.
-	 * If the syscall fails we send an empty parameter.
+	/* Collect parameters at the beginning to manage socketcalls */
+	unsigned long args[2];
+	extract__network_args(args, 2, regs);
+
+	/* In case of failure `bytes_to_read` could be also lower than `snaplen`
+	 * but we will discover it directly into `auxmap__store_iovec_data_param`
+	 * otherwise we need to extract it now and it has a cost. Here we check just
+	 * the return value if the syscall is successful.
 	 */
-	if(ret >= 0)
+	u16 snaplen = maps__get_snaplen();
+	apply_dynamic_snaplen(regs, &snaplen, true);
+	if(ret > 0 && snaplen > ret)
 	{
-		/* We read the minimum between `snaplen` and what we really
-		 * have in the buffer.
-		 */
-		unsigned long bytes_to_read = maps__get_snaplen();
-
-		if(bytes_to_read > ret)
-		{
-			bytes_to_read = ret;
-		}
-
-		unsigned long msghdr_pointer = extract__syscall_argument(regs, 1);
-		auxmap__store_iovec_data_param(auxmap, msghdr_pointer, bytes_to_read);
+		snaplen = ret;
 	}
-	else
-	{
-		auxmap__store_empty_param(auxmap);
-	}
+
+	/* Parameter 2: data (type: PT_BYTEBUF) */
+	unsigned long msghdr_pointer = args[1];
+	auxmap__store_msghdr_data_param(auxmap, msghdr_pointer, snaplen);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }

@@ -15,12 +15,12 @@ int BPF_PROG(setrlimit_e,
 	     long id)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, SETRLIMIT_E_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, SETRLIMIT_E_SIZE, PPME_SYSCALL_SETRLIMIT_E))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_SYSCALL_SETRLIMIT_E, SETRLIMIT_E_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -45,12 +45,12 @@ int BPF_PROG(setrlimit_x,
 	     long ret)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, SETRLIMIT_X_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, SETRLIMIT_X_SIZE, PPME_SYSCALL_SETRLIMIT_X))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_SYSCALL_SETRLIMIT_X, SETRLIMIT_X_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -59,7 +59,7 @@ int BPF_PROG(setrlimit_x,
 
 	struct rlimit rl = {0};
 	unsigned long rlimit_pointer = extract__syscall_argument(regs, 1);
-	bpf_probe_read_user((void *)&rl, sizeof(struct rlimit), (void *)rlimit_pointer);
+	bpf_probe_read_user((void *)&rl, bpf_core_type_size(struct rlimit), (void *)rlimit_pointer);
 
 	/* Parameter 2: cur (type: PT_INT64)*/
 	ringbuf__store_s64(&ringbuf, rl.rlim_cur);

@@ -16,12 +16,12 @@ int BPF_PROG(renameat2_e,
 	     long id)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, RENAMEAT2_E_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, RENAMEAT2_E_SIZE, PPME_SYSCALL_RENAMEAT2_E))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_SYSCALL_RENAMEAT2_E, RENAMEAT2_E_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -66,7 +66,7 @@ int BPF_PROG(renameat2_x,
 
 	/* Parameter 3: oldpath (type: PT_FSRELPATH) */
 	unsigned long old_path_pointer = extract__syscall_argument(regs, 1);
-	auxmap__store_charbuf_param(auxmap, old_path_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, old_path_pointer, MAX_PATH, USER);
 
 	/* Parameter 4: newdirfd (type: PT_FD) */
 	s32 newdirfd = (s32)extract__syscall_argument(regs, 2);
@@ -78,7 +78,7 @@ int BPF_PROG(renameat2_x,
 
 	/* Parameter 5: newpath (type: PT_FSRELPATH) */
 	unsigned long new_path_pointer = extract__syscall_argument(regs, 3);
-	auxmap__store_charbuf_param(auxmap, new_path_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, new_path_pointer, MAX_PATH, USER);
 
 	/* Parameter 6: flags (type: PT_FLAGS32) */
 	u32 flags = (u32)extract__syscall_argument(regs, 4);
@@ -89,7 +89,7 @@ int BPF_PROG(renameat2_x,
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }

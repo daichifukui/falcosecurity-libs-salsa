@@ -18,12 +18,13 @@ limitations under the License.
 #include <stdio.h>
 #include <stdlib.h>
 
+#define SCAP_HANDLE_T struct nodriver_engine
+
 #include "nodriver.h"
 #include "noop.h"
 
 #include "scap.h"
-#include "scap-int.h"
-#include "../common/strlcpy.h"
+#include "strlcpy.h"
 #include "gettimeofday.h"
 #include "sleep.h"
 
@@ -66,6 +67,7 @@ const struct scap_vtable scap_nodriver_engine = {
 	.stop_capture = noop_stop_capture,
 	.configure = noop_configure,
 	.get_stats = noop_get_stats,
+	.get_stats_v2 = noop_get_stats_v2,
 	.get_n_tracepoint_hit = noop_get_n_tracepoint_hit,
 	.get_n_devs = noop_get_n_devs,
 	.get_max_buf_used = noop_get_max_buf_used,
@@ -73,4 +75,6 @@ const struct scap_vtable scap_nodriver_engine = {
 	.get_vpid = noop_get_vxid,
 	.get_vtid = noop_get_vxid,
 	.getpid_global = noop_getpid_global,
+	.get_api_version = NULL,
+	.get_schema_version = NULL,
 };

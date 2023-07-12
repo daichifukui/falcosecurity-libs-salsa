@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022 The Falco Authors.
+ * Copyright (C) 2023 The Falco Authors.
  *
  * This file is dual licensed under either the MIT or GPL 2. See MIT.txt
  * or GPL2.txt for full copies of the license.
@@ -7,47 +7,10 @@
 
 #pragma once
 
+#include <helpers/base/shared_size.h>
 #include <helpers/base/push_data.h>
 #include <helpers/extract/extract_from_kernel.h>
-
-/* Right now a cgroup pathname can have at most 6 components. */
-#define MAX_CGROUP_PATH_POINTERS 6
-
-/* Right now a file path extracted from a file descriptor can
- * have at most `MAX_PATH_POINTERS` components.
- */
-#define MAX_PATH_POINTERS 8
-
-/* Maximum length of unix socket path.
- * We can have at maximum 108 characters plus the `\0` terminator.
- */
-#define MAX_UNIX_SOCKET_PATH 108 + 1
-
-/* Max number of iovec structure that we can analize. */
-#define MAX_IOVCNT 32
-
-/* Conversion factors used in setsockopt val. */
-#define SEC_FACTOR 1000000000
-#define USEC_FACTOR 1000
-
-/* Network components size. */
-#define FAMILY_SIZE sizeof(u8)
-#define IPV4_SIZE sizeof(u32)
-#define IPV6_SIZE 16
-#define PORT_SIZE sizeof(u16)
-#define KERNEL_POINTER sizeof(u64)
-
-/* This enum is used to tell network helpers if the connection outbound
- * or inbound
- */
-enum connection_direction
-{
-	OUTBOUND = 0,
-	INBOUND = 1,
-};
-
-/* Maximum number of charbuf pointers that we assume an array can have. */
-#define MAX_CHARBUF_POINTERS 16
+#include <helpers/base/stats.h>
 
 /* Concept of auxamp (auxiliary map):
  *
@@ -130,6 +93,7 @@ static __always_inline void auxmap__preload_event_header(struct auxiliary_map *a
 	hdr->nparams = nparams;
 	auxmap->payload_pos = sizeof(struct ppm_evt_hdr) + nparams * sizeof(u16);
 	auxmap->lengths_pos = sizeof(struct ppm_evt_hdr);
+	auxmap->event_type = event_type;
 }
 
 /**
@@ -153,13 +117,15 @@ static __always_inline void auxmap__finalize_event_header(struct auxiliary_map *
  * of events sent to userspace, otherwise we increment the dropped events.
  *
  * @param auxmap pointer to the auxmap in which we have already written the entire event.
+ * @param ctx BPF prog context
  */
-static __always_inline void auxmap__submit_event(struct auxiliary_map *auxmap)
+static __always_inline void auxmap__submit_event(struct auxiliary_map *auxmap, void* ctx)
 {
-
 	struct ringbuf_map *rb = maps__get_ringbuf_map();
 	if(!rb)
 	{
+		bpf_tail_call(ctx, &extra_event_prog_tail_table, T1_HOTPLUG_E);
+		bpf_printk("failed to tail call into the 'hotplug' prog");
 		return;
 	}
 
@@ -168,6 +134,9 @@ static __always_inline void auxmap__submit_event(struct auxiliary_map *auxmap)
 	{
 		return;
 	}
+
+	/* This counts the event seen by the drivers even if they are dropped because the buffer is full. */
+	counter->n_evts++;
 
 	if(auxmap->payload_pos > MAX_EVENT_SIZE)
 	{
@@ -182,10 +151,7 @@ static __always_inline void auxmap__submit_event(struct auxiliary_map *auxmap)
 	if(err)
 	{
 		counter->n_drops_buffer++;
-	}
-	else
-	{
-		counter->n_evts++;
+		compute_event_types_stats(auxmap->event_type, counter);
 	}
 }
 
@@ -263,6 +229,20 @@ static __always_inline void auxmap__store_u8_param(struct auxiliary_map *auxmap,
 }
 
 /**
+ * @brief This helper should be used to store unsigned 16 bit params.
+ * The following types are compatible with this helper:
+ * - PT_UINT16
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the param.
+ * @param param param to store
+ */
+static __always_inline void auxmap__store_u16_param(struct auxiliary_map *auxmap, u16 param)
+{
+	push__u16(auxmap->data, &auxmap->payload_pos, param);
+	push__param_len(auxmap->data, &auxmap->lengths_pos, sizeof(u16));
+}
+
+/**
  * @brief This helper should be used to store unsigned 32 bit params.
  * The following types are compatible with this helper:
  * - PT_UINT32
@@ -300,18 +280,27 @@ static __always_inline void auxmap__store_u64_param(struct auxiliary_map *auxmap
 
 /**
  * @brief This helper stores the charbuf pointed by `charbuf_pointer`
- * into the auxmap. The charbuf can have a maximum length
- * of `MAX_PARAM_SIZE`. For more details, look at the underlying
+ * into the auxmap. We read until we find a `\0`, if the charbuf length
+ * is greater than `len_to_read`, we read up to `len_to_read-1` bytes
+ * and add the `\0`. For more details, look at the underlying
  * `push__charbuf` method
  *
  * @param auxmap pointer to the auxmap in which we are storing the param.
  * @param charbuf_pointer pointer to the charbuf to store.
+ * @param len_to_read upper bound limit.
  * @param mem from which memory we need to read: user-space or kernel-space.
  * @return number of bytes read.
  */
-static __always_inline u16 auxmap__store_charbuf_param(struct auxiliary_map *auxmap, unsigned long charbuf_pointer, enum read_memory mem)
+static __always_inline u16 auxmap__store_charbuf_param(struct auxiliary_map *auxmap, unsigned long charbuf_pointer, u16 len_to_read, enum read_memory mem)
 {
-	u16 charbuf_len = push__charbuf(auxmap->data, &auxmap->payload_pos, charbuf_pointer, MAX_PARAM_SIZE, mem);
+	u16 charbuf_len = 0;
+	/* This check is just for performance reasons. Is useless to check
+	 * `len_to_read > 0` here, since `len_to_read` is just the upper bound.
+	 */
+	if(charbuf_pointer)
+	{
+		charbuf_len = push__charbuf(auxmap->data, &auxmap->payload_pos, charbuf_pointer, len_to_read, mem);
+	}
 	/* If we are not able to push anything with `push__charbuf`
 	 * `charbuf_len` will be equal to `0` so we will send an
 	 * empty param to userspace.
@@ -332,9 +321,14 @@ static __always_inline u16 auxmap__store_charbuf_param(struct auxiliary_map *aux
  * @param mem from which memory we need to read: user-space or kernel-space.
  * @return number of bytes read.
  */
-static __always_inline u16 auxmap__store_bytebuf_param(struct auxiliary_map *auxmap, unsigned long bytebuf_pointer, unsigned long len_to_read, enum read_memory mem)
+static __always_inline u16 auxmap__store_bytebuf_param(struct auxiliary_map *auxmap, unsigned long bytebuf_pointer, u16 len_to_read, enum read_memory mem)
 {
-	u16 bytebuf_len = push__bytebuf(auxmap->data, &auxmap->payload_pos, bytebuf_pointer, len_to_read, mem);
+	u16 bytebuf_len = 0;
+	/* This check is just for performance reasons. */
+	if(bytebuf_pointer && len_to_read > 0)
+	{
+		bytebuf_len = push__bytebuf(auxmap->data, &auxmap->payload_pos, bytebuf_pointer, len_to_read, mem);
+	}
 	/* If we are not able to push anything with `push__bytebuf`
 	 * `bytebuf_len` will be equal to `0` so we will send an
 	 * empty param to userspace.
@@ -344,58 +338,66 @@ static __always_inline u16 auxmap__store_bytebuf_param(struct auxiliary_map *aux
 }
 
 /**
- * @brief Use `auxmap__store_single_charbuf_param_from_array` when
- * you have to store a charbuf from a charbuf pointer array.
- * You have to provide the index of the charbuf pointer inside the
- * array. Indexes start from '0' as usual.
- * Once we obtain the pointer with `extract__charbuf_pointer_from_array`,
- * we can store the charbuf with `auxmap__store_charbuf_param`.
+ * @brief Use `auxmap__store_execve_exe` when you have to store the
+ * `exe` name from an execve-family syscall.
+ * By convention, `exe` is `argv[0]`, this is the reason why here we pass the `argv` array.
  *
  * @param auxmap pointer to the auxmap in which we are storing the param.
- * @param array charbuf pointer array.
- * @param index position at which we want to extract our charbuf.
- * @param mem from which memory we need to read: user-space or kernel-space.
+ * @param array charbuf pointer array, obtained directly from the syscall (`argv`).
  */
-static __always_inline void auxmap__store_single_charbuf_param_from_array(struct auxiliary_map *auxmap, unsigned long array, u16 index, enum read_memory mem)
+static __always_inline void auxmap__store_execve_exe(struct auxiliary_map *auxmap, char **array)
 {
-	unsigned long charbuf_pointer = extract__charbuf_pointer_from_array(array, index, mem);
-	auxmap__store_charbuf_param(auxmap, charbuf_pointer, mem);
+	unsigned long charbuf_pointer = 0;
+	u16 exe_len = 0;
+
+	if(bpf_probe_read_user(&charbuf_pointer, sizeof(charbuf_pointer), &array[0]))
+	{
+		push__param_len(auxmap->data, &auxmap->lengths_pos, exe_len);
+		return;
+	}
+
+	exe_len = push__charbuf(auxmap->data, &auxmap->payload_pos, charbuf_pointer, MAX_PROC_EXE, USER);
+	push__param_len(auxmap->data, &auxmap->lengths_pos, exe_len);
 }
 
 /**
- * @brief Use `auxmap__store_multiple_charbufs_param_from_array` when
- * you have to store multiple charbufs from a charbuf pointer
- * array. You have to provide an index that states where to start
- * the charbuf collection. If you want to store all the charbufs
- * pointed in the array, you can use '0' as 'index'.
+ * @brief Use `auxmap__store_execve_args` when you have to store
+ * `argv` or `envp` params from an execve-family syscall.
+ * You have to provide an index that states where to start
+ * the charbuf collection. This is becuase with `argv` we want to avoid
+ * the first param (`argv[0]`), since it is already collected with
+ * `auxmap__store_execve_exe`.
  *
  * Please note: right now we assume that our arrays have no more
  * than `MAX_CHARBUF_POINTERS`
  *
  * @param auxmap pointer to the auxmap in which we are storing the param.
- * @param array charbuf pointer array
+ * @param array charbuf pointer array, obtained directly from the syscall (`argv` or `envp`).
  * @param index position at which we start to collect our charbufs.
- * @param mem from which memory we need to read: user-space or kernel-space.
  */
-static __always_inline void auxmap__store_multiple_charbufs_param_from_array(struct auxiliary_map *auxmap, unsigned long array, u16 index, enum read_memory mem)
+static __always_inline void auxmap__store_execve_args(struct auxiliary_map *auxmap, char **array, u16 index)
 {
-	unsigned long charbuf_pointer;
-	u16 charbuf_len = 0;
+	unsigned long charbuf_pointer = 0;
+	u16 arg_len = 0;
 	u16 total_len = 0;
-	/* We push in the auxmap all the charbufs that we find.
-	 * We push the overall length only at the end of the
-	 * for loop with `push__param_len`.
-	 */
+	u64 initial_payload_pos = auxmap->payload_pos;
+
 	for(; index < MAX_CHARBUF_POINTERS; ++index)
 	{
-		charbuf_pointer = extract__charbuf_pointer_from_array(array, index, mem);
-		charbuf_len = push__charbuf(auxmap->data, &auxmap->payload_pos, charbuf_pointer, MAX_PARAM_SIZE, mem);
-		if(!charbuf_len)
+		if(bpf_probe_read_user(&charbuf_pointer, sizeof(charbuf_pointer), &array[index]))
 		{
 			break;
 		}
-		total_len += charbuf_len;
+		arg_len = push__charbuf(auxmap->data, &auxmap->payload_pos, charbuf_pointer, MAX_PROC_ARG_ENV, USER);
+		if(!arg_len)
+		{
+			break;
+		}
+		total_len += arg_len;
 	}
+	/* the sum of all env variables lengths should be `<= MAX_PROC_ARG_ENV` */
+	total_len = total_len & (MAX_PROC_ARG_ENV - 1);
+	auxmap->payload_pos = initial_payload_pos + total_len;
 	push__param_len(auxmap->data, &auxmap->lengths_pos, total_len);
 }
 
@@ -729,25 +731,24 @@ static __always_inline void auxmap__store_socktuple_param(struct auxiliary_map *
 		if(direction == OUTBOUND)
 		{
 			push__u32(auxmap->data, &auxmap->payload_pos, ipv4_local);
-			push__u32(auxmap->data, &auxmap->payload_pos, ipv4_remote);
 			push__u16(auxmap->data, &auxmap->payload_pos, ntohs(port_local));
+			push__u32(auxmap->data, &auxmap->payload_pos, ipv4_remote);
 			push__u16(auxmap->data, &auxmap->payload_pos, ntohs(port_remote));
 		}
 		else
 		{
 			push__u32(auxmap->data, &auxmap->payload_pos, ipv4_remote);
-			push__u32(auxmap->data, &auxmap->payload_pos, ipv4_local);
 			push__u16(auxmap->data, &auxmap->payload_pos, ntohs(port_remote));
+			push__u32(auxmap->data, &auxmap->payload_pos, ipv4_local);
 			push__u16(auxmap->data, &auxmap->payload_pos, ntohs(port_local));
 		}
 
-		final_param_len = FAMILY_SIZE + IPV4_SIZE + IPV4_SIZE + PORT_SIZE + PORT_SIZE;
+		final_param_len = FAMILY_SIZE + IPV4_SIZE + PORT_SIZE + IPV4_SIZE + PORT_SIZE;
 		break;
 	}
 
 	case AF_INET6:
 	{
-		/* Map the user-provided address to a sockaddr_in6. */
 		struct inet_sock *inet = (struct inet_sock *)sk;
 
 		u32 ipv6_local[4] = {0, 0, 0, 0};
@@ -772,18 +773,18 @@ static __always_inline void auxmap__store_socktuple_param(struct auxiliary_map *
 		if(direction == OUTBOUND)
 		{
 			push__ipv6(auxmap->data, &auxmap->payload_pos, ipv6_local);
-			push__ipv6(auxmap->data, &auxmap->payload_pos, ipv6_remote);
 			push__u16(auxmap->data, &auxmap->payload_pos, ntohs(port_local));
+			push__ipv6(auxmap->data, &auxmap->payload_pos, ipv6_remote);
 			push__u16(auxmap->data, &auxmap->payload_pos, ntohs(port_remote));
 		}
 		else
 		{
 			push__ipv6(auxmap->data, &auxmap->payload_pos, ipv6_remote);
-			push__ipv6(auxmap->data, &auxmap->payload_pos, ipv6_local);
 			push__u16(auxmap->data, &auxmap->payload_pos, ntohs(port_remote));
+			push__ipv6(auxmap->data, &auxmap->payload_pos, ipv6_local);
 			push__u16(auxmap->data, &auxmap->payload_pos, ntohs(port_local));
 		}
-		final_param_len = FAMILY_SIZE + IPV6_SIZE + IPV6_SIZE + PORT_SIZE + PORT_SIZE;
+		final_param_len = FAMILY_SIZE + IPV6_SIZE + PORT_SIZE + IPV6_SIZE + PORT_SIZE;
 		break;
 	}
 
@@ -858,7 +859,7 @@ static __always_inline void auxmap__store_sockopt_param(struct auxiliary_map *au
 	/* We use a signed int because in some case we have to convert it to a negative value. */
 	s32 val32 = 0;
 	u64 val64 = 0;
-	struct __kernel_timex_timeval tv;
+	struct modern_bpf__kernel_timex_timeval tv;
 	u16 total_size_to_push = sizeof(u8); /* 1 byte for the PPM type. */
 
 	/* Levels different from `SOL_SOCKET` are not supported
@@ -882,8 +883,10 @@ static __always_inline void auxmap__store_sockopt_param(struct auxiliary_map *au
 		total_size_to_push += sizeof(s64);
 		break;
 
-	case SO_RCVTIMEO:
-	case SO_SNDTIMEO:
+	case SO_RCVTIMEO_OLD:
+	case SO_RCVTIMEO_NEW:
+	case SO_SNDTIMEO_OLD:
+	case SO_SNDTIMEO_NEW:
 		push__u8(auxmap->data, &auxmap->payload_pos, PPM_SOCKOPT_IDX_TIMEVAL);
 		bpf_probe_read_user((void *)&tv, sizeof(tv), (void *)optval);
 		push__u64(auxmap->data, &auxmap->payload_pos, tv.tv_sec * SEC_FACTOR + tv.tv_usec * USEC_FACTOR);
@@ -955,44 +958,33 @@ static __always_inline void auxmap__store_sockopt_param(struct auxiliary_map *au
 }
 
 /**
- * @brief Store the size of an iovec message.
+ * @brief Store the size of a message extracted from an `iovec` struct array.
  * Please note: the size is an unsigned 32 bit value so
  * internally this helper use the `auxmap__store_u32_param()`
  *
  * @param auxmap pointer to the auxmap in which we are storing the param.
- * @param msghdr_pointer pointer to `user_msghdr` struct.
+ * @param iov_pointer pointer to `iovec` struct array.
+ * @param iov_cnt number of `iovec` structs to be read from userspace.
  */
-static __always_inline void auxmap__store_iovec_size_param(struct auxiliary_map *auxmap, unsigned long msghdr_pointer)
+static __always_inline void auxmap__store_iovec_size_param(struct auxiliary_map *auxmap, unsigned long iov_pointer, unsigned long iov_cnt)
 {
-	/* Read the usr_msghdr struct into the stack, if we fail,
-	 * we return an empty param.
-	 */
-	u32 total_size_to_read = 0;
-	struct user_msghdr msghdr = {0};
-	if(bpf_probe_read_user((void *)&msghdr, sizeof(msghdr), (void *)msghdr_pointer))
-	{
-		auxmap__store_u32_param(auxmap, total_size_to_read);
-		return;
-	}
-
-	u32 total_iovec_size = msghdr.msg_iovlen * sizeof(struct iovec);
-
-	/* We store all the data into the second part of our auxmap
-	 * like in `auxmap__store_sockaddr_param`. This is a scratch space.
-	 */
+	/* We use the second part of our auxmap as a scratch space. */
+	u32 total_iovec_size = iov_cnt * bpf_core_type_size(struct iovec);
 	if(bpf_probe_read_user((void *)&auxmap->data[MAX_PARAM_SIZE],
 			       SAFE_ACCESS(total_iovec_size),
-			       (void *)msghdr.msg_iov))
+			       (void *)iov_pointer))
 	{
-		auxmap__store_u32_param(auxmap, total_size_to_read);
+		auxmap__store_u32_param(auxmap, 0);
 		return;
 	}
+
+	u32 total_size_to_read = 0;
 
 	/* Pointer to iovec structs */
 	const struct iovec *iovec = (const struct iovec *)&auxmap->data[MAX_PARAM_SIZE];
 	for(int j = 0; j < MAX_IOVCNT; j++)
 	{
-		if(j == msghdr.msg_iovlen)
+		if(j == iov_cnt)
 		{
 			break;
 		}
@@ -1002,37 +994,27 @@ static __always_inline void auxmap__store_iovec_size_param(struct auxiliary_map 
 }
 
 /**
- * @brief Store a message extracted from iovec structs.
+ * @brief Store a message extracted from an `iovec` struct array.
  *
  * @param auxmap pointer to the auxmap in which we are storing the param.
- * @param msghdr_pointer pointer to `user_msghdr` struct.
+ * @param iov_pointer pointer to `iovec` struct array.
+ * @param iov_cnt number of `iovec` structs to be read from userspace.
  * @param len_to_read imposed snaplen.
  */
-static __always_inline void auxmap__store_iovec_data_param(struct auxiliary_map *auxmap, unsigned long msghdr_pointer, unsigned long len_to_read)
+static __always_inline void auxmap__store_iovec_data_param(struct auxiliary_map *auxmap, unsigned long iov_pointer, unsigned long iov_cnt, unsigned long len_to_read)
 {
-	/* Read the usr_msghdr struct into the stack, if we fail,
-	 * we return an empty param.
-	 */
-	u32 total_size_to_read = 0;
-	struct user_msghdr msghdr = {0};
-	if(bpf_probe_read_user((void *)&msghdr, sizeof(msghdr), (void *)msghdr_pointer))
-	{
-		push__param_len(auxmap->data, &auxmap->lengths_pos, 0);
-		return;
-	}
-
-	u32 total_iovec_size = msghdr.msg_iovlen * sizeof(struct iovec);
-
-	/* We store all the data into the second part of our auxmap
-	 * like in `auxmap__store_sockaddr_param`. This is a scratch space.
-	 */
+	/* We use the second part of our auxmap as a scratch space. */
+	u32 total_iovec_size = iov_cnt * bpf_core_type_size(struct iovec);
 	if(bpf_probe_read_user((void *)&auxmap->data[MAX_PARAM_SIZE],
 			       SAFE_ACCESS(total_iovec_size),
-			       (void *)msghdr.msg_iov))
+			       (void *)iov_pointer))
 	{
+		/* in case of NULL iovec vector we return an empty param */
 		push__param_len(auxmap->data, &auxmap->lengths_pos, 0);
 		return;
 	}
+
+	u32 total_size_to_read = 0;
 
 	/* Pointer to iovec structs */
 	const struct iovec *iovec = (const struct iovec *)&auxmap->data[MAX_PARAM_SIZE];
@@ -1041,11 +1023,14 @@ static __always_inline void auxmap__store_iovec_data_param(struct auxiliary_map 
 	{
 		if(total_size_to_read > len_to_read)
 		{
+			/* If we break here it could be that `payload_pos` overcame the max `len_to_read` for this reason
+			 * we have an enforcement after the for loop.
+			 */
 			total_size_to_read = len_to_read;
 			break;
 		}
 
-		if(j == msghdr.msg_iovlen)
+		if(j == iov_cnt)
 		{
 			break;
 		}
@@ -1058,8 +1043,55 @@ static __always_inline void auxmap__store_iovec_data_param(struct auxiliary_map 
 		}
 		total_size_to_read += bytes_read;
 	}
+	/* We need this enforcement to be sure that we don't overcome the max `len_to_read` */
 	auxmap->payload_pos = initial_payload_pos + total_size_to_read;
 	push__param_len(auxmap->data, &auxmap->lengths_pos, total_size_to_read);
+}
+
+/**
+ * @brief Store the size extracted from a `user_msghdr` struct.
+ * Please note: the size is an unsigned 32 bit value so
+ * internally this helper use the `auxmap__store_u32_param()`
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the param.
+ * @param msghdr_pointer pointer to `user_msghdr` struct.
+ */
+static __always_inline void auxmap__store_msghdr_size_param(struct auxiliary_map *auxmap, unsigned long msghdr_pointer)
+{
+	/* Read the usr_msghdr struct into the stack, if we fail,
+	 * we return 0.
+	 */
+	struct user_msghdr msghdr = {0};
+	if(bpf_probe_read_user((void *)&msghdr, bpf_core_type_size(struct user_msghdr), (void *)msghdr_pointer))
+	{
+		auxmap__store_u32_param(auxmap, 0);
+		return;
+	}
+
+	auxmap__store_iovec_size_param(auxmap, (unsigned long)msghdr.msg_iov, msghdr.msg_iovlen);
+}
+
+/**
+ * @brief Store a message extracted from a `user_msghdr` struct.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the param.
+ * @param msghdr_pointer pointer to `user_msghdr` struct.
+ * @param len_to_read imposed snaplen.
+ */
+static __always_inline void auxmap__store_msghdr_data_param(struct auxiliary_map *auxmap, unsigned long msghdr_pointer, unsigned long len_to_read)
+{
+	/* Read the usr_msghdr struct into the stack, if we fail,
+	 * we return an empty param.
+	 */
+	struct user_msghdr msghdr = {0};
+	if(bpf_probe_read_user((void *)&msghdr, bpf_core_type_size(struct user_msghdr), (void *)msghdr_pointer))
+	{
+		/* in case of NULL msghdr we return an empty param */
+		push__param_len(auxmap->data, &auxmap->lengths_pos, 0);
+		return;
+	}
+
+	auxmap__store_iovec_data_param(auxmap, (unsigned long)msghdr.msg_iov, msghdr.msg_iovlen, len_to_read);
 }
 
 /**
@@ -1279,10 +1311,252 @@ static __always_inline u16 store_cgroup_subsys(struct auxiliary_map *auxmap, str
 static __always_inline void auxmap__store_cgroups_param(struct auxiliary_map *auxmap, struct task_struct *task)
 {
 	uint16_t total_croups_len = 0;
-	total_croups_len += store_cgroup_subsys(auxmap, task, cpuset_cgrp_id);
-	total_croups_len += store_cgroup_subsys(auxmap, task, cpu_cgrp_id);
-	total_croups_len += store_cgroup_subsys(auxmap, task, cpuacct_cgrp_id);
-	total_croups_len += store_cgroup_subsys(auxmap, task, io_cgrp_id);
-	total_croups_len += store_cgroup_subsys(auxmap, task, memory_cgrp_id);
+	if(bpf_core_enum_value_exists(enum cgroup_subsys_id, cpuset_cgrp_id))
+	{
+		total_croups_len += store_cgroup_subsys(auxmap, task, bpf_core_enum_value(enum cgroup_subsys_id, cpuset_cgrp_id));
+	}
+	if(bpf_core_enum_value_exists(enum cgroup_subsys_id, cpu_cgrp_id))
+	{
+		total_croups_len += store_cgroup_subsys(auxmap, task, bpf_core_enum_value(enum cgroup_subsys_id, cpu_cgrp_id));
+	}
+	if(bpf_core_enum_value_exists(enum cgroup_subsys_id, cpuacct_cgrp_id))
+	{
+		total_croups_len += store_cgroup_subsys(auxmap, task, bpf_core_enum_value(enum cgroup_subsys_id, cpuacct_cgrp_id));
+	}
+	if(bpf_core_enum_value_exists(enum cgroup_subsys_id, io_cgrp_id))
+	{
+		total_croups_len += store_cgroup_subsys(auxmap, task, bpf_core_enum_value(enum cgroup_subsys_id, io_cgrp_id));
+	}
+	if(bpf_core_enum_value_exists(enum cgroup_subsys_id, memory_cgrp_id))
+	{
+		total_croups_len += store_cgroup_subsys(auxmap, task, bpf_core_enum_value(enum cgroup_subsys_id, memory_cgrp_id));
+	}
 	push__param_len(auxmap->data, &auxmap->lengths_pos, total_croups_len);
+}
+
+static __always_inline void auxmap__store_fdlist_param(struct auxiliary_map *auxmap, unsigned long fds_pointer, u32 nfds, enum poll_events_direction dir)
+{
+	/* In this helper we push data in this format:
+	 *  - number of `fd + flags` pairs  -> (u16)
+	 *  - first pair (`fd + flags`)     -> (s64 + s16)
+	 *  - second pair (`fd + flags`)    -> (s64 + s16)
+	 *  - ...
+	 *
+	 * If `fds_pointer` is NULL we push just a pair's number equal to `0`
+	 */
+
+	/* We store all the struct's array in the second part of our auxmap
+	 * like in `auxmap__store_sockaddr_param`. This is a scratch space.
+	 */
+	u32 structs_size = nfds * bpf_core_type_size(struct pollfd);
+	if(bpf_probe_read_user((void *)&auxmap->data[MAX_PARAM_SIZE],
+			       SAFE_ACCESS(structs_size),
+			       (void *)fds_pointer))
+	{
+		/* pair's number equal to `0` */
+		auxmap__store_u16_param(auxmap, 0);
+		return;
+	}
+
+	/* The pair's number is equal to `nfds` if it is `<=MAX_POLLFD` otherwise it is `MAX_POLLFD` */
+	u32 num_pairs = nfds <= MAX_POLLFD ? nfds : MAX_POLLFD;
+	push__u16(auxmap->data, &auxmap->payload_pos, num_pairs);
+
+	/* Pointer to `pollfd` structs */
+	const struct pollfd *fds = (const struct pollfd *)&auxmap->data[MAX_PARAM_SIZE];
+
+	/* For every `pollfd` struct we try to push an `fd` (s64) + `flags` (s16) */
+	for(int j = 0; j < MAX_POLLFD; j++)
+	{
+		if(j == nfds)
+		{
+			break;
+		}
+
+		/* Push `fd` on 64 bit */
+		push__s64(auxmap->data, &auxmap->payload_pos, (s64)fds[j].fd);
+
+		/* Push `flags` according to the direction */
+		if(dir == REQUESTED_EVENTS)
+		{
+			push__s16(auxmap->data, &auxmap->payload_pos, (s16)poll_events_to_scap(fds[j].events));
+		}
+		else
+		{
+			push__s16(auxmap->data, &auxmap->payload_pos, (s16)poll_events_to_scap(fds[j].revents));
+		}
+	}
+	/* The param size is: 16 bit for the number of pairs + size of the pairs */
+	push__param_len(auxmap->data, &auxmap->lengths_pos, sizeof(u16) + (num_pairs * (sizeof(s64) + sizeof(s16))));
+}
+
+static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs, u16 *snaplen, bool only_port_range)
+{
+	if(!maps__get_do_dynamic_snaplen())
+	{
+		return;
+	}
+
+	/* Please note that we can use this helper also for syscalls not related to the network.
+	 * The advantage of using it is that we can handle also socketcalls!
+	 * The syscalls involved in this logic are:
+	 *  - read
+	 *  - pread64
+	 *  - readv
+	 *  - preadv
+	 *  - write
+	 *  - pwrite64
+	 *  - writev
+	 *  - pwritev
+	 *  - recvmsg
+	 *  - sendmsg
+	 *  - send
+	 *  - recv
+	 *  - recvfrom
+	 *  - sendto
+	 *
+	 * Almost all syscalls involved have:
+	 *  - `fd` as the first argument.
+	 *  - `buf` as the second argument.
+	 *  - `len` as the third argument.
+	 * So extracting data is quite simple in this case.
+	 *
+	 * Some syscalls use `iovec` structs so their extraction would be quite complex,
+	 * for this reason we apply only the port_range logic. The following syscalls fall
+	 * in this category:
+	 *  - readv
+	 *  - preadv
+	 *  - writev
+	 *  - pwritev
+	 *  - recvmsg
+	 *  - sendmsg
+	 */
+	unsigned long args[3];
+	extract__network_args(args, 3, regs);
+
+	/* All the syscalls involved in this logic have the `fd` as first syscall argument */
+	s32 socket_fd = (s32)args[0];
+	if(socket_fd < 0)
+	{
+		return;
+	}
+
+	struct file *file = extract__file_struct_from_fd(socket_fd);
+	struct socket *socket = BPF_CORE_READ(file, private_data);
+	struct sock *sk = BPF_CORE_READ(socket, sk);
+	if(!sk)
+	{
+		return;
+	}
+
+	u16 port_local = 0;
+	u16 port_remote = 0;
+
+	/* We perform some checks regarding ports only for these 2 families */
+	u16 socket_family = BPF_CORE_READ(sk, __sk_common.skc_family);
+	/* We return if `fd` is not a socket */
+	if(socket_family == 0)
+	{
+		return;
+	}
+
+	if(socket_family == AF_INET || socket_family == AF_INET6)
+	{
+		struct inet_sock *inet = (struct inet_sock *)sk;
+		BPF_CORE_READ_INTO(&port_local, inet, inet_sport);
+		BPF_CORE_READ_INTO(&port_remote, sk, __sk_common.skc_dport);
+		port_local = ntohs(port_local);
+		port_remote = ntohs(port_remote);
+	}
+
+	/* Port range specified by the user */
+	uint16_t min_port = maps__get_fullcapture_port_range_start();
+	uint16_t max_port = maps__get_fullcapture_port_range_end();
+
+	if(max_port > 0 &&
+	   ((port_local >= min_port && port_local <= max_port) ||
+	    (port_remote >= min_port && port_remote <= max_port)))
+	{
+		/* Max value since this is a port of interest */
+		*snaplen = *snaplen > SNAPLEN_FULLCAPTURE_PORT ? *snaplen : SNAPLEN_FULLCAPTURE_PORT;
+		return;
+	}
+	else if(port_remote == maps__get_statsd_port())
+	{
+		/* Expanded snaplen for statsd port */
+		*snaplen = *snaplen > SNAPLEN_EXTENDED ? *snaplen : SNAPLEN_EXTENDED;
+		return;
+	}
+
+	/* If we check only port range without reading syscall data we can stop here */
+	if(only_port_range)
+	{
+		return;
+	}
+
+	/* Read first `DPI_LOOKAHEAD_SIZE` bytes from syscall data, so userspace data */
+	char buf[DPI_LOOKAHEAD_SIZE] = {0};
+	unsigned long data_ptr = args[1];
+	u32 size = (u32)args[2];
+
+	if(bpf_probe_read_user((void *)&buf[0],
+			       DPI_LOOKAHEAD_SIZE,
+			       (void *)data_ptr) != 0)
+	{
+		return;
+	}
+
+	/* MYSQL */
+	if((port_local == PPM_PORT_MYSQL || port_remote == PPM_PORT_MYSQL) && size >= 5)
+	{
+		if((buf[0] == 3 || buf[1] == 3 || buf[2] == 3 || buf[3] == 3 || buf[4] == 3) ||
+		   (buf[2] == 0 && buf[3] == 0))
+		{
+			*snaplen = *snaplen > SNAPLEN_EXTENDED ? *snaplen : SNAPLEN_EXTENDED;
+		}
+		return;
+	}
+
+	/* POSTGRES */
+	if((port_local == PPM_PORT_POSTGRES || port_remote == PPM_PORT_POSTGRES) && size >= 2)
+	{
+		if((buf[0] == 'Q' && buf[1] == 0) ||		  /* SimpleQuery command */
+		   (buf[0] == 'P' && buf[1] == 0) ||		  /* Prepare statement command */
+		   (buf[4] == 0 && buf[5] == 3 && buf[6] == 0) || /* Startup command */
+		   (buf[0] == 'E' && buf[1] == 0))		  /* Error or execute command */
+		{
+			*snaplen = *snaplen > SNAPLEN_EXTENDED ? *snaplen : SNAPLEN_EXTENDED;
+		}
+		return;
+	}
+
+	/* MONGODB */
+	s32 m = *(s32 *)(&buf[12]);
+	if((port_local == PPM_PORT_MONGODB || port_remote == PPM_PORT_MONGODB) ||
+	   (size >= 16 && (m == 1 || (m >= 2001 && m <= 2007))))
+	{
+		*snaplen = *snaplen > SNAPLEN_EXTENDED ? *snaplen : SNAPLEN_EXTENDED;
+		return;
+	}
+
+	/* HTTP */
+	if(size >= 5)
+	{
+		u32 h = *(u32 *)(&buf[0]);
+#ifdef __TARGET_ARCH_s390
+		h = __builtin_bswap32(h);
+#endif
+		if(h == BPF_HTTP_GET ||
+		   h == BPF_HTTP_POST ||
+		   h == BPF_HTTP_PUT ||
+		   h == BPF_HTTP_DELETE ||
+		   h == BPF_HTTP_TRACE ||
+		   h == BPF_HTTP_CONNECT ||
+		   h == BPF_HTTP_OPTIONS ||
+		   (h == BPF_HTTP_PREFIX && buf[4] == '/')) /* "HTTP/" */
+		{
+			*snaplen = *snaplen > SNAPLEN_EXTENDED ? *snaplen : SNAPLEN_EXTENDED;
+		}
+		return;
+	}
 }

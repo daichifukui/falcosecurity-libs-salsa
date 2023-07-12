@@ -28,19 +28,13 @@ extern "C" {
 
 struct scap_stats;
 typedef struct scap scap_t;
+struct scap_stats_v2;
 typedef struct ppm_evt_hdr scap_evt;
 
-/*
- * magic constants, matching the kmod-only ioctl numbers defined as:
-#define PPM_IOCTL_MAGIC	's'
-#define PPM_IOCTL_MASK_ZERO_EVENTS _IO(PPM_IOCTL_MAGIC, 5)
-#define PPM_IOCTL_MASK_SET_EVENT   _IO(PPM_IOCTL_MAGIC, 6)
-#define PPM_IOCTL_MASK_UNSET_EVENT _IO(PPM_IOCTL_MAGIC, 7)
- */
-enum scap_eventmask_op {
-	SCAP_EVENTMASK_ZERO = 0x7305, //< disable all events
-	SCAP_EVENTMASK_SET = 0x7306, //< enable an event
-	SCAP_EVENTMASK_UNSET = 0x7307, //< disable an event
+enum scap_ppm_sc_mask_op {
+	// SCAP_PPM_SC_MASK_ZERO = 0, //< disable all syscalls - SUPPORT DROPPED
+	SCAP_PPM_SC_MASK_SET = 1, //< enable a syscall
+	SCAP_PPM_SC_MASK_UNSET = 2, //< disable a syscall
 };
 
 /**
@@ -64,11 +58,11 @@ enum scap_setting {
 	 */
 	SCAP_SNAPLEN,
 	/**
-	 * @brief enable/disable individual events
-	 * arg1: scap_eventmask_op
-	 * arg2: event id (ignored for SCAP_EVENTMASK_ZERO)
+	 * @brief enable/disable individual syscalls
+	 * arg1: scap_ppm_sc_op
+	 * arg2: ppm_sc id
 	 */
-	SCAP_EVENTMASK,
+	SCAP_PPM_SC_MASK,
 	/**
 	 * @brief enable/disable dynamic snaplen
 	 * arg1: enabled?
@@ -85,6 +79,11 @@ enum scap_setting {
 	 * arg1: statsd port
 	 */
 	SCAP_STATSD_PORT,
+	/**
+	 * @brief tell drivers to drop failed syscalls exit
+	 * arg1: whether to enabled or disable the feature
+	 */
+	SCAP_DROP_FAILED,
 };
 
 struct scap_savefile_vtable {
@@ -137,17 +136,6 @@ struct scap_vtable {
 	scap_mode_t mode;
 
 	const struct scap_savefile_vtable *savefile_ops;
-
-	/**
-	 * @brief check whether `open_args` are compatible with this engine
-	 * @param open_args a scap open request structure
-	 * @return true if this engine can handle `open_args`, false otherwise
-	 *
-	 * If this field is NULL, only `open_args->mode` is checked against
-	 * the `mode` field. If it is *not* NULL, the mode is checked before
-	 * calling `match()`.
-	 */
-	bool (*match)(scap_open_args* open_args);
 
 	/**
 	 * @brief allocate an engine-specific handle
@@ -230,6 +218,15 @@ struct scap_vtable {
 	 * @return SCAP_SUCCESS or a failure code
 	 */
 	int32_t (*get_stats)(struct scap_engine_handle engine, struct scap_stats *stats);
+
+	/**
+	 * @brief get engine statistics (including counters and `bpftool prog show` like stats)
+	 * @param flags holding statistics category flags
+	 * @param nstats Pointer reflecting number of statistics in returned buffer
+	 * @param rc Pointer to return code
+	 * @return Pointer to a \ref scap_stats_v2 structure filled with the statistics
+	 */
+	const struct scap_stats_v2* (*get_stats_v2)(struct scap_engine_handle engine, uint32_t flags, uint32_t* nstats, int32_t* rc);
 
 	/**
 	 * @brief get the number of tracepoint hits
@@ -320,6 +317,20 @@ struct scap_vtable {
 	 * @return SCAP_SUCCESS or a failure code
 	 */
 	int32_t (*getpid_global)(struct scap_engine_handle engine, int64_t* pid, char* error);
+
+	/**
+	 * @brief get the API version
+	 * @param engine wraps the pointer to the engine-specific handle
+	 * @return the API version
+	 */
+	uint64_t (*get_api_version)(struct scap_engine_handle engine);
+
+	/**
+	 * @brief get the schema version
+	 * @param engine wraps the pointer to the engine-specific handle
+	 * @return the schema version
+	 */
+	uint64_t (*get_schema_version)(struct scap_engine_handle engine);
 };
 
 #ifdef __cplusplus

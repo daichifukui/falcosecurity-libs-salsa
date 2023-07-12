@@ -33,7 +33,7 @@ int BPF_PROG(execveat_e,
 
 	/* Parameter 2: pathname (type: PT_FSRELPATH) */
 	unsigned long pathname_pointer = extract__syscall_argument(regs, 1);
-	auxmap__store_charbuf_param(auxmap, pathname_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, pathname_pointer, MAX_PATH, USER);
 
 	/* Parameter 3: flags (type: PT_FLAGS32) */
 	unsigned long flags = extract__syscall_argument(regs, 4);
@@ -43,7 +43,7 @@ int BPF_PROG(execveat_e,
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 	return 0;
 }
 
@@ -51,11 +51,29 @@ int BPF_PROG(execveat_e,
 
 /*=============================== EXIT EVENT ===========================*/
 
+/* Note: On aarch64 and x86 architectures this BPF program is called only when
+ * `execveat` fails, in case of success the `execve_x` bpf program is called.
+ * The exception is `s390x` where this program (`execveat_x`) is called also when
+ * the call is successful.
+ */
 SEC("tp_btf/sys_exit")
 int BPF_PROG(execveat_x,
 	     struct pt_regs *regs,
 	     long ret)
 {
+
+/* On some recent kernels the execve/execveat issue is solved:
+ * https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/?h=linux-5.15.y&id=42eede3ae05bbf32cb0d87940b466ec5a76aca3f
+ * BTW we already catch the event with our `sched_process_exec` tracepoint, for this reason we don't need also this instrumentation.
+ * Please note that we still need to catch the syscall failure for this reason we check the `ret==0`.
+ */
+#ifdef CAPTURE_SCHED_PROC_EXEC
+	if(ret == 0)
+	{
+		return 0;
+	}
+#endif
+
 	struct auxiliary_map *auxmap = auxmap__get();
 	if(!auxmap)
 	{
@@ -70,21 +88,52 @@ int BPF_PROG(execveat_x,
 
 	struct task_struct *task = get_current_task();
 
-	/* This is a charbuf pointer array.
-	 * Every element of `argv` array is a pointer to a charbuf.
-	 * Here the first pointer points to `exe` param while all
-	 * the others point to the different args.
-	 *
-	 * Please note: this bpf program is called only if the `execveat` fails
-	 * so we cannot get arguments from the kernel memory.
+	/* In case of success we take `exe` and `args` directly from the kernel
+	 * otherwise we get them from the syscall arguments.
 	 */
-	unsigned long argv = extract__syscall_argument(regs, 2);
+	if(ret == 0)
+	{
+		unsigned long arg_start_pointer = 0;
+		unsigned long arg_end_pointer = 0;
 
-	/* Parameter 2: exe (type: PT_CHARBUF) */
-	auxmap__store_single_charbuf_param_from_array(auxmap, argv, 0, USER);
+		/* `arg_start` points to the memory area where arguments start.
+		 * We directly read charbufs from there, not pointers to charbufs!
+		 * We will store charbufs directly from memory.
+		 */
+		READ_TASK_FIELD_INTO(&arg_start_pointer, task, mm, arg_start);
+		READ_TASK_FIELD_INTO(&arg_end_pointer, task, mm, arg_end);
 
-	/* Parameter 3: args (type: PT_CHARBUFARRAY) */
-	auxmap__store_multiple_charbufs_param_from_array(auxmap, argv, 1, USER);
+		unsigned long total_args_len = arg_end_pointer - arg_start_pointer;
+
+		/* Parameter 2: exe (type: PT_CHARBUF) */
+		/* We need to extract the len of `exe` arg so we can undestand
+		 * the overall length of the remaining args.
+		 */
+		u16 exe_arg_len = auxmap__store_charbuf_param(auxmap, arg_start_pointer, MAX_PROC_EXE, USER);
+
+		/* Parameter 3: args (type: PT_CHARBUFARRAY) */
+		/* Here we read the whole array starting from the pointer to the first
+		 * element. We could also read the array element per element but
+		 * since we know the total len we read it as a `bytebuf`.
+		 * The `\0` after every argument are preserved.
+		 */
+		auxmap__store_bytebuf_param(auxmap, arg_start_pointer + exe_arg_len, (total_args_len - exe_arg_len) & (MAX_PROC_ARG_ENV - 1), USER);
+	}
+	else
+	{
+		/* This is a charbuf pointer array.
+		 * Every element of `argv` array is a pointer to a charbuf.
+		 * Here the first pointer points to `exe` param while all
+		 * the others point to the different args.
+		 */
+		unsigned long argv = extract__syscall_argument(regs, 2);
+
+		/* Parameter 2: exe (type: PT_CHARBUF) */
+		auxmap__store_execve_exe(auxmap, (char **)argv);
+
+		/* Parameter 3: args (type: PT_CHARBUFARRAY) */
+		auxmap__store_execve_args(auxmap, (char **)argv, 1);
+	}
 
 	/* Parameter 4: tid (type: PT_PID) */
 	/* this is called `tid` but it is the `pid`. */
@@ -136,7 +185,7 @@ int BPF_PROG(execveat_x,
 	auxmap__store_u32_param(auxmap, vm_swap);
 
 	/* Parameter 14: comm (type: PT_CHARBUF) */
-	auxmap__store_charbuf_param(auxmap, (unsigned long)task->comm, KERNEL);
+	auxmap__store_charbuf_param(auxmap, (unsigned long)task->comm, TASK_COMM_LEN, KERNEL);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -165,9 +214,33 @@ int BPF_PROG(t1_execveat_x,
 	/* Parameter 15: cgroups (type: PT_CHARBUFARRAY) */
 	auxmap__store_cgroups_param(auxmap, task);
 
-	/* Parameter 16: env (type: PT_CHARBUFARRAY) */
-	unsigned long envp = extract__syscall_argument(regs, 3);
-	auxmap__store_multiple_charbufs_param_from_array(auxmap, envp, 0, USER);
+	/* In case of success we take `env` directly from the kernel
+	 * otherwise we get them from the syscall arguments.
+	 */
+	if(ret == 0)
+	{
+		unsigned long env_start_pointer = 0;
+		unsigned long env_end_pointer = 0;
+
+		READ_TASK_FIELD_INTO(&env_start_pointer, task, mm, env_start);
+		READ_TASK_FIELD_INTO(&env_end_pointer, task, mm, env_end);
+
+		unsigned long total_env_len = env_end_pointer - env_start_pointer;
+
+		/* Parameter 16: env (type: PT_CHARBUFARRAY) */
+		/* Here we read all the array starting from the pointer to the first
+		 * element. We could also read the array element per element but
+		 * since we know the total len we read it as a `bytebuf`.
+		 * The `\0` after every argument are preserved.
+		 */
+		auxmap__store_bytebuf_param(auxmap, env_start_pointer, total_env_len & (MAX_PROC_ARG_ENV - 1), USER);
+	}
+	else
+	{
+		/* Parameter 16: env (type: PT_CHARBUFARRAY) */
+		unsigned long envp = extract__syscall_argument(regs, 3);
+		auxmap__store_execve_args(auxmap, (char **)envp, 0);
+	}
 
 	/* Parameter 17: tty (type: PT_INT32) */
 	u32 tty = exctract__tty(task);
@@ -183,8 +256,16 @@ int BPF_PROG(t1_execveat_x,
 	auxmap__store_s32_param(auxmap, (s32)loginuid);
 
 	/* Parameter 20: flags (type: PT_FLAGS32) */
-	/// TODO: we still have to manage `exe_writable` flag.
 	u32 flags = 0;
+	struct inode *exe_inode = extract__exe_inode_from_task(task);
+	if(extract__exe_writable(task, exe_inode))
+	{
+		flags |= PPM_EXE_WRITABLE;
+	}
+	if(extract__exe_upper_layer(exe_inode))
+	{
+		flags |= PPM_EXE_UPPER_LAYER;
+	}
 	auxmap__store_u32_param(auxmap, flags);
 
 	/* Parameter 21: cap_inheritable (type: PT_UINT64) */
@@ -199,11 +280,30 @@ int BPF_PROG(t1_execveat_x,
 	u64 cap_effective = extract__capability(task, CAP_EFFECTIVE);
 	auxmap__store_u64_param(auxmap, cap_effective);
 
+	/* Parameter 24: exe_file ino (type: PT_UINT64) */
+	u64 ino = 0;
+	extract__ino_from_inode(exe_inode, &ino);
+	auxmap__store_u64_param(auxmap, ino);
+
+	/* Parameter 25: exe_file ctime (last status change time, epoch value in nanoseconds) (type: PT_ABSTIME) */
+	struct timespec64 time = { 0, 0 };
+	BPF_CORE_READ_INTO(&time, exe_inode, i_ctime);
+	auxmap__store_u64_param(auxmap, extract__epoch_ns_from_time(time));
+
+	/* Parameter 26: exe_file mtime (last modification time, epoch value in nanoseconds) (type: PT_ABSTIME) */
+	BPF_CORE_READ_INTO(&time, exe_inode, i_mtime);
+	auxmap__store_u64_param(auxmap, extract__epoch_ns_from_time(time));
+
+	/* Parameter 27: uid (type: PT_UINT32) */
+	u32 uid = 0;
+	extract__euid(task, &uid);
+	auxmap__store_u32_param(auxmap, uid);
+
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 	return 0;
 }
 

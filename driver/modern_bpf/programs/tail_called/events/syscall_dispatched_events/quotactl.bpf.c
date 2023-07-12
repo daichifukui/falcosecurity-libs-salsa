@@ -16,12 +16,12 @@ int BPF_PROG(quotactl_e,
 	     long syscall_id)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, QUOTACTL_E_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, QUOTACTL_E_SIZE, PPME_SYSCALL_QUOTACTL_E))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_SYSCALL_QUOTACTL_E, QUOTACTL_E_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -91,9 +91,9 @@ int BPF_PROG(quotactl_x,
 	 * the filesystem being manipulated.
 	 */
 	unsigned long special_pointer = extract__syscall_argument(regs, 1);
-	auxmap__store_charbuf_param(auxmap, special_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, special_pointer, MAX_PATH, USER);
 
-	uint32_t cmd = (uint32_t)extract__syscall_argument(regs, 0);
+	int32_t cmd = (int32_t)extract__syscall_argument(regs, 0);
 	u16 scap_cmd = quotactl_cmd_to_scap(cmd);
 
 	/* The `addr` argument is the address of an optional, command-
@@ -106,7 +106,7 @@ int BPF_PROG(quotactl_x,
 	if(scap_cmd == PPM_Q_QUOTAON)
 	{
 		/* Parameter 3: quotafilepath (type: PT_CHARBUF) */
-		auxmap__store_charbuf_param(auxmap, addr_pointer, USER);
+		auxmap__store_charbuf_param(auxmap, addr_pointer, MAX_PATH, USER);
 	}
 	else
 	{
@@ -118,7 +118,7 @@ int BPF_PROG(quotactl_x,
 	struct if_dqblk dqblk = {0};
 	if(scap_cmd == PPM_Q_GETQUOTA || scap_cmd == PPM_Q_SETQUOTA)
 	{
-		bpf_probe_read_user((void *)&dqblk, sizeof(dqblk), (void *)addr_pointer);
+		bpf_probe_read_user((void *)&dqblk, bpf_core_type_size(struct if_dqblk), (void *)addr_pointer);
 	}
 
 	/* Please note that `dqblk` struct could be filled with values different from `0`,
@@ -195,7 +195,7 @@ int BPF_PROG(quotactl_x,
 	struct if_dqinfo dqinfo = {0};
 	if(scap_cmd == PPM_Q_GETINFO || scap_cmd == PPM_Q_SETINFO)
 	{
-		bpf_probe_read_user((void *)&dqinfo, sizeof(dqinfo), (void *)addr_pointer);
+		bpf_probe_read_user((void *)&dqinfo, bpf_core_type_size(struct if_dqinfo), (void *)addr_pointer);
 	}
 
 	if(dqinfo.dqi_valid & IIF_BGRACE)
@@ -245,7 +245,7 @@ int BPF_PROG(quotactl_x,
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }

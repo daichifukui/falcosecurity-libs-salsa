@@ -24,12 +24,14 @@ limitations under the License.
 #include <unistd.h>
 #else
 #define NOMINMAX
+#define localtime_r(a, b) (localtime_s(b, a) == 0 ? b : NULL)
 #endif
 
 #include <limits>
 
 #include "sinsp.h"
 #include "sinsp_int.h"
+#include "strlcpy.h"
 
 #include "scap.h"
 
@@ -195,6 +197,8 @@ sinsp_evt_param *sinsp_evt::get_param(uint32_t id)
 		m_flags |= (uint32_t)sinsp_evt::SINSP_EF_PARAMS_LOADED;
 	}
 
+	ASSERT(id < m_params.size());
+
 	return &(m_params.at(id));
 }
 
@@ -238,7 +242,7 @@ uint32_t binary_buffer_to_hex_string(char *dst, char *src, uint32_t dstlen, uint
 	for(j = 0; j < srclen; j += 8 * sizeof(uint16_t))
 	{
 		k = 0;
-		k += sprintf(row + k, "\n\t0x%.4x:", j);
+		k += snprintf(row + k, sizeof(row) - k, "\n\t0x%.4x:", j);
 
 		ptr = &src[j];
 		num_chunks = 0;
@@ -246,15 +250,22 @@ uint32_t binary_buffer_to_hex_string(char *dst, char *src, uint32_t dstlen, uint
 		{
 			uint16_t chunk = htons(*(uint16_t*)ptr);
 
+			int ret;
 			if(ptr == src + srclen - 1)
 			{
-				k += sprintf(row + k, " %.2x", *(((uint8_t*)&chunk) + 1));
+				ret = snprintf(row + k, sizeof(row) - k, " %.2x", *(((uint8_t*)&chunk) + 1));
 			}
 			else
 			{
-				k += sprintf(row + k, " %.4x", chunk);
+				ret = snprintf(row + k, sizeof(row) - k, " %.4x", chunk);
+			}
+			if (ret < 0 || ret >= sizeof(row) - k)
+			{
+				dst[0] = 0;
+				return 0;
 			}
 
+			k += ret;
 			num_chunks++;
 			ptr += sizeof(uint16_t);
 		}
@@ -295,7 +306,7 @@ uint32_t binary_buffer_to_hex_string(char *dst, char *src, uint32_t dstlen, uint
 			truncated = true;
 			break;
 		}
-		strcpy(dst + l, row);
+		strlcpy(dst + l, row, dstlen - l);
 		l += row_len;
 	}
 
@@ -609,7 +620,7 @@ int sinsp_evt::render_fd_json(Json::Value *ret, int64_t fd, const char** resolve
 			//
 			// Make sure we remove invalid characters from the resolved name
 			//
-			string sanitized_str = fdinfo->m_name;
+			std::string sanitized_str = fdinfo->m_name;
 
 			sanitize_string(sanitized_str);
 
@@ -629,7 +640,7 @@ int sinsp_evt::render_fd_json(Json::Value *ret, int64_t fd, const char** resolve
 		//
 		// Resolve this as an errno
 		//
-		string errstr(sinsp_utils::errno_to_str((int32_t)fd));
+		std::string errstr(sinsp_utils::errno_to_str((int32_t)fd));
 		if(errstr != "")
 		{
 			(*ret)["error"] = errstr;
@@ -702,7 +713,7 @@ char* sinsp_evt::render_fd(int64_t fd, const char** resolved_str, sinsp_evt::par
 			//
 			// Make sure we remove invalid characters from the resolved name
 			//
-			string sanitized_str = fdinfo->m_name;
+			std::string sanitized_str = fdinfo->m_name;
 
 			sanitize_string(sanitized_str);
 
@@ -748,7 +759,7 @@ char* sinsp_evt::render_fd(int64_t fd, const char** resolved_str, sinsp_evt::par
 		//
 		// Resolve this as an errno
 		//
-		string errstr(sinsp_utils::errno_to_str((int32_t)fd));
+		std::string errstr(sinsp_utils::errno_to_str((int32_t)fd));
 		if(errstr != "")
 		{
 			snprintf(&m_resolved_paramstr_storage[0],
@@ -864,7 +875,7 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 			sinsp_threadinfo* atinfo = m_inspector->get_thread_ref(*(int64_t *)payload, false, true).get();
 			if(atinfo != NULL)
 			{
-				string& tcomm = atinfo->m_comm;
+				std::string& tcomm = atinfo->m_comm;
 
 				//
 				// Make sure the string will fit
@@ -891,7 +902,7 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 		//
 		// Resolve this as an errno
 		//
-		string errstr;
+		std::string errstr;
 
 		if(val < 0)
 		{
@@ -935,7 +946,7 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 			//
 			// Sanitize the file string.
 			//
-			string sanitized_str = payload + 1;
+			std::string sanitized_str = payload + 1;
 			sanitize_string(sanitized_str);
 
 			ret = sanitized_str;
@@ -956,7 +967,7 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 						(unsigned int)(uint8_t)payload[3],
 						(unsigned int)(uint8_t)payload[4]
 				);
-				ret["addr"] = string(ipv4_addr);
+				ret["addr"] = std::string(ipv4_addr);
 				ret["port"] = *(uint16_t*)(payload + 5);
 			}
 			else
@@ -992,7 +1003,7 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 						(unsigned int)(uint8_t)payload[4]
 				);
 
-				source["addr"] = string(ipv4_addr);
+				source["addr"] = std::string(ipv4_addr);
 				source["port"] = *(uint16_t*)(payload + 5);
 
 				snprintf(
@@ -1006,7 +1017,7 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 				);
 
 
-				dest["addr"] = string(ipv4_addr);
+				dest["addr"] = std::string(ipv4_addr);
 				dest["port"] = *(uint16_t*)(payload + 11);
 
 				ret["src"] = source;
@@ -1045,7 +1056,7 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 							(unsigned int)sip[3]
 					);
 
-					source["addr"] = string(ipv4_addr);
+					source["addr"] = std::string(ipv4_addr);
 					source["port"] = (unsigned int)*(uint16_t*)(payload + 17);
 
 					snprintf(
@@ -1058,7 +1069,7 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 							(unsigned int)dip[3]
 				 	);
 
-					dest["addr"] = string(ipv4_addr);
+					dest["addr"] = std::string(ipv4_addr);
 					dest["port"] = (unsigned int)*(uint16_t*)(payload + 35);
 
 					ret["src"] = source;
@@ -1101,7 +1112,7 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 			//
 			// Sanitize the file string.
 			//
-            string sanitized_str = payload + 17;
+            std::string sanitized_str = payload + 17;
 	    sanitize_string(sanitized_str);
 
 			snprintf(&m_paramstr_storage[0],
@@ -1122,8 +1133,8 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 
 	case PT_SYSCALLID:
 		{
-			uint16_t scid = *(uint16_t *)payload;
-			if(scid >= PPM_SC_MAX)
+			uint16_t ppm_sc = *(uint16_t *)payload;
+			if(ppm_sc >= PPM_SC_MAX)
 			{
 				ASSERT(false);
 				snprintf(&m_resolved_paramstr_storage[0],
@@ -1131,15 +1142,11 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 						 "<unknown syscall>");
 				break;
 			}
-
-			const struct ppm_syscall_desc* desc = &(g_infotables.m_syscall_info_table[scid]);
-
-			ret = scid;
-
+			ret = ppm_sc;
 			snprintf(&m_resolved_paramstr_storage[0],
 				m_resolved_paramstr_storage.size(),
 				"%s",
-				desc->name);
+				scap_get_ppm_sc_name((ppm_sc_code)ppm_sc));
 		}
 		break;
 	case PT_SIGTYPE:
@@ -1179,7 +1186,24 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 	case PT_ENUMFLAGS16:
 	case PT_ENUMFLAGS32:
 		{
-			uint32_t val = *(uint32_t *)payload & (((uint64_t)1 << payload_len * 8) - 1);
+			uint32_t val = 0;
+			switch(param_info->type)
+			{
+			case PT_FLAGS8:
+			case PT_ENUMFLAGS8:
+				val = *(uint8_t *)payload;
+				break;
+			case PT_FLAGS16:
+			case PT_ENUMFLAGS16:
+				val = *(uint16_t *)payload;
+				break;
+			case PT_FLAGS32:
+			case PT_ENUMFLAGS32:
+				val = *(uint32_t *)payload;
+				break;
+			default:
+				ASSERT(false);
+			}
 			ret["val"] = val;
 			ret["flags"] = Json::arrayValue;
 
@@ -1188,33 +1212,37 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 			const struct ppm_name_value *flags = (const struct ppm_name_value *)m_info->params[id].info;
 			uint32_t initial_val = val;
 
-			while(flags != NULL && flags->name != NULL && flags->value != initial_val)
+			while(flags != NULL && flags->name != NULL)
 			{
-				if ((exact_match && flags->value == initial_val) ||
+				bool match = false;
+				if (exact_match)
+				{
+					match = flags->value == initial_val;
+				}
+				else
+				{
 					// If flag is 0, then initial_val needs to be 0 for the flag to be resolved
-					((flags->value == 0 && initial_val == 0) ||
-				     (flags->value != 0 && (val & flags->value) == flags->value && val != 0)))
+					if ((flags->value == 0 && initial_val == 0) ||
+					   (flags->value != 0 && (val & flags->value) == flags->value && val != 0))
+					{
+						match = true;
+						// We remove current flags value to avoid duplicate flags e.g. PPM_O_RDWR, PPM_O_RDONLY, PPM_O_WRONLY
+						val &= ~flags->value;
+					}
+				}
+				if (match)
 				{
 					ret["flags"].append(flags->name);
-
-					if (exact_match)
+					if (!exact_match && flags->value == initial_val)
 					{
-						// We found the match!
+						// if we reached initial val, we have finished.
+						// NOTE: for enum flags, we might have multiple flags matching same enum value
+						// see socket_families (eg: AF_LOCAL, AF_UNIX). Don't break.
 						break;
 					}
-
-					// We remove current flags value to avoid duplicate flags e.g. PPM_O_RDWR, PPM_O_RDONLY, PPM_O_WRONLY
-					val &= ~flags->value;
 				}
-
 				flags++;
 			}
-
-			if(!exact_match && flags != NULL && flags->name != NULL)
-			{
-				ret["flags"].append(flags->name);
-			}
-
 			break;
 		}
 	case PT_MODE:
@@ -1266,14 +1294,14 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 	case PT_CHARBUFARRAY:
 	{
 		ASSERT(param->m_len == sizeof(uint64_t));
-		vector<char*>* strvect = (vector<char*>*)*(uint64_t *)param->m_val;
+		std::vector<char*>* strvect = (std::vector<char*>*)*(uint64_t *)param->m_val;
 
 		m_paramstr_storage[0] = 0;
 
 		while(true)
 		{
-			vector<char*>::iterator it;
-			vector<char*>::iterator itbeg;
+			std::vector<char*>::iterator it;
+			std::vector<char*>::iterator itbeg;
 			bool need_to_resize = false;
 
 			//
@@ -1324,18 +1352,18 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 	case PT_CHARBUF_PAIR_ARRAY:
 	{
 		ASSERT(param->m_len == sizeof(uint64_t));
-		pair<vector<char*>*, vector<char*>*>* pairs =
-			(pair<vector<char*>*, vector<char*>*>*)*(uint64_t *)param->m_val;
+		std::pair<std::vector<char*>*, std::vector<char*>*>* pairs =
+			(std::pair<std::vector<char*>*, std::vector<char*>*>*)*(uint64_t *)param->m_val;
 		ASSERT(pairs->first->size() == pairs->second->size());
 
 		m_paramstr_storage[0] = 0;
 
 		while(true)
 		{
-			vector<char*>::iterator it1;
-			vector<char*>::iterator itbeg1;
-			vector<char*>::iterator it2;
-			vector<char*>::iterator itbeg2;
+			std::vector<char*>::iterator it1;
+			std::vector<char*>::iterator itbeg1;
+			std::vector<char*>::iterator it2;
+			std::vector<char*>::iterator itbeg2;
 			bool need_to_resize = false;
 
 			//
@@ -1402,10 +1430,19 @@ Json::Value sinsp_evt::get_param_as_json(uint32_t id, OUT const char** resolved_
 		}
 	}
 	case PT_ABSTIME:
-		//
-		// XXX not implemented yet
-		//
-		ASSERT(false);
+		{
+			ASSERT(payload_len == sizeof(uint64_t));
+			uint64_t val = *(uint64_t *)payload;
+			time_t sec = val / 1000000000ULL;
+			unsigned long nsec = val % 1000000000ULL;
+			struct tm tm;
+			localtime_r(&sec, &tm);
+			strftime(&m_paramstr_storage[0],
+				m_paramstr_storage.size(),
+				"%Y-%m-%d %H:%M:%S.XXXXXXXXX %z", &tm);
+			snprintf(&m_paramstr_storage[20], 9, "%09ld", nsec);
+			break;
+		}
 	case PT_DYN:
 		ASSERT(false);
 		snprintf(&m_paramstr_storage[0],
@@ -1591,7 +1628,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 			sinsp_threadinfo* atinfo = m_inspector->get_thread_ref(*(int64_t *)payload, false, true).get();
 			if(atinfo != NULL)
 			{
-				string& tcomm = atinfo->m_comm;
+				std::string& tcomm = atinfo->m_comm;
 
 				//
 				// Make sure the string will fit
@@ -1645,7 +1682,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 		//
 		// Resolve this as an errno
 		//
-		string errstr;
+		std::string errstr;
 
 		if(val < 0)
 		{
@@ -1707,8 +1744,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 					(char*)cwd.c_str(),
 					(uint32_t)cwd.length(),
 					payload,
-					payload_len,
-					m_inspector->m_is_windows))
+					payload_len))
 				{
 					m_resolved_paramstr_storage[0] = 0;
 				}
@@ -1782,7 +1818,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 			//
 			// Sanitize the file string.
 			//
-            string sanitized_str = payload + 1;
+            std::string sanitized_str = payload + 1;
 	    sanitize_string(sanitized_str);
 
 			snprintf(&m_paramstr_storage[0],
@@ -1798,7 +1834,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 				addr.m_ip = *(uint32_t*)(payload + 1);
 				addr.m_port = *(uint16_t*)(payload+5);
 				addr.m_l4proto = (m_fdinfo != NULL) ? m_fdinfo->get_l4proto() : SCAP_L4_UNKNOWN;
-				string straddr = ipv4serveraddr_to_string(&addr, m_inspector->m_hostname_and_port_resolution_enabled);
+				std::string straddr = ipv4serveraddr_to_string(&addr, m_inspector->m_hostname_and_port_resolution_enabled);
 				snprintf(&m_paramstr_storage[0],
 					   	 m_paramstr_storage.size(),
 					   	 "%s",
@@ -1820,7 +1856,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 				memcpy((uint8_t *) addr.m_ip.m_b, (uint8_t *) payload+1, sizeof(addr.m_ip.m_b));
 				addr.m_port = *(uint16_t*)(payload+17);
 				addr.m_l4proto = (m_fdinfo != NULL) ? m_fdinfo->get_l4proto() : SCAP_L4_UNKNOWN;
-				string straddr = ipv6serveraddr_to_string(&addr, m_inspector->m_hostname_and_port_resolution_enabled);
+				std::string straddr = ipv6serveraddr_to_string(&addr, m_inspector->m_hostname_and_port_resolution_enabled);
 				snprintf(&m_paramstr_storage[0],
 					   	 m_paramstr_storage.size(),
 					   	 "%s",
@@ -1852,7 +1888,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 				addr.m_fields.m_dip = *(uint32_t*)(payload + 7);
 				addr.m_fields.m_dport = *(uint16_t*)(payload+11);
 				addr.m_fields.m_l4proto = (m_fdinfo != NULL) ? m_fdinfo->get_l4proto() : SCAP_L4_UNKNOWN;
-				string straddr = ipv4tuple_to_string(&addr, m_inspector->m_hostname_and_port_resolution_enabled);
+				std::string straddr = ipv4tuple_to_string(&addr, m_inspector->m_hostname_and_port_resolution_enabled);
 				snprintf(&m_paramstr_storage[0],
 					   	 m_paramstr_storage.size(),
 					   	 "%s",
@@ -1883,7 +1919,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 					addr.m_fields.m_dip = *(uint32_t*)dip;
 					addr.m_fields.m_dport = *(uint16_t*)(payload+35);
 					addr.m_fields.m_l4proto = (m_fdinfo != NULL) ? m_fdinfo->get_l4proto() : SCAP_L4_UNKNOWN;
-					string straddr = ipv4tuple_to_string(&addr, m_inspector->m_hostname_and_port_resolution_enabled);
+					std::string straddr = ipv4tuple_to_string(&addr, m_inspector->m_hostname_and_port_resolution_enabled);
 
 					snprintf(&m_paramstr_storage[0],
 							 m_paramstr_storage.size(),
@@ -1922,7 +1958,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 			//
 			// Sanitize the file string.
 			//
-            string sanitized_str = payload + 17;
+            std::string sanitized_str = payload + 17;
 	    sanitize_string(sanitized_str);
 
 			snprintf(&m_paramstr_storage[0],
@@ -1989,8 +2025,8 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 		break;
 	case PT_SYSCALLID:
 		{
-			uint16_t scid  = *(uint16_t *)payload;
-			if(scid >= PPM_SC_MAX)
+			uint16_t ppm_sc  = *(uint16_t *)payload;
+			if(ppm_sc >= PPM_SC_MAX)
 			{
 				ASSERT(false);
 				snprintf(&m_paramstr_storage[0],
@@ -1999,17 +2035,15 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 				break;
 			}
 
-			const struct ppm_syscall_desc* desc = &(g_infotables.m_syscall_info_table[scid]);
-
 			snprintf(&m_paramstr_storage[0],
 				m_paramstr_storage.size(),
 				"%" PRIu16,
-				scid);
+				ppm_sc);
 
 			snprintf(&m_resolved_paramstr_storage[0],
 				m_resolved_paramstr_storage.size(),
 				"%s",
-				desc->name);
+				scap_get_ppm_sc_name((ppm_sc_code)ppm_sc));
 		}
 		break;
 	case PT_SIGTYPE:
@@ -2035,7 +2069,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 		break;
 	case PT_RELTIME:
 		{
-			string sigstr;
+			std::string sigstr;
 
 			ASSERT(payload_len == sizeof(uint64_t));
 			uint64_t val = *(uint64_t *)payload;
@@ -2089,19 +2123,31 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 				     m_paramstr_storage.size(),
 				     "%" PRIu32, val);
 
-			const bool exact_match = param_info->type == PT_ENUMFLAGS8 || param_info->type == PT_ENUMFLAGS16 || param_info->type == PT_ENUMFLAGS32;
-
 			const struct ppm_name_value *flags = (const struct ppm_name_value *)m_info->params[id].info;
+			const bool exact_match = param_info->type == PT_ENUMFLAGS8 || param_info->type == PT_ENUMFLAGS16 || param_info->type == PT_ENUMFLAGS32;
 			const char *separator = "";
 			uint32_t initial_val = val;
 			uint32_t j = 0;
 
-			while(flags != NULL && flags->name != NULL && flags->value != initial_val)
+			while(flags != NULL && flags->name != NULL)
 			{
-				// If flag is 0, then initial_val needs to be 0 for the flag to be resolved
-				if ((exact_match && flags->value == initial_val) ||
-				    ((flags->value == 0 && initial_val == 0) ||
-				    (flags->value != 0 && (val & flags->value) == flags->value && val != 0)))
+				bool match = false;
+				if (exact_match)
+				{
+					match = flags->value == initial_val;
+				}
+				else
+				{
+					// If flag is 0, then initial_val needs to be 0 for the flag to be resolved
+					if ((flags->value == 0 && initial_val == 0) ||
+					   (flags->value != 0 && (val & flags->value) == flags->value && val != 0))
+					{
+						match = true;
+						// We remove current flags value to avoid duplicate flags e.g. PPM_O_RDWR, PPM_O_RDONLY, PPM_O_WRONLY
+						val &= ~flags->value;
+					}
+				}
+				if (match)
 				{
 					if(m_resolved_paramstr_storage.size() < j + strlen(separator) + strlen(flags->name))
 					{
@@ -2109,32 +2155,24 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 					}
 
 					j += snprintf(&m_resolved_paramstr_storage[j],
-								  m_resolved_paramstr_storage.size(),
-							 	  "%s%s",
-							 	  separator,
-							 	  flags->name);
-
-					if (exact_match)
-					{
-						// We found the match!
-						break;
-					}
-
+						      m_resolved_paramstr_storage.size(),
+						      "%s%s",
+						      separator,
+						      flags->name);
 					separator = "|";
-					// We remove current flags value to avoid duplicate flags e.g. PPM_O_RDWR, PPM_O_RDONLY, PPM_O_WRONLY
-					val &= ~flags->value;
+					if (!exact_match)
+					{
+						if (flags->value == initial_val)
+						{
+							// if we reached initial val, we have finished.
+							// NOTE: for enum flags, we might have multiple flags matching same enum value
+							// see socket_families (eg: AF_LOCAL, AF_UNIX). Don't break.
+							break;
+						}
+					}
 				}
 
 				flags++;
-			}
-
-			if(!exact_match && flags != NULL && flags->name != NULL)
-			{
-				j += snprintf(&m_resolved_paramstr_storage[j],
-							  m_resolved_paramstr_storage.size(),
-							  "%s%s",
-							  separator,
-							  flags->name);
 			}
 
 			break;
@@ -2190,10 +2228,19 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 			break;
 		}
 	case PT_ABSTIME:
-		//
-		// XXX not implemented yet
-		//
-		ASSERT(false);
+		{
+			ASSERT(payload_len == sizeof(uint64_t));
+			uint64_t val = *(uint64_t *)payload;
+			time_t sec = val / 1000000000ULL;
+			unsigned long nsec = val % 1000000000ULL;
+			struct tm tm;
+			localtime_r(&sec, &tm);
+			strftime(&m_paramstr_storage[0],
+				m_paramstr_storage.size(),
+				"%Y-%m-%d %H:%M:%S.XXXXXXXXX %z", &tm);
+			snprintf(&m_paramstr_storage[20], 9, "%09ld", nsec);
+			break;
+		}
 	case PT_DYN:
 		ASSERT(false);
 		snprintf(&m_paramstr_storage[0],
@@ -2205,6 +2252,11 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 		uint32_t val = *(uint32_t *)payload;
 		if (val < std::numeric_limits<uint32_t>::max())
 		{
+			// Note: we want to resolve user given the uid
+			// from the event.
+			// Eg: for setuid() the requested uid is not
+			// the threadinfo one yet;
+			// therefore we cannot directly use tinfo->m_user here.
 			snprintf(&m_paramstr_storage[0],
 					 m_paramstr_storage.size(),
 					 "%d", val);
@@ -2242,6 +2294,11 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 		uint32_t val = *(uint32_t *)payload;
 		if (val < std::numeric_limits<uint32_t>::max())
 		{
+			// Note: we want to resolve group given the gid
+			// from the event.
+			// Eg: for setgid() the requested gid is not
+			// the threadinfo one yet;
+			// therefore we cannot directly use tinfo->m_group here.
 			snprintf(&m_paramstr_storage[0],
 					 m_paramstr_storage.size(),
 					 "%d", val);
@@ -2277,14 +2334,14 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 	case PT_CHARBUFARRAY:
 	{
 		ASSERT(param->m_len == sizeof(uint64_t));
-		vector<char*>* strvect = (vector<char*>*)*(uint64_t *)param->m_val;
+		std::vector<char*>* strvect = (std::vector<char*>*)*(uint64_t *)param->m_val;
 
 		m_paramstr_storage[0] = 0;
 
 		while(true)
 		{
-			vector<char*>::iterator it;
-			vector<char*>::iterator itbeg;
+			std::vector<char*>::iterator it;
+			std::vector<char*>::iterator itbeg;
 			bool need_to_resize = false;
 
 			//
@@ -2335,8 +2392,8 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 	case PT_CHARBUF_PAIR_ARRAY:
 	{
 		ASSERT(param->m_len == sizeof(uint64_t));
-		pair<vector<char*>*, vector<char*>*>* pairs =
-			(pair<vector<char*>*, vector<char*>*>*)*(uint64_t *)param->m_val;
+		std::pair<std::vector<char*>*, std::vector<char*>*>* pairs =
+			(std::pair<std::vector<char*>*, std::vector<char*>*>*)*(uint64_t *)param->m_val;
 
 		m_paramstr_storage[0] = 0;
 
@@ -2348,10 +2405,10 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 
 		while(true)
 		{
-			vector<char*>::iterator it1;
-			vector<char*>::iterator itbeg1;
-			vector<char*>::iterator it2;
-			vector<char*>::iterator itbeg2;
+			std::vector<char*>::iterator it1;
+			std::vector<char*>::iterator itbeg1;
+			std::vector<char*>::iterator it2;
+			std::vector<char*>::iterator itbeg2;
 			bool need_to_resize = false;
 
 			//
@@ -2469,7 +2526,7 @@ const char* sinsp_evt::get_param_as_str(uint32_t id, OUT const char** resolved_s
 	return &m_paramstr_storage[0];
 }
 
-string sinsp_evt::get_param_value_str(const string &name, bool resolved)
+std::string sinsp_evt::get_param_value_str(const std::string &name, bool resolved)
 {
 	for(uint32_t i = 0; i < get_num_params(); i++)
 	{
@@ -2479,17 +2536,17 @@ string sinsp_evt::get_param_value_str(const string &name, bool resolved)
 		}
 	}
 
-	return string("");
+	return std::string("");
 }
 
-string sinsp_evt::get_param_value_str(const char *name, bool resolved)
+std::string sinsp_evt::get_param_value_str(const char *name, bool resolved)
 {
 	// TODO fix this !!
-	string s_name = string(name);
+	std::string s_name = std::string(name);
 	return get_param_value_str(s_name, resolved);
 }
 
-string sinsp_evt::get_param_value_str(uint32_t i, bool resolved)
+std::string sinsp_evt::get_param_value_str(uint32_t i, bool resolved)
 {
 	const char *param_value_str;
 	const char *val_str;
@@ -2497,11 +2554,11 @@ string sinsp_evt::get_param_value_str(uint32_t i, bool resolved)
 
 	if(resolved)
 	{
-		return string((*param_value_str == '\0')? val_str : param_value_str);
+		return std::string((*param_value_str == '\0')? val_str : param_value_str);
 	}
 	else
 	{
-		return string(val_str);
+		return std::string(val_str);
 	}
 }
 
@@ -2548,96 +2605,68 @@ const sinsp_evt_param* sinsp_evt::get_param_value_raw(const char* name)
 
 void sinsp_evt::get_category(OUT sinsp_evt::category* cat)
 {
-	if(m_pevt->type == PPME_GENERIC_E ||
-		m_pevt->type == PPME_GENERIC_X)
-	{
-		//
-		// This event is a syscall that doesn't have a filler yet.
-		// The category can be found in g_syscall_info_table.
-		//
-		sinsp_evt_param *parinfo = get_param(0);
-		ASSERT(parinfo->m_len == sizeof(uint16_t));
-		uint16_t id = *(uint16_t *)parinfo->m_val;
+	/* We always search the category inside the event table */
+	cat->m_category = get_category();
 
-		if(id < PPM_SC_MAX)
+	//
+	// For EC_IO and EC_WAIT events, we dig into the fd state to get the category
+	// and fdtype
+	//
+	if(cat->m_category & EC_IO_BASE)
+	{
+		if(!m_fdinfo)
 		{
-			cat->m_category = g_infotables.m_syscall_info_table[id].category;
-			cat->m_subcategory = sinsp_evt::SC_NONE;
+			//
+			// The fd info is not present, likely because we missed its creation.
+			//
+			cat->m_subcategory = SC_UNKNOWN;
+			return;
 		}
 		else
 		{
-			ASSERT(false);
+			switch(m_fdinfo->m_type)
+			{
+				case SCAP_FD_FILE:
+				case SCAP_FD_FILE_V2:
+				case SCAP_FD_DIRECTORY:
+					cat->m_subcategory = SC_FILE;
+					break;
+				case SCAP_FD_IPV4_SOCK:
+				case SCAP_FD_IPV6_SOCK:
+					cat->m_subcategory = SC_NET;
+					break;
+				case SCAP_FD_IPV4_SERVSOCK:
+				case SCAP_FD_IPV6_SERVSOCK:
+					cat->m_subcategory = SC_NET;
+					break;
+				case SCAP_FD_FIFO:
+				case SCAP_FD_UNIX_SOCK:
+				case SCAP_FD_EVENT:
+				case SCAP_FD_SIGNALFD:
+				case SCAP_FD_INOTIFY:
+				case SCAP_FD_USERFAULTFD:
+					cat->m_subcategory = SC_IPC;
+					break;
+				case SCAP_FD_UNSUPPORTED:
+				case SCAP_FD_EVENTPOLL:
+				case SCAP_FD_TIMERFD:
+				case SCAP_FD_BPF:
+				case SCAP_FD_IOURING:
+				case SCAP_FD_NETLINK:
+					cat->m_subcategory = SC_OTHER;
+					break;
+				case SCAP_FD_UNKNOWN:
+					cat->m_subcategory = SC_OTHER;
+					break;
+				default:
+					cat->m_subcategory = SC_UNKNOWN;
+					break;
+			}
 		}
 	}
 	else
 	{
-		//
-		// This event has a real filler.
-		// The category can be found in the info struct.
-		//
-		cat->m_category = get_category();
-
-		//
-		// For EC_IO and EC_WAIT events, we dig into the fd state to get the category
-		// and fdtype
-		//
-		if(cat->m_category & EC_IO_BASE)
-		{
-			if(!m_fdinfo)
-			{
-				//
-				// The fd info is not present, likely because we missed its creation.
-				//
-				cat->m_subcategory = SC_UNKNOWN;
-				return;
-			}
-			else
-			{
-				switch(m_fdinfo->m_type)
-				{
-					case SCAP_FD_FILE:
-					case SCAP_FD_FILE_V2:
-					case SCAP_FD_DIRECTORY:
-						cat->m_subcategory = SC_FILE;
-						break;
-					case SCAP_FD_IPV4_SOCK:
-					case SCAP_FD_IPV6_SOCK:
-						cat->m_subcategory = SC_NET;
-						break;
-					case SCAP_FD_IPV4_SERVSOCK:
-					case SCAP_FD_IPV6_SERVSOCK:
-						cat->m_subcategory = SC_NET;
-						break;
-					case SCAP_FD_FIFO:
-					case SCAP_FD_UNIX_SOCK:
-					case SCAP_FD_EVENT:
-					case SCAP_FD_SIGNALFD:
-					case SCAP_FD_INOTIFY:
-					case SCAP_FD_USERFAULTFD:
-						cat->m_subcategory = SC_IPC;
-						break;
-					case SCAP_FD_UNSUPPORTED:
-					case SCAP_FD_EVENTPOLL:
-					case SCAP_FD_TIMERFD:
-					case SCAP_FD_BPF:
-					case SCAP_FD_IOURING:
-					case SCAP_FD_NETLINK:
-						cat->m_subcategory = SC_OTHER;
-						break;
-					case SCAP_FD_UNKNOWN:
-						cat->m_subcategory = SC_OTHER;
-						break;
-					default:
-//						ASSERT(false);
-						cat->m_subcategory = SC_UNKNOWN;
-						break;
-				}
-			}
-		}
-		else
-		{
-			cat->m_subcategory = sinsp_evt::SC_NONE;
-		}
+		cat->m_subcategory = sinsp_evt::SC_NONE;
 	}
 }
 
@@ -2734,6 +2763,7 @@ bool sinsp_evt::is_network_error() const
 		       (m_pevt->type == PPME_SOCKET_ACCEPT4_X) ||
 		       (m_pevt->type == PPME_SOCKET_ACCEPT_5_X) ||
 		       (m_pevt->type == PPME_SOCKET_ACCEPT4_5_X) ||
+		       (m_pevt->type == PPME_SOCKET_ACCEPT4_6_X) ||
 		       (m_pevt->type == PPME_SOCKET_CONNECT_X) ||
 		       (m_pevt->type == PPME_SOCKET_BIND_X);
 	}

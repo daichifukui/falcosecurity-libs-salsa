@@ -27,7 +27,7 @@ limitations under the License.
 #include <chrono>
 #include <future>
 #include <mutex>
-#if defined(HAS_CAPTURE) && !defined(CYGWING_AGENT) && !defined(_WIN32)
+#if defined(HAS_CAPTURE) && !defined(CYGWING_AGENT)
 #include "tbb/concurrent_unordered_map.h"
 #endif
 #include "sinsp.h"
@@ -43,7 +43,7 @@ class sinsp_dns_manager
 public:
 
 	bool match(const char *name, int af, void *addr, uint64_t ts);
-	string name_of(int af, void *addr, uint64_t ts);
+	std::string name_of(int af, void *addr, uint64_t ts);
 
 	void cleanup();
 

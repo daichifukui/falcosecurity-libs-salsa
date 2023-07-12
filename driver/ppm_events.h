@@ -1,6 +1,6 @@
 /*
 
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 This file is dual licensed under either the MIT or GPL 2. See MIT.txt
 or GPL2.txt for full copies of the license.
@@ -13,15 +13,13 @@ or GPL2.txt for full copies of the license.
 /* To know about __NR_socketcall */
 #ifndef UDIG
 #include <asm/unistd.h>
+#include "ppm_consumer.h"
 #endif
 #ifdef CONFIG_COMPAT
 #include <linux/compat.h>
 #endif
 
-#ifdef __NR_socketcall
-	#define _HAS_SOCKETCALL
-#endif
-#if defined(CONFIG_X86_64) && defined(CONFIG_IA32_EMULATION)
+#if defined(__NR_socketcall) || (defined(CONFIG_X86_64) && defined(CONFIG_IA32_EMULATION))
 	#define _HAS_SOCKETCALL
 #endif
 
@@ -50,7 +48,7 @@ struct event_filler_arguments {
 	u32 nargs;
 	u32 arg_data_offset;
 	u32 arg_data_size;
-	enum ppm_event_type event_type;	/* the event type */
+	ppm_event_code event_type;	/* the event type */
 	/* Eventually convert this to an event_info union and move all the
 	 * below per-event params in this union, it's not good to waste kernel
 	 * stack since all this stuff is always exclusive
@@ -69,11 +67,7 @@ struct event_filler_arguments {
 
 	char *str_storage; /* String storage. Size is one page. */
 #ifndef UDIG
-	unsigned long socketcall_args[6];
-#endif
-	bool is_socketcall;
-#ifndef UDIG
-	int socketcall_syscall;
+	unsigned long args[6];
 	bool compat;
 #endif
 	int fd; /* Passed by some of the fillers to val_to_ring to compute the snaplen dynamically */
@@ -86,9 +80,7 @@ struct event_filler_arguments {
 #endif	
 };
 
-#ifndef WDIG_CBACK
 extern const struct ppm_event_entry g_ppm_events[];
-#endif
 
 /*
  * HTTP markers
@@ -107,6 +99,7 @@ extern const struct ppm_event_entry g_ppm_events[];
  * Functions
  */
 int32_t dpi_lookahead_init(void);
+int32_t push_empty_param(struct event_filler_arguments *args);
 int32_t val_to_ring(struct event_filler_arguments *args, u64 val, u32 val_len, bool fromuser, u8 dyn_idx);
 u16 pack_addr(struct sockaddr *usrsockaddr, int ulen, char *targetbuf, u16 targetbufsize);
 u16 fd_to_socktuple(int fd, struct sockaddr *usrsockaddr, int ulen, bool use_userdata, bool is_inbound, char *targetbuf, u16 targetbufsize);

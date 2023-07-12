@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022 The Falco Authors.
+ * Copyright (C) 2023 The Falco Authors.
  *
  * This file is dual licensed under either the MIT or GPL 2. See MIT.txt
  * or GPL2.txt for full copies of the license.
@@ -16,17 +16,18 @@ int BPF_PROG(accept4_e,
 	     long id)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, ACCEPT4_E_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, ACCEPT4_E_SIZE, PPME_SOCKET_ACCEPT4_6_E))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_SOCKET_ACCEPT4_5_E, ACCEPT4_E_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	/* Parameter 1: flags (type: PT_FLAGS32) */
 	/// TODO: we don't support flags yet and so we just return zero.
+	///    If implemented, special handling for SYS_ACCEPT socketcall is needed.
 	u32 flags = 0;
 	ringbuf__store_u32(&ringbuf, flags);
 
@@ -52,7 +53,7 @@ int BPF_PROG(accept4_x,
 		return 0;
 	}
 
-	auxmap__preload_event_header(auxmap, PPME_SOCKET_ACCEPT4_5_X);
+	auxmap__preload_event_header(auxmap, PPME_SOCKET_ACCEPT4_6_X);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -78,9 +79,18 @@ int BPF_PROG(accept4_x,
 	{
 		auxmap__store_socktuple_param(auxmap, (s32)ret, INBOUND);
 
+		/* Collect parameters at the beginning to  manage socketcalls */
+		unsigned long args[1];
+		extract__network_args(args, 1, regs);
+
 		/* Perform some computations to get queue information. */
+		/* If the syscall is successful the `sockfd` will be >= 0. We want
+		 * to extract information from the listening socket, not from the
+		 * new one.
+		 */
+		s32 sockfd = (s32)args[0];
 		struct file *file = NULL;
-		file = extract__file_struct_from_fd(ret);
+		file = extract__file_struct_from_fd(sockfd);
 		struct socket *socket = BPF_CORE_READ(file, private_data);
 		struct sock *sk = BPF_CORE_READ(socket, sk);
 		BPF_CORE_READ_INTO(&queuelen, sk, sk_ack_backlog);
@@ -108,7 +118,7 @@ int BPF_PROG(accept4_x,
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }

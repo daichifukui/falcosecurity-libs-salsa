@@ -16,21 +16,26 @@ limitations under the License.
 
 #include <cstdlib>
 #include <iostream>
-#ifndef WIN32
+#include <chrono>
+#ifndef _WIN32
 #include <getopt.h>
-#endif
+#endif // _WIN32
 #include <csignal>
 #include <sinsp.h>
 #include <functional>
 #include "util.h"
+#include "filter/ppm_codes.h"
+#include <unordered_set>
+#include <memory>
 
-#ifndef WIN32
+#ifndef _WIN32
 extern "C" {
 #include <sys/syscall.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <unistd.h>
 }
-#endif
+#endif // _WIN32
 
 using namespace std;
 
@@ -40,10 +45,14 @@ void json_dump(sinsp& inspector);
 void json_dump_init(sinsp& inspector);
 void json_dump_reinit_evt_formatter(sinsp& inspector);
 
+libsinsp::events::set<ppm_sc_code> extract_filter_sc_codes(sinsp& inspector);
 std::function<void(sinsp& inspector)> dump;
 static bool g_interrupted = false;
 static const uint8_t g_backoff_timeout_secs = 2;
 static bool g_all_threads = false;
+static bool ppm_sc_modifies_state = false;
+static bool ppm_sc_repair_state = false;
+static bool ppm_sc_state_remove_io_sc = false;
 static bool json_dump_init_success = false;
 string engine_string = KMOD_ENGINE; /* Default for backward compatibility. */
 string filter_string = "";
@@ -51,15 +60,16 @@ string file_path = "";
 string bpf_path = "";
 string output_fields_json = "";
 unsigned long buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM;
+static uint64_t max_events = UINT64_MAX;
 
 sinsp_evt* get_event(sinsp& inspector);
 
 #define PROCESS_DEFAULTS "*%evt.num %evt.time %evt.category %container.id %proc.ppid %proc.pid %evt.type %proc.exe %proc.cmdline %evt.args"
 
 // Formatters used with JSON output
-static sinsp_evt_formatter* default_formatter = nullptr;
-static sinsp_evt_formatter* process_formatter = nullptr;
-static sinsp_evt_formatter* net_formatter = nullptr;
+static std::unique_ptr<sinsp_evt_formatter> default_formatter = nullptr;
+static std::unique_ptr<sinsp_evt_formatter> process_formatter = nullptr;
+static std::unique_ptr<sinsp_evt_formatter> net_formatter = nullptr;
 
 static void sigint_handler(int signum)
 {
@@ -77,17 +87,22 @@ Options:
   -f <filter>, --filter <filter>             Filter string for events (see https://falco.org/docs/rules/supported-fields/ for supported fields).
   -j, --json                                 Use JSON as the output format.
   -a, --all-threads                          Output information about all threads, not just the main one.
-  -b <path>, --bpf <path>               	 BPF probe.
-  -m, --modern_bpf               			 modern BPF probe.
-  -k, --kmod								 Kernel module
-  -s <path>, --scap_file <path>   			 Scap file
+  -b <path>, --bpf <path>                    BPF probe.
+  -m, --modern_bpf               	     modern BPF probe.
+  -k, --kmod				     Kernel module
+  -s <path>, --scap_file <path>   	     Scap file
   -d <dim>, --buffer_dim <dim>               Dimension in bytes that every per-CPU buffer will have.
-  -o <fields>, --output-fields-json <fields>    [JSON support only, can also use without -j] Output fields string (see <filter> for supported display fields) that overwrites JSON default output fields for all events. * at the beginning prints JSON keys with null values, else no null fields are printed.
+  -o <fields>, --output-fields-json <fields> [JSON support only, can also use without -j] Output fields string (see <filter> for supported display fields) that overwrites JSON default output fields for all events. * at the beginning prints JSON keys with null values, else no null fields are printed.
+  -E, --exclude-users                        Don't create the user/group tables
+  -n, --num-events                           Number of events to be retrieved (no limit by default)
+  -z, --ppm-sc-modifies-state                Select ppm sc codes from filter AST plus enforce sinsp state ppm sc codes via `sinsp_state_sc_set`, requires valid filter expression.
+  -x, --ppm-sc-repair-state                  Select ppm sc codes from filter AST plus enforce sinsp state ppm sc codes via `sinsp_repair_state_sc_set`, requires valid filter expression.
+  -q, --remove-io-sc-state                   Remove ppm sc codes belonging to `io_sc_set` from `sinsp_state_sc_set` sinsp state enforcement, defaults to false and only applies when choosing `-z` option, used for e2e testing of sinsp state.
 )";
 	cout << usage << endl;
 }
 
-#ifndef WIN32
+#ifndef _WIN32
 // Parse CLI options.
 void parse_CLI_options(sinsp& inspector, int argc, char** argv)
 {
@@ -102,12 +117,17 @@ void parse_CLI_options(sinsp& inspector, int argc, char** argv)
 		{"scap_file", required_argument, 0, 's'},
 		{"buffer_dim", required_argument, 0, 'd'},
 		{"output-fields-json", required_argument, 0, 'o'},
+		{"exclude-users", no_argument, 0, 'E'},
+		{"num-events", required_argument, 0, 'n'},
+		{"ppm-sc-modifies-state", no_argument, 0, 'z'},
+		{"ppm-sc-repair-state", no_argument, 0, 'x'},
+		{"remove-io-sc-state", no_argument, 0, 'q'},
 		{0, 0, 0, 0}};
 
 	int op;
 	int long_index = 0;
 	while((op = getopt_long(argc, argv,
-				"hf:jae:b:d:s:o:",
+				"hf:jab:mks:d:o:En:zxq",
 				long_options, &long_index)) != -1)
 	{
 		switch(op)
@@ -146,24 +166,80 @@ void parse_CLI_options(sinsp& inspector, int argc, char** argv)
 			json_dump_init(inspector);
 			json_dump_reinit_evt_formatter(inspector);
 			break;
+		case 'E':
+			inspector.set_import_users(false);
+			break;
+		case 'n':
+			max_events = std::atol(optarg);
+			break;
+		case 'z':
+			ppm_sc_modifies_state = true;
+			break;
+		case 'x':
+			ppm_sc_repair_state = true;
+			break;
+		case 'q':
+			ppm_sc_state_remove_io_sc = true;
+			break;
 		default:
 			break;
 		}
 	}
 }
-#endif /* WIN32 */
+#endif // _WIN32
 
-void open_engine(sinsp& inspector)
+libsinsp::events::set<ppm_sc_code> extract_filter_sc_codes(sinsp& inspector)
+{
+	auto ast = inspector.get_filter_ast();
+	if(ast != nullptr)
+	{
+		return libsinsp::filter::ast::ppm_sc_codes(ast.get());
+	}
+
+	return {};
+}
+
+void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_codes)
 {
 	std::cout << "-- Try to open: '" + engine_string + "' engine." << std::endl;
+	libsinsp::events::set<ppm_sc_code> ppm_sc; // empty set activaes each available ppm sc in the kernel
 
-	/* Get only necessary tracepoints. */
-	std::unordered_set<uint32_t> tp_set = inspector.enforce_sinsp_state_tp();
-	std::unordered_set<uint32_t> ppm_sc;
+	/* Select sc codes for active tracing in the kernel.
+	 * Include all ppm sc codes from filter AST.
+	 * Provide more e2e testing options.
+	 * Demonstrate ppm sc API usage.
+	 */
+	if (ppm_sc_repair_state && !events_sc_codes.empty())
+	{
+		ppm_sc = libsinsp::events::sinsp_repair_state_sc_set(events_sc_codes);
+		if (!ppm_sc.empty())
+		{
+			auto events_sc_names = libsinsp::events::sc_set_to_sc_names(ppm_sc);
+			printf("-- Activated (%ld) ppm sc names in kernel using `sinsp_repair_state_sc_set` enforcement: %s\n", events_sc_names.size(), concat_set_in_order(events_sc_names).c_str());
+		}
+	}
+
+	if (ppm_sc_modifies_state && !events_sc_codes.empty())
+	{
+		ppm_sc = libsinsp::events::sinsp_state_sc_set();
+		if (ppm_sc_state_remove_io_sc)
+		{
+			/* Currently used for testing sinsp_state_sc_set() without I/O sc codes.
+			 * Approach may change in the future. */
+			ppm_sc = ppm_sc.diff(libsinsp::events::io_sc_set());
+
+		}
+		ppm_sc = ppm_sc.merge(events_sc_codes);
+		if (!ppm_sc.empty())
+		{
+			auto events_sc_names = libsinsp::events::sc_set_to_sc_names(ppm_sc);
+			printf("-- Activated (%ld) ppm sc names in kernel using `sinsp_state_sc_set` enforcement: %s\n", events_sc_names.size(), concat_set_in_order(events_sc_names).c_str());
+		}
+	}
 
 	if(!engine_string.compare(KMOD_ENGINE))
 	{
-		inspector.open_kmod(buffer_bytes_dim, ppm_sc, tp_set);
+		inspector.open_kmod(buffer_bytes_dim, ppm_sc);
 	}
 	else if(!engine_string.compare(BPF_ENGINE))
 	{
@@ -176,7 +252,7 @@ void open_engine(sinsp& inspector)
 		{
 			std::cerr << bpf_path << std::endl;
 		}
-		inspector.open_bpf(bpf_path.c_str(), buffer_bytes_dim, ppm_sc, tp_set);
+		inspector.open_bpf(bpf_path.c_str(), buffer_bytes_dim, ppm_sc);
 	}
 	else if(!engine_string.compare(SAVEFILE_ENGINE))
 	{
@@ -189,7 +265,7 @@ void open_engine(sinsp& inspector)
 	}
 	else if(!engine_string.compare(MODERN_BPF_ENGINE))
 	{
-		inspector.open_modern_bpf(buffer_bytes_dim, ppm_sc, tp_set);
+		inspector.open_modern_bpf(buffer_bytes_dim, DEFAULT_CPU_FOR_EACH_BUFFER, true, ppm_sc);
 	}
 	else
 	{
@@ -235,6 +311,7 @@ static bool insert_module()
 		goto error;
 
 	atexit(remove_module);
+	close(fd);
 
 	return true;
 
@@ -248,7 +325,7 @@ error:
 
 	return false;
 }
-#endif
+#endif // __linux__
 
 //
 // Sample filters:
@@ -260,7 +337,7 @@ int main(int argc, char** argv)
 	sinsp inspector;
 	dump = plaintext_dump;
 
-#ifndef WIN32
+#ifndef _WIN32
 	parse_CLI_options(inspector, argc, argv);
 
 #ifdef __linux__
@@ -270,17 +347,13 @@ int main(int argc, char** argv)
 	{
 		return -1;
 	}
-#endif
+#endif // __linux__
 
 	signal(SIGPIPE, sigint_handler);
-#endif
+#endif // _WIN32
 
 	signal(SIGINT, sigint_handler);
 	signal(SIGTERM, sigint_handler);
-
-	open_engine(inspector);
-
-	std::cout << "-- Start capture" << std::endl;
 
 	if(!filter_string.empty())
 	{
@@ -294,15 +367,38 @@ int main(int argc, char** argv)
 		}
 	}
 
-	while(!g_interrupted)
+	auto events_sc_codes = extract_filter_sc_codes(inspector);
+	if(!events_sc_codes.empty())
 	{
-		dump(inspector);
+		auto events_sc_names = libsinsp::events::sc_set_to_sc_names(events_sc_codes);
+		printf("-- Filter AST (%ld) ppm sc names: %s\n", events_sc_codes.size(), concat_set_in_order(events_sc_names).c_str());
 	}
 
-	// Cleanup JSON formatters
-	delete default_formatter;
-	delete process_formatter;
-	delete net_formatter;
+	open_engine(inspector, events_sc_codes);
+
+	std::cout << "-- Start capture" << std::endl;
+
+	inspector.start_capture();
+
+	std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+	uint64_t num_events = 0;
+	while(!g_interrupted && num_events < max_events)
+	{
+		dump(inspector);
+		num_events++;
+	}
+	std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
+	const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - begin).count();
+
+	inspector.stop_capture();
+
+	std::cout << "-- Stop capture" << std::endl;
+	std::cout << "Retrieved events: " << std::to_string(num_events) << std::endl;
+	std::cout << "Time spent: " << duration << "ms" << std::endl;
+	if (duration > 0)
+	{
+		std::cout << "Events/ms: " << num_events / (long double)duration << std::endl;
+	}
 
 	return 0;
 }
@@ -313,12 +409,18 @@ sinsp_evt* get_event(sinsp& inspector, std::function<void(const std::string&)> h
 
 	int32_t res = inspector.next(&ev);
 
-	if(res == SCAP_SUCCESS)
+	if (res == SCAP_SUCCESS)
 	{
 		return ev;
 	}
+	if (res == SCAP_EOF)
+	{
+		std::cout << "-- EOF" << std::endl;
+		g_interrupted = true;
+		return nullptr;
+	}
 
-	if(res != SCAP_TIMEOUT)
+	if(res != SCAP_TIMEOUT && res != SCAP_FILTERED_EVENT)
 	{
 		handle_error(inspector.getlasterr());
 		std::this_thread::sleep_for(std::chrono::seconds(g_backoff_timeout_secs));
@@ -394,7 +496,7 @@ void plaintext_dump(sinsp& inspector)
 
 			cout << "[PPID=" << parent_pid << "]:"
 			     << "[PID=" << thread->m_pid << "]:"
-			     << "[TYPE=" << get_event_type_name(ev->get_type()) << "]:"
+			     << "[TYPE=" << get_event_type_name(inspector, ev) << "]:"
 			     << "[EXE=" << thread->get_exepath() << "]:"
 			     << "[CMD=" << cmdline << "]"
 			     << endl;
@@ -414,9 +516,9 @@ void json_dump_init(sinsp& inspector)
 		dump = json_dump;
 		inspector.set_buffer_format(sinsp_evt::PF_JSON);
 		// Initialize JSON formatters
-		default_formatter = new sinsp_evt_formatter(&inspector, DEFAULT_OUTPUT_STR);
-		process_formatter = new sinsp_evt_formatter(&inspector, PROCESS_DEFAULTS);
-		net_formatter = new sinsp_evt_formatter(&inspector, PROCESS_DEFAULTS " %fd.name");
+		default_formatter.reset(new sinsp_evt_formatter(&inspector, DEFAULT_OUTPUT_STR));
+		process_formatter.reset(new sinsp_evt_formatter(&inspector, PROCESS_DEFAULTS));
+		net_formatter.reset(new sinsp_evt_formatter(&inspector, PROCESS_DEFAULTS " %fd.name"));
 		json_dump_init_success = true;
 	}
 }
@@ -425,9 +527,9 @@ void json_dump_reinit_evt_formatter(sinsp& inspector)
 {
 	if (!output_fields_json.empty() && json_dump_init_success)
 	{
-		default_formatter = new sinsp_evt_formatter(&inspector, output_fields_json);
-		process_formatter = new sinsp_evt_formatter(&inspector, output_fields_json);
-		net_formatter = new sinsp_evt_formatter(&inspector, output_fields_json);
+		default_formatter.reset(new sinsp_evt_formatter(&inspector, output_fields_json));
+		process_formatter.reset(new sinsp_evt_formatter(&inspector, output_fields_json));
+		net_formatter.reset(new sinsp_evt_formatter(&inspector, output_fields_json));
 	}
 }
 
