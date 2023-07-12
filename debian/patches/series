@@ -1,1 +1,2 @@
 specify-curl-library-correctly.patch
+use-shared-libelf.patch
