@@ -2,7 +2,7 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
 ===================================================================
 --- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
 +++ falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
-@@ -199,7 +199,7 @@ add_library(sinsp STATIC ${SINSP_SOURCES
+@@ -197,7 +197,7 @@ set_sinsp_target_properties(sinsp)
  
  set(SINSP_LIBRARIES
  	scap
@@ -10,4 +10,4 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
 +	-lcurl
  	"${JSONCPP_LIB}"
  	"${CARES_LIB}"
- 	"${RE2_LIB}")
+ 	"${RE2_LIB}"
