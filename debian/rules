@@ -35,7 +35,7 @@ override_dh_auto_install-indep:
 
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 override_dh_auto_test:
-	cd obj-$(DEB_HOST_GNU_TYPE)/libsinsp/test && ./unit-test-libsinsp
+	$(MAKE) -C obj-$(DEB_HOST_GNU_TYPE) run-unit-tests
 endif
 
 # Everything is small. Compressing creates extra work for little benefit, so I
