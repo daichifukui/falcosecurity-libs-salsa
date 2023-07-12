@@ -49,7 +49,6 @@ License: MIT
 
 Files: userspace/libsinsp/third-party/tinydir.h
 Copyright:
- 2013-2019
  2013-2019 Cong Xu
  2013-2019 Lautis Sun
  2013-2019 Baudouin Feildel
