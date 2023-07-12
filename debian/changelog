@@ -1,4 +1,4 @@
-falcosecurity-libs (0.11.3-1) UNRELEASED; urgency=medium
+falcosecurity-libs (0.11.3+repack-1) UNRELEASED; urgency=medium
 
   * New upstream release (Closes: #1034881)
 

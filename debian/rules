@@ -6,6 +6,8 @@
 
 include /usr/share/dpkg/pkg-info.mk
 
+DEB_VERSION_UPSTREAM := $(patsubst %+repack,%,$(DEB_VERSION_UPSTREAM))
+
 # Increase hardening to maximum, considering attack surface
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
