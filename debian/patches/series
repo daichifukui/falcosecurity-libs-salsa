@@ -1,2 +1,3 @@
 specify-curl-library-correctly.patch
 use-shared-libelf.patch
+fix-library-install-path.patch
