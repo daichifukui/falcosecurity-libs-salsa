@@ -29,12 +29,15 @@ struct iovec {
 };
 #endif
 
+#define SCAP_HANDLE_T struct savefile_engine
 #include "savefile.h"
 #include "scap.h"
 #include "scap-int.h"
 #include "scap_savefile.h"
 #include "scap_reader.h"
 #include "../noop/noop.h"
+
+#include "strlcpy.h"
 
 //
 // Read the section header block
@@ -104,6 +107,7 @@ static int32_t scap_read_proclist(scap_reader_t* r, uint32_t block_length, uint3
 		tinfo.sid = -1;
 		tinfo.vpgid = -1;
 		tinfo.clone_ts = 0;
+		tinfo.pidns_init_start_ts = 0;
 		tinfo.tty = 0;
 		tinfo.exepath[0] = 0;
 		tinfo.loginuid = -1;
@@ -111,6 +115,10 @@ static int32_t scap_read_proclist(scap_reader_t* r, uint32_t block_length, uint3
 		tinfo.cap_inheritable = 0;
 		tinfo.cap_permitted = 0;
 		tinfo.cap_effective = 0;
+		tinfo.exe_upper_layer = false;
+		tinfo.exe_ino = 0;
+		tinfo.exe_ino_ctime = 0;
+		tinfo.exe_ino_mtime = 0;
 
 		//
 		// len
@@ -559,6 +567,58 @@ static int32_t scap_read_proclist(scap_reader_t* r, uint32_t block_length, uint3
 		//    ...
 		// }
 
+		// In 0.10.x libs tag, 2 fields were added to the scap file producer,
+		// written in the middle of the proclist entry, breaking forward compatibility
+		// for old scap file readers.
+		// Detect this hacky behavior, and manage it.
+		// Added fields:
+		// * exe_upper_layer
+		// * exe_ino
+		// * exe_ino_ctime
+		// * exe_ino_mtime
+		// * pidns_init_start_ts (in the middle)
+		// * tty (in the middle)
+		// So, to check if we need to enable the "pre-0.10.x hack",
+		// we need to check if remaining data to be read is <= than
+		// sum of sizes for fields existent in libs < 0.10.x, ie:
+		// * loginuid (4B)
+		// * exe_writable (1B)
+		// * cap_inheritable (8B)
+		// * cap_permitted (8B)
+		// * cap_effective (8B)
+		// TOTAL: 29B
+		bool pre_0_10_0 = false;
+		if (sub_len - subreadsize <= 29)
+		{
+			pre_0_10_0 = true;
+		}
+
+		if (!pre_0_10_0)
+		{
+			// Ok we are in libs >= 0.10.x; read the fields that
+			// were added interleaved in libs 0.10.0
+
+			//
+			// pidns_init_start_ts
+			//
+			if(sub_len && (subreadsize + sizeof(uint64_t)) <= sub_len)
+			{
+				readsize = r->read(r, &(tinfo.pidns_init_start_ts), sizeof(uint64_t));
+				CHECK_READ_SIZE_ERR(readsize, sizeof(uint64_t), error);
+				subreadsize += readsize;
+			}
+
+			//
+			// tty
+			//
+			if(sub_len && (subreadsize + sizeof(int32_t)) <= sub_len)
+			{
+				readsize = r->read(r, &(tinfo.tty), sizeof(int32_t));
+				CHECK_READ_SIZE_ERR(readsize, sizeof(int32_t), error);
+				subreadsize += readsize;
+			}
+		}
+
 		//
 		// loginuid
 		//
@@ -603,6 +663,38 @@ static int32_t scap_read_proclist(scap_reader_t* r, uint32_t block_length, uint3
 			subreadsize += readsize;
 		}
 
+		// exe_upper_layer
+		if(sub_len && (subreadsize + sizeof(uint8_t)) <= sub_len)
+		{
+			readsize = r->read(r, &(tinfo.exe_upper_layer), sizeof(uint8_t));
+			CHECK_READ_SIZE_ERR(readsize, sizeof(uint8_t), error);
+			subreadsize += readsize;
+		}
+
+		// exe_ino
+		if(sub_len && (subreadsize + sizeof(uint64_t)) <= sub_len)
+		{
+			readsize = r->read(r, &(tinfo.exe_ino), sizeof(uint64_t));
+			CHECK_READ_SIZE_ERR(readsize, sizeof(uint64_t), error);
+			subreadsize += readsize;
+		}
+
+		// exe_ino_ctime
+		if(sub_len && (subreadsize + sizeof(uint64_t)) <= sub_len)
+		{
+			readsize = r->read(r, &(tinfo.exe_ino_ctime), sizeof(uint64_t));
+			CHECK_READ_SIZE_ERR(readsize, sizeof(uint64_t), error);
+			subreadsize += readsize;
+		}
+
+		// exe_ino_mtime
+		if(sub_len && (subreadsize + sizeof(uint64_t)) <= sub_len)
+		{
+			readsize = r->read(r, &(tinfo.exe_ino_mtime), sizeof(uint64_t));
+			CHECK_READ_SIZE_ERR(readsize, sizeof(uint64_t), error);
+			subreadsize += readsize;
+		}
+
 		//
 		// All parsed. Add the entry to the table, or fire the notification callback
 		//
@@ -632,8 +724,7 @@ static int32_t scap_read_proclist(scap_reader_t* r, uint32_t block_length, uint3
 		else
 		{
 			proclist->m_proc_callback(
-				proclist->m_proc_callback_context,
-				proclist->m_main_handle, tinfo.tid, &tinfo, NULL);
+				proclist->m_proc_callback_context, tinfo.tid, &tinfo, NULL);
 		}
 
 		if(sub_len && subreadsize != sub_len)
@@ -1110,12 +1201,15 @@ static int32_t scap_read_userlist(scap_reader_t* r, uint32_t block_length, uint3
 			scap_userinfo* puser;
 
 			(*userlist_p)->nusers++;
-			(*userlist_p)->users = (scap_userinfo*)realloc((*userlist_p)->users, (*userlist_p)->nusers * sizeof(scap_userinfo));
-			if((*userlist_p)->users == NULL)
+			scap_userinfo *new_userlist = (scap_userinfo*)realloc((*userlist_p)->users, (*userlist_p)->nusers * sizeof(scap_userinfo));
+			if(new_userlist == NULL)
 			{
+				free((*userlist_p)->users);
+				(*userlist_p)->users = NULL;
 				snprintf(error, SCAP_LASTERR_SIZE, "memory allocation error in scap_read_userlist(1)");
 				return SCAP_FAILURE;
 			}
+			(*userlist_p)->users = new_userlist;
 
 			puser = &(*userlist_p)->users[(*userlist_p)->nusers -1];
 
@@ -1215,12 +1309,15 @@ static int32_t scap_read_userlist(scap_reader_t* r, uint32_t block_length, uint3
 			scap_groupinfo* pgroup;
 
 			(*userlist_p)->ngroups++;
-			(*userlist_p)->groups = (scap_groupinfo*)realloc((*userlist_p)->groups, (*userlist_p)->ngroups * sizeof(scap_groupinfo));
-			if((*userlist_p)->groups == NULL)
+			scap_groupinfo *new_grouplist = (scap_groupinfo*)realloc((*userlist_p)->groups, (*userlist_p)->ngroups * sizeof(scap_groupinfo));
+			if(new_grouplist == NULL)
 			{
+				free((*userlist_p)->groups);
+				(*userlist_p)->groups = NULL;
 				snprintf(error, SCAP_LASTERR_SIZE, "memory allocation error in scap_read_userlist(2)");
 				return SCAP_FAILURE;
 			}
+			(*userlist_p)->groups = new_grouplist;
 
 			pgroup = &(*userlist_p)->groups[(*userlist_p)->ngroups -1];
 
@@ -1586,8 +1683,7 @@ static int32_t scap_read_fdlist(scap_reader_t* r, uint32_t block_length, uint32_
 			ASSERT(tinfo == NULL);
 
 			proclist->m_proc_callback(
-				proclist->m_proc_callback_context,
-				proclist->m_main_handle, tid, NULL, &fdi);
+				proclist->m_proc_callback_context, tid, NULL, &fdi);
 		}
 	}
 
@@ -1904,6 +2000,8 @@ static int32_t next(struct scap_engine_handle engine, scap_evt **pevent, uint16_
 			// Try to allocate a buffer large enough
 			char *tmp = realloc(handle->m_reader_evt_buf, readlen);
 			if (!tmp) {
+				free(handle->m_reader_evt_buf);
+				handle->m_reader_evt_buf = NULL;
 				snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "event block length %u greater than read buffer size %zu",
 					 readlen,
 					 handle->m_reader_evt_buf_size);
@@ -2027,11 +2125,6 @@ void scap_savefile_fseek(struct scap_engine_handle engine, uint64_t off)
 {
 	scap_reader_t* reader = engine.m_handle->m_reader;
 	reader->seek(reader, off, SEEK_SET);
-}
-
-static bool match(struct scap_open_args* oargs)
-{
-	return strncmp(oargs->engine_name, SAVEFILE_ENGINE, SAVEFILE_ENGINE_LEN) == 0;
 }
 
 static struct savefile_engine* alloc_handle(struct scap* main_handle, char* lasterr_ptr)
@@ -2182,7 +2275,7 @@ static int32_t scap_savefile_restart_capture(scap_t* handle)
 	{
 		char error[SCAP_LASTERR_SIZE];
 		snprintf(error, SCAP_LASTERR_SIZE, "could not restart capture: %s", scap_getlasterr(handle));
-		strncpy(handle->m_lasterr, error, SCAP_LASTERR_SIZE);
+		strlcpy(handle->m_lasterr, error, SCAP_LASTERR_SIZE);
 	}
 	return res;
 }
@@ -2211,7 +2304,6 @@ struct scap_vtable scap_savefile_engine = {
 	.mode = SCAP_MODE_CAPTURE,
 	.savefile_ops = &savefile_ops,
 
-	.match = match,
 	.alloc_handle = alloc_handle,
 	.init = init,
 	.free_handle = free_handle,
@@ -2221,6 +2313,7 @@ struct scap_vtable scap_savefile_engine = {
 	.stop_capture = noop_stop_capture,
 	.configure = noop_configure,
 	.get_stats = noop_get_stats,
+	.get_stats_v2 = noop_get_stats_v2,
 	.get_n_tracepoint_hit = noop_get_n_tracepoint_hit,
 	.get_n_devs = noop_get_n_devs,
 	.get_max_buf_used = noop_get_max_buf_used,
@@ -2228,4 +2321,6 @@ struct scap_vtable scap_savefile_engine = {
 	.get_vpid = noop_get_vxid,
 	.get_vtid = noop_get_vxid,
 	.getpid_global = noop_getpid_global,
+	.get_api_version = NULL,
+	.get_schema_version = NULL,
 };

@@ -32,6 +32,13 @@ template<> sinsp_fdinfo_t::sinsp_fdinfo()
 	m_flags = FLAGS_NONE;
 	m_callbacks = NULL;
 	m_usrstate = NULL;
+	m_name = "";
+	m_name_raw = "";
+	m_oldname = "";
+	m_dev = 0;
+	m_mount_id = 0;
+	m_ino = 0;
+	m_openflags = 0;
 }
 
 template<> void sinsp_fdinfo_t::reset()
@@ -41,9 +48,16 @@ template<> void sinsp_fdinfo_t::reset()
 	delete(m_callbacks);
 	m_callbacks = NULL;
 	m_usrstate = NULL;
+	m_name = "";
+	m_name_raw = "";
+	m_oldname = "";
+	m_dev = 0;
+	m_mount_id = 0;
+	m_ino = 0;
+	m_openflags = 0;
 }
 
-template<> string* sinsp_fdinfo_t::tostring()
+template<> std::string* sinsp_fdinfo_t::tostring()
 {
 	return &m_name;
 }
@@ -139,9 +153,9 @@ template<> char* sinsp_fdinfo_t::get_typestring()
 	}
 }
 
-template<> string sinsp_fdinfo_t::tostring_clean()
+template<> std::string sinsp_fdinfo_t::tostring_clean()
 {
-	string m_tstr = m_name;
+	std::string m_tstr = m_name;
 	sanitize_string(m_tstr);
 
 	return m_tstr;
@@ -271,7 +285,7 @@ template<> void sinsp_fdinfo_t::register_event_callback(sinsp_pd_callback_type e
 
 template<> void sinsp_fdinfo_t::unregister_event_callback(sinsp_pd_callback_type etype, sinsp_protodecoder* dec)
 {
-	vector<sinsp_protodecoder*>::iterator it;
+	std::vector<sinsp_protodecoder*>::iterator it;
 
 	if(m_callbacks == NULL)
 	{
@@ -343,7 +357,7 @@ sinsp_fdinfo_t* sinsp_fdtable::add(int64_t fd, sinsp_fdinfo_t* fdinfo)
 #ifdef GATHER_INTERNAL_STATS
 			m_inspector->m_stats.m_n_added_fds++;
 #endif
-			pair<unordered_map<int64_t, sinsp_fdinfo_t>::iterator, bool> insert_res = m_table.emplace(fd, *fdinfo);
+			std::pair<std::unordered_map<int64_t, sinsp_fdinfo_t>::iterator, bool> insert_res = m_table.emplace(fd, *fdinfo);
 			return &(insert_res.first->second);
 		}
 		else
@@ -394,7 +408,7 @@ sinsp_fdinfo_t* sinsp_fdtable::add(int64_t fd, sinsp_fdinfo_t* fdinfo)
 
 void sinsp_fdtable::erase(int64_t fd)
 {
-	unordered_map<int64_t, sinsp_fdinfo_t>::iterator fdit = m_table.find(fd);
+	std::unordered_map<int64_t, sinsp_fdinfo_t>::iterator fdit = m_table.find(fd);
 
 	if(fd == m_last_accessed_fd)
 	{
@@ -443,7 +457,7 @@ void sinsp_fdtable::lookup_device(sinsp_fdinfo_t* fdi, uint64_t fd)
 {
 #ifdef HAS_CAPTURE
 #ifndef _WIN32
-	if(m_inspector->is_capture())
+	if(m_inspector->is_offline() || (m_inspector->is_plugin() && !m_inspector->is_syscall_plugin()))
 	{
 		return;
 	}

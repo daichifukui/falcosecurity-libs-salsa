@@ -1,6 +1,6 @@
 #include <helpers/interfaces/fixed_size_event.h>
-#include <helpers/interfaces/attached_programs.h>
 #include <driver/systype_compat.h>
+#include <helpers/interfaces/attached_programs.h>
 
 /* From linux tree: /include/trace/events/sched.h
  * TP_PROTO(struct task_struct *p)
@@ -9,7 +9,7 @@ SEC("tp_btf/sched_process_exit")
 int BPF_PROG(sched_proc_exit,
 	     struct task_struct *task)
 {
-	if(!attached_programs__capture_enabled())
+	if(sampling_logic(ctx, PPME_PROCEXIT_1_E, TRACEPOINT))
 	{
 		return 0;
 	}
@@ -24,12 +24,12 @@ int BPF_PROG(sched_proc_exit,
 	}
 
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, PROC_EXIT_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, PROC_EXIT_SIZE, PPME_PROCEXIT_1_E))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_PROCEXIT_1_E, PROC_EXIT_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 

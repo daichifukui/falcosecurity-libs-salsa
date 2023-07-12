@@ -28,15 +28,26 @@ limitations under the License.
 #include "scap.h"
 #include "scap-int.h"
 
-#include "../common/strlcpy.h"
+#include "strlcpy.h"
 
 //
 // Get the event info table
 //
 const struct ppm_event_info* scap_get_event_info_table()
 {
-	ASSERT(validate_info_table_size());
 	return g_event_info;
+}
+
+enum ppm_event_category scap_get_syscall_category_from_event(ppm_event_code ev)
+{
+	ASSERT(ev < PPM_EVENT_MAX);
+	return g_event_info[ev].category & (EC_SYSCALL -1);
+}
+
+enum ppm_event_category scap_get_event_category_from_event(ppm_event_code ev)
+{
+	ASSERT(ev < PPM_EVENT_MAX);
+	return g_event_info[ev].category & ~(EC_SYSCALL -1);
 }
 
 uint32_t scap_event_getlen(scap_evt* e)
@@ -47,11 +58,6 @@ uint32_t scap_event_getlen(scap_evt* e)
 uint64_t scap_event_get_num(scap_t* handle)
 {
 	return handle->m_evtcnt;
-}
-
-void scap_event_reset_count(scap_t* handle)
-{
-	handle->m_evtcnt = 0;
 }
 
 uint64_t scap_event_get_ts(scap_evt* e)
@@ -135,7 +141,7 @@ static inline int32_t scap_buffer_can_fit(struct scap_sized_buffer buf, size_t l
 	return (buf.size >= len);
 }
 
-int32_t scap_event_encode_params(struct scap_sized_buffer event_buf, size_t *event_size, char *error, enum ppm_event_type event_type, uint32_t n, ...)
+int32_t scap_event_encode_params(struct scap_sized_buffer event_buf, size_t *event_size, char *error, ppm_event_code event_type, uint32_t n, ...)
 {
     va_list args;
     va_start(args, n);
@@ -145,7 +151,7 @@ int32_t scap_event_encode_params(struct scap_sized_buffer event_buf, size_t *eve
 	return ret;
 }
 
-int32_t scap_event_encode_params_v(const struct scap_sized_buffer event_buf, size_t *event_size, char *error, enum ppm_event_type event_type, uint32_t n, va_list args)
+int32_t scap_event_encode_params_v(const struct scap_sized_buffer event_buf, size_t *event_size, char *error, ppm_event_code event_type, uint32_t n, va_list args)
 {
 	scap_evt *event = NULL;
 

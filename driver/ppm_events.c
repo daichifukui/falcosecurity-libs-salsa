@@ -37,7 +37,6 @@ or GPL2.txt for full copies of the license.
 #endif
 #else // UDIG
 #define _GNU_SOURCE
-#ifndef WDIG
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,15 +65,6 @@ or GPL2.txt for full copies of the license.
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <errno.h>
-#else /* WDIG */
-#include "stdint.h"
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <afunix.h>
-#include "portal.h"
-
-#pragma warning(disable : 4996)
-#endif /* WDIG */
 
 #include "udig_capture.h"
 #include "ppm_ringbuffer.h"
@@ -382,7 +372,7 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 	struct sockaddr_storage peer_address;
 	u16 sport, dport;
 	u16 min_port = 0, max_port = 0;
-	u32 dynamic_snaplen = 2000;
+	u32 dynamic_snaplen = SNAPLEN_EXTENDED;
 
 	if (args->consumer->snaplen > dynamic_snaplen) {
 		/*
@@ -399,7 +389,7 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 
 		if (f.file && f.file->f_inode) {
 			if (f.file->f_inode->i_rdev == PPM_NULL_RDEV) {
-				res = RW_SNAPLEN_EVENT;
+				res = SNAPLEN_TRACERS_ENABLED;
 				fdput(f);
 				return res;
 			}
@@ -422,7 +412,7 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 		if (file && file->f_path.dentry && file->f_path.dentry->d_inode) {
 			if (file->f_path.dentry->d_inode->i_rdev == PPM_NULL_RDEV) {
 #endif
-				res = RW_SNAPLEN_EVENT;
+				res = SNAPLEN_TRACERS_ENABLED;
 				fput(file);
 				return res;
 			}
@@ -453,18 +443,12 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 
 	/* Try to get the source and destination port */
 	if (args->event_type == PPME_SOCKET_SENDTO_X) {
-		unsigned long syscall_args[6] = {};
 		unsigned long val;
 		struct sockaddr __user * usrsockaddr;
 		/*
 		 * Get the address
 		 */
-		if (!args->is_socketcall) {
-			ppm_syscall_get_arguments(current, args->regs, syscall_args);
-			val = syscall_args[4];
-		} else {
-			val = args->socketcall_args[4];
-		}
+		val = args->args[4];
 
 		usrsockaddr = (struct sockaddr __user *)val;
 
@@ -477,13 +461,7 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 			/*
 			 * Get the address len
 			 */
-			if (!args->is_socketcall) {
-				ppm_syscall_get_arguments(current, args->regs, syscall_args);
-				val = syscall_args[5];
-			} else {
-				val = args->socketcall_args[5];
-			}
-
+			val = args->args[5];
 			if (val != 0) {
 				/*
 				 * Copy the address
@@ -497,7 +475,6 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 			}
 		}
 	} else if (args->event_type == PPME_SOCKET_SENDMSG_X) {
-		unsigned long syscall_args[6] = {};
 		unsigned long val;
 		struct sockaddr __user * usrsockaddr;
 		int addrlen;
@@ -510,12 +487,7 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 		struct msghdr mh;
 #endif
 
-		if (!args->is_socketcall) {
-			ppm_syscall_get_arguments(current, args->regs, syscall_args);
-			val = syscall_args[1];
-		} else {
-			val = args->socketcall_args[1];
-		}
+		val = args->args[1];
 
 #ifdef CONFIG_COMPAT
 		if (!args->compat) {
@@ -585,7 +557,7 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 		 * an increased snaplen for the port in question.
 		 */
 		sockfd_put(sock);
-		return RW_MAX_FULLCAPTURE_PORT_SNAPLEN;
+		return SNAPLEN_FULLCAPTURE_PORT;
 	} else if (sport == PPM_PORT_MYSQL || dport == PPM_PORT_MYSQL) {
 		if (lookahead_size >= 5) {
 			if (buf[0] == 3 || buf[1] == 3 || buf[2] == 3 || buf[3] == 3 || buf[4] == 3) {
@@ -651,6 +623,34 @@ done:
 }
 #endif // UDIG
 
+int push_empty_param(struct event_filler_arguments *args)
+{
+	u16 *psize = (u16 *)(args->buffer + args->curarg * sizeof(u16));
+
+	if (unlikely(args->curarg >= args->nargs))
+	{
+#ifndef UDIG
+		pr_err("(%u)val_to_ring: too many arguments for event #%u, type=%u, curarg=%u, nargs=%u tid:%u\n",
+			smp_processor_id(),
+			args->nevents,
+			(u32)args->event_type,
+			args->curarg,
+			args->nargs,
+			current->pid);
+		memory_dump(args->buffer - sizeof(struct ppm_evt_hdr), 32);
+#endif
+		ASSERT(0);
+		return PPM_FAILURE_BUG;
+	}
+
+	/* We push 0 in the length array */
+	*psize = 0;
+
+	/* We increment the current argument */
+	args->curarg++;
+	return PPM_SUCCESS;
+}
+
 /*
  * NOTES:
  * - val_len is ignored for everything other than PT_BYTEBUF.
@@ -694,7 +694,7 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 			return PPM_FAILURE_BUG;
 		}
 
-#if defined(UDIG) && !defined(WDIG)
+#if defined(UDIG)
 		dyn_params = (const struct ppm_param_info *)patch_pointer((uint8_t*)param_info->info);
 #else
 		dyn_params = (const struct ppm_param_info *)param_info->info;
@@ -726,10 +726,6 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 			break;
 		}
 
-#ifdef WDIG // strlcpy does not exist on Windows, where in any case we only have 
-			// userlevel capture, so we default to ppm_strncpy_from_user
-		fromuser = true;
-#endif
 
 		if(fromuser)
 		{
@@ -1071,11 +1067,7 @@ u16 pack_addr(struct sockaddr *usrsockaddr,
 {
 	u32 ip;
 	u16 port;
-#ifdef WDIG
-	ADDRESS_FAMILY family = usrsockaddr->sa_family;
-#else
 	sa_family_t family = usrsockaddr->sa_family;
-#endif
 	struct sockaddr_in *usrsockaddr_in;
 	struct sockaddr_in6 *usrsockaddr_in6;
 	struct sockaddr_un *usrsockaddr_un;
@@ -1177,11 +1169,7 @@ u16 fd_to_socktuple(int fd,
 	u16 targetbufsize)
 {
 	int err = 0;
-#ifdef WDIG
-	ADDRESS_FAMILY family;
-#else
 	sa_family_t family;
-#endif
 	u32 sip;
 	u32 dip;
 	u8 *sip6;
@@ -1270,9 +1258,28 @@ u16 fd_to_socktuple(int fd,
 			 */
 			usrsockaddr_in = (struct sockaddr_in *)usrsockaddr;
 
-			if (is_inbound) {
-				sip = usrsockaddr_in->sin_addr.s_addr;
-				sport = ntohs(usrsockaddr_in->sin_port);
+			if (is_inbound)
+			{
+				/* To take peer address info we try to use the kernel where possible.
+				 * TCP allows us to obtain the right information, while the kernel doesn't fill
+				 * `sk->__sk_common.skc_daddr` for UDP connection.
+				 * Instead of having a custom logic for each protocol we try to read from
+				 * kernel structs and if we don't find valid data we fallback to userspace
+				 * structs.
+				 */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 13, 0)
+				sport = ntohs(sock->sk->__sk_common.skc_dport);
+				if(sport != 0)
+				{
+					/* We can read from the kernel */
+					sip = sock->sk->__sk_common.skc_daddr;
+				}
+				else
+#endif
+				{
+					sip = usrsockaddr_in->sin_addr.s_addr;
+					sport = ntohs(usrsockaddr_in->sin_port);
+				}
 				dip = ((struct sockaddr_in *) &sock_address)->sin_addr.s_addr;
 				dport = ntohs(((struct sockaddr_in *) &sock_address)->sin_port);
 			} else {
@@ -1322,9 +1329,22 @@ u16 fd_to_socktuple(int fd,
 			 */
 			usrsockaddr_in6 = (struct sockaddr_in6 *)usrsockaddr;
 
-			if (is_inbound) {
-				sip6 = usrsockaddr_in6->sin6_addr.s6_addr;
-				sport = ntohs(usrsockaddr_in6->sin6_port);
+			if (is_inbound)
+			{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 13, 0)
+				sport = ntohs(sock->sk->__sk_common.skc_dport);
+				if(sport != 0)
+				{
+					/* We can read from the kernel */
+					sip6 = sock->sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8;
+				}
+				else
+#endif
+				{
+					/* Fallback to userspace struct */
+					sip6 = usrsockaddr_in6->sin6_addr.s6_addr;
+					sport = ntohs(usrsockaddr_in6->sin6_port);
+				}
 				dip6 = ((struct sockaddr_in6 *) &sock_address)->sin6_addr.s6_addr;
 				dport = ntohs(((struct sockaddr_in6 *) &sock_address)->sin6_port);
 			} else {
@@ -1447,7 +1467,6 @@ int addr_to_kernel(void __user *uaddr, int ulen, struct sockaddr *kaddr)
  * Parses the list of buffers of a xreadv or xwritev call, and pushes the size
  * (and optionally the data) to the ring.
  */
-#ifndef WDIG
 int32_t parse_readv_writev_bufs(struct event_filler_arguments *args, const struct iovec __user *iovsrc, unsigned long iovcnt, int64_t retval, int flags)
 {
 	int32_t res;
@@ -1458,7 +1477,6 @@ int32_t parse_readv_writev_bufs(struct event_filler_arguments *args, const struc
 	unsigned long bufsize;
 	char *targetbuf = args->str_storage;
 	u32 targetbuflen = STR_STORAGE_SIZE;
-	unsigned long syscall_args[6] = {};
 	unsigned long val;
 	u32 notcopied_len;
 	size_t tocopy_len;
@@ -1507,14 +1525,15 @@ int32_t parse_readv_writev_bufs(struct event_filler_arguments *args, const struc
 			/*
 			 * Retrieve the FD. It will be used for dynamic snaplen calculation.
 			 */
-			if (!args->is_socketcall) {
-				ppm_syscall_get_arguments(current, args->regs, syscall_args);
-				val = syscall_args[0];
-			}
-#ifndef UDIG
-			else
-				val = args->socketcall_args[0];
-#endif
+#ifdef UDIG
+		{
+			unsigned long syscall_args[6] = {};
+			ppm_syscall_get_arguments(current, args->regs, syscall_args);
+			val = syscall_args[0];
+		}
+#else
+			val = args->args[0];
+#endif			
 			args->fd = (int)val;
 
 			/*
@@ -1599,7 +1618,6 @@ int32_t compat_parse_readv_writev_bufs(struct event_filler_arguments *args, cons
 	unsigned long bufsize;
 	char *targetbuf = args->str_storage;
 	u32 targetbuflen = STR_STORAGE_SIZE;
-	unsigned long syscall_args[6] = {};
 	unsigned long val;
 	u32 notcopied_len;
 	compat_size_t tocopy_len;
@@ -1648,11 +1666,7 @@ int32_t compat_parse_readv_writev_bufs(struct event_filler_arguments *args, cons
 			/*
 			 * Retrieve the FD. It will be used for dynamic snaplen calculation.
 			 */
-			if (!args->is_socketcall) {
-				ppm_syscall_get_arguments(current, args->regs, syscall_args);
-				val = syscall_args[0];
-			} else
-				val = args->socketcall_args[0];
+			val = args->args[0];
 			args->fd = (int)val;
 
 			/*
@@ -1721,7 +1735,6 @@ int32_t compat_parse_readv_writev_bufs(struct event_filler_arguments *args, cons
 }
 #endif /* CONFIG_COMPAT */
 #endif /* UDIG */
-#endif /* WDIG */
 
 /*
  * STANDARD FILLERS
@@ -1737,7 +1750,6 @@ int32_t compat_parse_readv_writev_bufs(struct event_filler_arguments *args, cons
 int f_sys_autofill(struct event_filler_arguments *args)
 {
 	int res;
-	syscall_arg_t syscall_args[6] = {0};
 	syscall_arg_t val;
 	u32 j;
 	int64_t retval;
@@ -1747,19 +1759,15 @@ int f_sys_autofill(struct event_filler_arguments *args)
 
 	for (j = 0; j < evinfo->n_autofill_args; j++) {
 		if (evinfo->autofill_args[j].id >= 0) {
-#ifdef _HAS_SOCKETCALL
-			if (args->is_socketcall && evinfo->paramtype == APT_SOCK) {
-				val = args->socketcall_args[evinfo->autofill_args[j].id];
-			} else
+#ifdef UDIG
+		{
+			syscall_arg_t syscall_args[6] = {0};
+			ppm_syscall_get_arguments(current, args->regs, syscall_args);
+			val = syscall_args[evinfo->autofill_args[j].id];
+		}
+#else
+			val = args->args[evinfo->autofill_args[j].id];
 #endif
-			{
-				/*
-				 * Regular argument
-				 */
-				ppm_syscall_get_arguments(current, args->regs, syscall_args);
-				val = syscall_args[evinfo->autofill_args[j].id];
-			}
-
 			res = val_to_ring(args, val, 0, true, 0);
 			if (unlikely(res != PPM_SUCCESS))
 				return res;

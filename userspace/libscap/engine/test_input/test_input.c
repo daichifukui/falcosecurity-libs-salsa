@@ -25,7 +25,6 @@ struct test_input_engine
 {
 	char* m_lasterr;
 	struct scap_test_input_data *m_data;
-	size_t m_event_index;
 };
 
 typedef struct test_input_engine test_input_engine;
@@ -36,7 +35,7 @@ typedef struct test_input_engine test_input_engine;
 
 #include "scap.h"
 #include "scap-int.h"
-#include "../common/strlcpy.h"
+#include "strlcpy.h"
 
 static struct test_input_engine* alloc_handle(scap_t* main_handle, char* lasterr_ptr)
 {
@@ -56,14 +55,15 @@ static int32_t next(struct scap_engine_handle handle, scap_evt** pevent, uint16_
 	test_input_engine *engine = handle.m_handle;
 	scap_test_input_data *data = engine->m_data;
 
-	if (engine->m_event_index >= data->event_count)
+	if (!data->events || data->event_count == 0)
 	{
 		return SCAP_EOF;
 	}
-	
-	*pevent = data->events[engine->m_event_index];
-	engine->m_event_index++;
 
+	*pevent = *(data->events++);
+	data->event_count--;
+	/* All the events are sent by CPU 1 */
+	*pcpuid = 1; 
 	return SCAP_SUCCESS;
 }
 
@@ -114,7 +114,7 @@ static int32_t init(scap_t* main_handle, scap_open_args* oargs)
 
 const struct scap_vtable scap_test_input_engine = {
 	.name = TEST_INPUT_ENGINE,
-	.mode = SCAP_MODE_LIVE,
+	.mode = SCAP_MODE_TEST,
 	.savefile_ops = NULL,
 
 	.alloc_handle = alloc_handle,
@@ -126,6 +126,7 @@ const struct scap_vtable scap_test_input_engine = {
 	.stop_capture = noop_stop_capture,
 	.configure = noop_configure,
 	.get_stats = noop_get_stats,
+	.get_stats_v2 = noop_get_stats_v2,
 	.get_n_tracepoint_hit = noop_get_n_tracepoint_hit,
 	.get_n_devs = noop_get_n_devs,
 	.get_max_buf_used = noop_get_max_buf_used,
@@ -135,4 +136,6 @@ const struct scap_vtable scap_test_input_engine = {
 	.get_vpid = noop_get_vxid,
 	.get_vtid = noop_get_vxid,
 	.getpid_global = noop_getpid_global,
+	.get_api_version = NULL,
+	.get_schema_version = NULL,
 };

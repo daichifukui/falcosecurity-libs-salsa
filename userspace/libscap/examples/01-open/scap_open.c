@@ -21,6 +21,7 @@ limitations under the License.
 #include <scap.h>
 #include <arpa/inet.h>
 #include <sys/time.h>
+#include "strlcpy.h"
 
 #define SYSCALL_NAME_MAX_LEN 40
 #define UNKNOWN_ENGINE "unknown"
@@ -32,36 +33,36 @@ limitations under the License.
 #define SCAP_FILE_OPTION "--scap_file"
 
 /* CONFIGURATIONS */
-#define TP_OPTION "--tp"
 #define PPM_SC_OPTION "--ppm_sc"
 #define NUM_EVENTS_OPTION "--num_events"
 #define EVENT_TYPE_OPTION "--evt_type"
 #define BUFFER_OPTION "--buffer_dim"
 #define SIMPLE_SET_OPTION "--simple_set"
+#define CPUS_FOR_EACH_BUFFER_MODE "--cpus_for_buf"
+#define ALL_AVAILABLE_CPUS_MODE "--available_cpus"
+#define DROP_FAILED "--drop-failed"
 
 /* PRINT */
-#define VALIDATION_OPTION "--validate_syscalls"
 #define PRINT_SYSCALLS_OPTION "--print_syscalls"
 #define PRINT_HELP_OPTION "--help"
 
-extern const struct ppm_syscall_desc g_syscall_info_table[PPM_SC_MAX];
 extern const struct ppm_event_info g_event_info[PPM_EVENT_MAX];
 extern const struct syscall_evt_pair g_syscall_table[SYSCALL_TABLE_SIZE];
 
 /* Engine params */
-struct scap_bpf_engine_params bpf_params = {0};
-struct scap_kmod_engine_params kmod_params = {0};
-struct scap_modern_bpf_engine_params modern_bpf_params = {0};
-struct scap_savefile_engine_params savefile_params = {0};
+static struct scap_bpf_engine_params bpf_params;
+static struct scap_kmod_engine_params kmod_params;
+static struct scap_modern_bpf_engine_params modern_bpf_params;
+static struct scap_savefile_engine_params savefile_params;
 
 /* Configuration variables set through CLI. */
-uint64_t num_events = UINT64_MAX; /* max number of events to catch. */
-int evt_type = -1;		  /* event type to print. */
-bool ppm_sc_is_set = 0;
-bool tp_is_set = 0;
-unsigned long buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM;
+static uint64_t num_events = UINT64_MAX; /* max number of events to catch. */
+static int evt_type = -1;		  /* event type to print. */
+static bool ppm_sc_is_set = 0;
+static unsigned long buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM;
+static bool drop_failed = false;
 
-int simple_set[] = {
+static int simple_set[] = {
 	PPM_SC_ACCEPT,
 	PPM_SC_ACCEPT4,
 	PPM_SC_BIND,
@@ -146,12 +147,14 @@ int simple_set[] = {
 };
 
 /* Generic global variables. */
-scap_open_args oargs = {.engine_name = UNKNOWN_ENGINE};			    /* scap oargs used in `scap_open`. */
-uint64_t g_nevts = 0;							    /* total number of events captured. */
-scap_t* g_h = NULL;							    /* global scap handler. */
-uint16_t* lens16 = NULL;						    /* pointer used to print the length of event params. */
-char* valptr = NULL; /* pointer used to print the value of event params. */ /* pointer used to print the value of event params. */
-struct timeval tval_start, tval_end, tval_result;
+static scap_open_args oargs = {.engine_name = UNKNOWN_ENGINE};			    /* scap oargs used in `scap_open`. */
+static uint64_t g_nevts = 0;							    /* total number of events captured. */
+static scap_t* g_h = NULL;							    /* global scap handler. */
+static uint16_t* lens16 = NULL;						    /* pointer used to print the length of event params. */
+static char* valptr = NULL; /* pointer used to print the value of event params. */ /* pointer used to print the value of event params. */
+static struct timeval tval_start, tval_end, tval_result;
+static unsigned long number_of_timeouts; /* Times in which there were no events in the buffer. */
+static unsigned long number_of_scap_next; /* Times in which the 'scap-next' method is called. */
 
 /*=============================== PRINT SUPPORTED SYSCALLS ===========================*/
 
@@ -167,9 +170,9 @@ void print_sorted_syscalls(char string_vector[SYSCALL_TABLE_SIZE][SYSCALL_NAME_M
 			/* swapping strings if they are not in the lexicographical order */
 			if(strcmp(string_vector[i], string_vector[j]) > 0)
 			{
-				strcpy(temp, string_vector[i]);
-				strcpy(string_vector[i], string_vector[j]);
-				strcpy(string_vector[j], temp);
+				strlcpy(temp, string_vector[i], SYSCALL_NAME_MAX_LEN);
+				strlcpy(string_vector[i], string_vector[j], SYSCALL_NAME_MAX_LEN);
+				strlcpy(string_vector[j], temp, SYSCALL_NAME_MAX_LEN);
 			}
 		}
 	}
@@ -182,180 +185,32 @@ void print_sorted_syscalls(char string_vector[SYSCALL_TABLE_SIZE][SYSCALL_NAME_M
 	printf("Interesting syscalls: %d\n", dim);
 }
 
-void print_UF_NEVER_DROP_syscalls()
+void print_supported_sc()
 {
-	char str[SYSCALL_TABLE_SIZE][SYSCALL_NAME_MAX_LEN];
-	int interesting_syscall = 0;
+	printf("\n------- Print supported ppm_sc: \n");
 
-	for(int ppm_sc = 0; ppm_sc < PPM_SC_MAX; ppm_sc++)
+	// Skip PPM_SC_UNKNOWN
+	for (int i = 1; i < PPM_SC_MAX; i++)
 	{
-		for(int syscall_nr = 0; syscall_nr < SYSCALL_TABLE_SIZE; syscall_nr++)
+		if (scap_get_ppm_sc_name(i)[0] != '\0')
 		{
-			if(g_syscall_table[syscall_nr].ppm_sc != ppm_sc)
+			int native_id = scap_ppm_sc_to_native_id(i);
+			if (native_id != -1)
 			{
-				continue;
+				printf("- PPM_SC > %-25s system_code: (%d) ppm_code: (%d)\n", scap_get_ppm_sc_name(i), native_id, i);
 			}
-
-			if(g_syscall_table[syscall_nr].flags & UF_NEVER_DROP)
+			else
 			{
-				strcpy(str[interesting_syscall++], g_syscall_info_table[ppm_sc].name);
-			}
-		}
-	}
-
-	printf("\n------- Print UF_NEVER_DROP syscalls: \n");
-	print_sorted_syscalls(str, interesting_syscall);
-}
-
-void print_EF_MODIFIES_STATE_syscalls()
-{
-	char str[SYSCALL_TABLE_SIZE][SYSCALL_NAME_MAX_LEN];
-	int interesting_syscall = 0;
-
-	for(int ppm_sc = 0; ppm_sc < PPM_SC_MAX; ppm_sc++)
-	{
-		for(int syscall_nr = 0; syscall_nr < SYSCALL_TABLE_SIZE; syscall_nr++)
-		{
-			if(g_syscall_table[syscall_nr].ppm_sc != ppm_sc)
-			{
-				continue;
-			}
-
-			int enter_event = g_syscall_table[syscall_nr].enter_event_type;
-			if(g_event_info[enter_event].flags & EF_MODIFIES_STATE)
-			{
-				strcpy(str[interesting_syscall++], g_syscall_info_table[ppm_sc].name);
+				printf("- PPM_SC > %-25s ppm_code: (%d)\n", scap_get_ppm_sc_name(i), i);
 			}
 		}
 	}
-
-	printf("\n------- Print EF_MODIFIES_STATE syscalls: \n");
-	print_sorted_syscalls(str, interesting_syscall);
 }
 
-void print_sinsp_modifies_state_syscalls()
-{
-	uint32_t ppm_scs[PPM_SC_MAX];
-	char str[SYSCALL_TABLE_SIZE][SYSCALL_NAME_MAX_LEN];
-	int interesting_syscall = 0;
-
-	scap_get_modifies_state_ppm_sc(ppm_scs);
-
-	for(int ppm_sc = 0; ppm_sc < PPM_SC_MAX; ppm_sc++)
-	{
-		if (!ppm_scs[ppm_sc])
-		{
-			continue;
-		}
-		for(int syscall_nr = 0; syscall_nr < SYSCALL_TABLE_SIZE; syscall_nr++)
-		{
-			if(g_syscall_table[syscall_nr].ppm_sc != ppm_sc)
-			{
-				continue;
-			}
-			strcpy(str[interesting_syscall++], g_syscall_info_table[ppm_sc].name);
-		}
-	}
-
-	printf("\n------- Print 'scap_get_modifies_state_ppm_sc' syscalls: \n");
-	print_sorted_syscalls(str, interesting_syscall);
-}
-
-void print_supported_syscalls()
-{
-	printf("\n------- Print supported syscalls: \n");
-
-	for(int syscall_nr = 0; syscall_nr < SYSCALL_TABLE_SIZE; syscall_nr++)
-	{
-		if(g_syscall_table[syscall_nr].ppm_sc == PPM_SC_UNKNOWN)
-		{
-			continue;
-		}
-		int ppm_code = g_syscall_table[syscall_nr].ppm_sc;
-		printf("- %-25s system_code: (%d) ppm_code: (%d)\n", g_syscall_info_table[ppm_code].name, syscall_nr, ppm_code);
-	}
-}
-
-void print_supported_tracepoints()
-{
-	printf("\n------- Print supported tracepoints: \n");
-
-	for(int j = 0; j < TP_VAL_MAX; j++)
-	{
-		printf("- %-25s tp_code: (%d)\n", tp_names[j], j);
-	}
-}
-
-/// TODO: we need to move this validation outside this example
-
-bool validate_syscalls()
-{
-	enum ppm_syscall_code ppm_syscall_code = 0;
-	bool success = true;
-	/* For every syscall of the system. */
-	for(int syscall_id = 0; syscall_id < SYSCALL_TABLE_SIZE; syscall_id++)
-	{
-
-		ppm_syscall_code = g_syscall_table[syscall_id].ppm_sc;
-		/* If the syscall has `UF_NEVER_DROP` flag we must have its name inside the
-		 * `g_syscall_info_table`.
-		 */
-		if((g_syscall_table[syscall_id].flags & UF_NEVER_DROP) && !g_syscall_info_table[ppm_syscall_code].name)
-		{
-			printf("ERROR: the syscall with real id `%d` has a `UF_NEVER_DROP` syscall in `g_syscall_table` but not a name in the `g_syscall_info_table`.\n", syscall_id);
-			success = false;
-			continue;
-		}
-
-		if(g_syscall_table[syscall_id].enter_event_type == PPME_GENERIC_E)
-		{
-			continue;
-		}
-
-		/* This is an error since it means that a syscall we want to trace is not tracked in our `g_syscall_info_table`.
-		 * We have `EC_UNKNOWN` when we don't have an entry in the `g_syscall_info_table`.
-		 */
-		if(g_syscall_info_table[ppm_syscall_code].category == EC_UNKNOWN)
-		{
-			printf("ERROR: the syscall with ppm code '%d' has an event associated but it is unknown in our `g_syscall_info_table`.\n", ppm_syscall_code);
-			success = false;
-			continue;
-		}
-	}
-
-	if(success)
-	{
-		printf("\n[SUCCESS] Our tables are consistent!\n");
-	}
-	else
-	{
-		printf("\n[FAIL] Our tables are not consistent!\n");
-	}
-	return success;
-}
 
 /*=============================== PRINT SUPPORTED SYSCALLS ===========================*/
 
 /*=============================== SYSCALLS/TRACEPOINTS ===========================*/
-
-void enable_single_tp(int tp)
-{
-	if(tp == -1)
-	{
-		/* In this case we won't have any tracepoint enabled. */
-		tp_is_set = true;
-		return;
-	}
-
-	if(tp < 0 || tp >= TP_VAL_MAX)
-	{
-		fprintf(stderr, "Unexistent tp code: %d. Wrong parameter?\n", tp);
-		print_supported_tracepoints();
-		exit(EXIT_FAILURE);
-	}
-	oargs.tp_of_interest.tp[tp] = true;
-	tp_is_set = true;
-}
 
 void enable_single_ppm_sc(int ppm_sc_code)
 {
@@ -369,30 +224,37 @@ void enable_single_ppm_sc(int ppm_sc_code)
 	if(ppm_sc_code < 0 || ppm_sc_code >= PPM_SC_MAX)
 	{
 		fprintf(stderr, "Unexistent ppm_sc code: %d. Wrong parameter?\n", ppm_sc_code);
-		print_supported_syscalls();
+		print_supported_sc();
+		exit(EXIT_FAILURE);
+	}
+
+	if (scap_get_ppm_sc_name(ppm_sc_code)[0] == '\0')
+	{
+		fprintf(stderr, "Unmapped ppm_sc code: %d. Wrong parameter?\n", ppm_sc_code);
+		print_supported_sc();
 		exit(EXIT_FAILURE);
 	}
 	oargs.ppm_sc_of_interest.ppm_sc[ppm_sc_code] = true;
 	ppm_sc_is_set = true;
 }
 
-void enable_syscalls_and_print()
+void enable_sc_and_print()
 {
-	printf("---------------------- INTERESTING SYSCALLS ----------------------\n");
+	printf("\n---------------------- INTERESTING SYSCALLS ----------------------\n");
 	if(ppm_sc_is_set)
 	{
-		printf("* Syscalls enabled:\n");
+		printf("* sc codes enabled:\n");
 		for(int j = 0; j < PPM_SC_MAX; j++)
 		{
 			if(oargs.ppm_sc_of_interest.ppm_sc[j])
 			{
-				printf("- %s\n", g_syscall_info_table[j].name);
+				printf("- %s\n", scap_get_ppm_sc_name(j));
 			}
 		}
 	}
 	else
 	{
-		printf("* All syscalls are enabled!\n");
+		printf("* All sc codes are enabled!\n");
 		for(int j = 0; j < PPM_SC_MAX; j++)
 		{
 			oargs.ppm_sc_of_interest.ppm_sc[j] = true;
@@ -401,43 +263,12 @@ void enable_syscalls_and_print()
 	printf("------------------------------------------------------------------\n\n");
 }
 
-void enable_tracepoints_and_print()
-{
-	printf("---------------------- ENABLED TRACEPOINTS ----------------------\n");
-	if(tp_is_set)
-	{
-		printf("* Tracepoints enabled:\n");
-		for(int j = 0; j < TP_VAL_MAX; j++)
-		{
-			if(oargs.tp_of_interest.tp[j])
-			{
-				printf("- %s\n", tp_names[j]);
-			}
-		}
-	}
-	else
-	{
-		printf("* All Tracepoints are enabled!\n");
-		for(int j = 0; j < TP_VAL_MAX; j++)
-		{
-			oargs.tp_of_interest.tp[j] = true;
-		}
-	}
-	printf("-----------------------------------------------------------------\n\n");
-}
-
 void enable_simple_set()
 {
-	/* Enable only sys_enter and sys_exit */
-	oargs.tp_of_interest.tp[SYS_ENTER] = true;
-	oargs.tp_of_interest.tp[SYS_EXIT] = true;
-
-	int i = 0;
-	for (i = 0; simple_set[i] != -1; i++)
+	for (int i = 0; simple_set[i] != -1; i++)
 	{
 		oargs.ppm_sc_of_interest.ppm_sc[simple_set[i]] = true;
 	}
-	tp_is_set = true;
 	ppm_sc_is_set = true;
 }
 
@@ -449,7 +280,7 @@ void print_ipv4(int starting_index)
 {
 	char ipv4_string[50];
 	uint8_t* ipv4 = (uint8_t*)(valptr + starting_index);
-	sprintf(ipv4_string, "%d.%d.%d.%d", ipv4[0], ipv4[1], ipv4[2], ipv4[3]);
+	snprintf(ipv4_string, sizeof(ipv4_string), "%d.%d.%d.%d", ipv4[0], ipv4[1], ipv4[2], ipv4[3]);
 	printf("- ipv4: %s\n", ipv4_string);
 }
 
@@ -693,29 +524,30 @@ void print_event(scap_evt* ev)
 
 void print_help()
 {
-	printf("\n----------------------- MENU -----------------------\n");
+	printf("\n------------------------------ MENU ------------------------------\n");
 	printf("------> SCAP SOURCES\n");
 	printf("'%s': enable the kernel module.\n", KMOD_OPTION);
 	printf("'%s <probe_path>': enable the BPF probe.\n", BPF_OPTION);
 	printf("'%s': enable modern BPF probe.\n", MODERN_BPF_OPTION);
 	printf("'%s <file.scap>': read events from scap file.\n", SCAP_FILE_OPTION);
 	printf("\n------> CONFIGURATIONS OPTIONS\n");
-	printf("'%s <tp_code>': enable only requested tracepoint (sys_enter, sys_exit, sched_process_exit, sched_switch, page_fault_user, page_fault_kernel, signal_deliver, sched_process_fork, sched_process_exec). Can be passed multiple times.\n", TP_OPTION);
-	printf("'%s <ppm_sc_code>': enable only requested syscall (this is our internal ppm syscall code not the system syscall code). Can be passed multiple times.\n", PPM_SC_OPTION);
+	printf("'%s <ppm_sc_code>': enable only requested scap code (this is an internal code that wraps both syscalls and tracepoints). Can be passed multiple times.\n", PPM_SC_OPTION);
 	printf("'%s <num_events>': number of events to catch before terminating. (default: UINT64_MAX)\n", NUM_EVENTS_OPTION);
 	printf("'%s <event_type>': every event of this type will be printed to console. (default: -1, no print)\n", EVENT_TYPE_OPTION);
 	printf("'%s <dim>': dimension in bytes of a single per CPU buffer.\n", BUFFER_OPTION);
-	printf("\n------> VALIDATION OPTIONS\n");
-	printf("'%s': validation checks.\n", VALIDATION_OPTION);
+	printf("[MODERN PROBE ONLY, EXPERIMENTAL]\n");
+	printf("'%s <cpus_for_each_buffer>': allocate a ring buffer for every `cpus_for_each_buffer` CPUs.\n", CPUS_FOR_EACH_BUFFER_MODE);
+	printf("'%s': allocate ring buffers for all available CPUs. Default: allocate ring buffers for online CPUs only.\n", ALL_AVAILABLE_CPUS_MODE);
+	printf("'%s': instrument drivers to drop failed syscalls (exit) events.\n", DROP_FAILED);
 	printf("\n------> PRINT OPTIONS\n");
 	printf("'%s': print all supported syscalls with different sources and configurations.\n", PRINT_SYSCALLS_OPTION);
 	printf("'%s': print this menu.\n", PRINT_HELP_OPTION);
-	printf("-----------------------------------------------------\n");
+	printf("\n------------------------------------------------------------------\n\n");
 }
 
 void print_scap_source()
 {
-	printf("\n---------------------- SCAP SOURCE ----------------------\n");
+	printf("\n--------------------------- SCAP SOURCE --------------------------\n");
 	if(strcmp(oargs.engine_name, KMOD_ENGINE) == 0)
 	{
 		printf("* Kernel module.\n");
@@ -727,7 +559,8 @@ void print_scap_source()
 	}
 	else if(strcmp(oargs.engine_name, MODERN_BPF_ENGINE) == 0)
 	{
-		printf("* Modern BPF probe.\n");
+		struct scap_modern_bpf_engine_params* params = oargs.engine_params;
+		printf("* Modern BPF probe, 1 ring buffer every %d CPUs\n", params->cpus_for_each_buffer);
 	}
 	else if(strcmp(oargs.engine_name, SAVEFILE_ENGINE) == 0)
 	{
@@ -740,15 +573,15 @@ void print_scap_source()
 		print_help();
 		exit(EXIT_FAILURE);
 	}
-	printf("-----------------------------------------------------------\n\n");
+	printf("------------------------------------------------------------------\n\n");
 }
 
 void print_configurations()
 {
-	printf("--------------------- CONFIGURATIONS ----------------------\n");
+	printf("\n------------------------- CONFIGURATIONS -------------------------\n");
 	printf("* Print single event type: %d (`-1` means no event to print).\n", evt_type);
 	printf("* Run until '%lu' events are catched.\n", num_events);
-	printf("-----------------------------------------------------------\n\n");
+	printf("------------------------------------------------------------------\n\n");
 }
 
 void print_start_capture()
@@ -811,6 +644,8 @@ void parse_CLI_options(int argc, char** argv)
 			oargs.engine_name = MODERN_BPF_ENGINE;
 			oargs.mode = SCAP_MODE_LIVE;
 			modern_bpf_params.buffer_bytes_dim = buffer_bytes_dim;
+			modern_bpf_params.cpus_for_each_buffer = DEFAULT_CPU_FOR_EACH_BUFFER;
+			modern_bpf_params.allocate_online_only = true;
 			oargs.engine_params = &modern_bpf_params;
 		}
 		if(!strcmp(argv[i], SCAP_FILE_OPTION))
@@ -842,22 +677,12 @@ void parse_CLI_options(int argc, char** argv)
 			bpf_params.buffer_bytes_dim = buffer_bytes_dim;
 			modern_bpf_params.buffer_bytes_dim = buffer_bytes_dim;
 		}
-		if(!strcmp(argv[i], TP_OPTION))
-		{
-			if(!(i + 1 < argc))
-			{
-				print_supported_tracepoints();
-				printf("\nYou need to specify also the number of the tracepoint you are interested in! Bye!\n");
-				exit(EXIT_FAILURE);
-			}
-			enable_single_tp(atoi(argv[++i]));
-		}
 		if(!strcmp(argv[i], PPM_SC_OPTION))
 		{
 			if(!(i + 1 < argc))
 			{
-				print_supported_syscalls();
-				printf("\nYou need to specify also the syscall ppm_sc code! Bye!\n");
+				print_supported_sc();
+				printf("\nYou need to specify also the ppm_sc code! Bye!\n");
 				exit(EXIT_FAILURE);
 			}
 			enable_single_ppm_sc(atoi(argv[++i]));
@@ -884,29 +709,35 @@ void parse_CLI_options(int argc, char** argv)
 		{
 			enable_simple_set();
 		}
+		/* This should be used only with the modern probe */
+		if(!strcmp(argv[i], CPUS_FOR_EACH_BUFFER_MODE))
+		{
+			if(!(i + 1 < argc))
+			{
+				printf("\nYou need to specify also the number of CPUs. Bye!\n");
+				exit(EXIT_FAILURE);
+			}
+			modern_bpf_params.cpus_for_each_buffer = atoi(argv[++i]);
+		}
+		/* This should be used only with the modern probe */
+		if(!strcmp(argv[i], ALL_AVAILABLE_CPUS_MODE))
+		{
+			modern_bpf_params.allocate_online_only = false;
+		}
+
+		if(!strcmp(argv[i], DROP_FAILED))
+		{
+			drop_failed = true;
+		}
+
 
 		/*=============================== CONFIGURATIONS ===========================*/
 
 		/*=============================== PRINT ===========================*/
 
-		if(!strcmp(argv[i], VALIDATION_OPTION))
-		{
-			if (validate_syscalls())
-			{
-				exit(EXIT_SUCCESS);
-			}
-			else
-			{
-				exit(EXIT_FAILURE);
-			}
-		}
 		if(!strcmp(argv[i], PRINT_SYSCALLS_OPTION))
 		{
-			print_UF_NEVER_DROP_syscalls();
-			print_EF_MODIFIES_STATE_syscalls();
-			print_sinsp_modifies_state_syscalls();
-			print_supported_syscalls();
-			print_supported_tracepoints();
+			print_supported_sc();
 			exit(EXIT_SUCCESS);
 		}
 		if(!strcmp(argv[i], PRINT_HELP_OPTION))
@@ -929,38 +760,65 @@ void print_stats()
 {
 	gettimeofday(&tval_end, NULL);
 	timersub(&tval_end, &tval_start, &tval_result);
+	uint32_t flags = PPM_SCAP_STATS_KERNEL_COUNTERS | PPM_SCAP_STATS_LIBBPF_STATS;
+	uint32_t nstats;
+	int32_t rc;
+	const scap_stats_v2* stats_v2;
+	stats_v2 = scap_get_stats_v2(g_h, flags, &nstats, &rc);
+	const scap_machine_info* scap_machine_info = scap_get_machine_info(g_h);
+	uint64_t n_evts = 0;
+	if (stats_v2 && nstats > 0)
+	{
+		for(int stat = 0; stat < nstats; stat++)
+		{
+			if ((strncmp(stats_v2[stat].name, "n_evts", 6) == 0) && stats_v2[0].type == STATS_VALUE_TYPE_U64)
+			{
+				n_evts = stats_v2[stat].value.u64;
+				break;
+			}
+		}
+	}
 
-	scap_stats s;
-	printf("\n---------------------- STATS -----------------------\n");
-	printf("Events captured: %" PRIu64 "\n", g_nevts);
-	scap_get_stats(g_h, &s);
-	printf("Seen by driver: %" PRIu64 "\n", s.n_evts);
+	printf("\n----------------------------- STATS ------------------------------\n");
+
+	printf("\n[SCAP-OPEN]: General statistics\n");
+	printf("\nEvents correctly captured (SCAP_SUCCESS): %" PRIu64 "\n", g_nevts);
+	printf("Seen by driver (kernel side events): %" PRIu64 "\n", n_evts);
 	printf("Time elapsed: %ld s\n", tval_result.tv_sec);
 	if(tval_result.tv_sec != 0)
 	{
-		printf("Number of events/per-second: %ld\n", g_nevts / tval_result.tv_sec);
+		printf("Rate of userspace events (events/second): %ld\n", g_nevts / tval_result.tv_sec);
+		printf("Rate of kernel side events (events/second): %ld\n", n_evts / tval_result.tv_sec);
 	}
-	printf("Number of dropped events: %" PRIu64 "\n", s.n_drops);
-	printf("Number of dropped events caused by full buffer (total / all buffer drops - includes all categories below, likely higher than sum of syscall categories): %" PRIu64 "\n", s.n_drops_buffer);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_clone_fork_enter syscall category): %" PRIu64 "\n", s.n_drops_buffer_clone_fork_enter);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_clone_fork_exit syscall category): %" PRIu64 "\n", s.n_drops_buffer_clone_fork_exit);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_execve_enter syscall category): %" PRIu64 "\n", s.n_drops_buffer_execve_enter);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_execve_exit syscall category): %" PRIu64 "\n", s.n_drops_buffer_execve_exit);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_connect_enter syscall category): %" PRIu64 "\n", s.n_drops_buffer_connect_enter);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_connect_exit syscall category): %" PRIu64 "\n", s.n_drops_buffer_connect_exit);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_open_enter syscall category): %" PRIu64 "\n", s.n_drops_buffer_open_enter);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_open_exit syscall category): %" PRIu64 "\n", s.n_drops_buffer_open_exit);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_dir_file_enter syscall category): %" PRIu64 "\n", s.n_drops_buffer_dir_file_enter);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_dir_file_exit syscall category): %" PRIu64 "\n", s.n_drops_buffer_dir_file_exit);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_other_interest_enter syscall category): %" PRIu64 "\n", s.n_drops_buffer_other_interest_enter);
-	printf("Number of dropped events caused by full buffer (n_drops_buffer_other_interest_exit syscall category): %" PRIu64 "\n", s.n_drops_buffer_other_interest_exit);
-	printf("Number of dropped events caused by full scratch map: %" PRIu64 "\n", s.n_drops_scratch_map);
-	printf("Number of dropped events caused by invalid memory access (page faults): %" PRIu64 "\n", s.n_drops_pf);
-	printf("Number of dropped events caused by an invalid condition in the kernel instrumentation (bug): %" PRIu64 "\n", s.n_drops_bug);
-	printf("Number of preemptions: %" PRIu64 "\n", s.n_preemptions);
-	printf("Number of events skipped due to the tid being in a set of suppressed tids: %" PRIu64 "\n", s.n_suppressed);
-	printf("Number of threads currently being suppressed: %" PRIu64 "\n", s.n_tids_suppressed);
-	printf("-----------------------------------------------------\n");
+	printf("Number of timeouts: %ld\n", number_of_timeouts);
+	printf("Number of 'next' calls: %ld\n", number_of_scap_next);
+
+	printf("\n[SCAP-OPEN]: Stats v2.\n");
+	printf("\n[SCAP-OPEN]: %u metrics in total\n", nstats);
+	if((strncmp(oargs.engine_name, BPF_ENGINE, 3) == 0) || (strncmp(oargs.engine_name, MODERN_BPF_ENGINE, 10) == 0))
+	{
+		printf("[SCAP-OPEN]: [1] kernel-side counters\n");
+		printf("[SCAP-OPEN]: [2] libbpf stats (compare to `bpftool prog show` CLI)\n\n");
+		if (!(scap_machine_info->flags & PPM_BPF_STATS_ENABLED))
+		{
+			printf("\n[Notice]: `/proc/sys/kernel/bpf_stats_enabled` not enabled, no `libbpf` stats retrieved.\n\n");
+		}
+	}
+	else
+	{
+		printf("[SCAP-OPEN]: [1] kernel-side counters.\n\n");
+	}
+	if (stats_v2 && nstats > 0)
+	{
+		for(int stat = 0; stat < nstats; stat++)
+		{
+			if (stats_v2[stat].type == STATS_VALUE_TYPE_U64)
+			{
+				printf("[%u] %s: %lu\n", stats_v2[stat].flags, stats_v2[stat].name, stats_v2[stat].value.u64);
+			}
+		}
+	}
+	printf("\n\n------------------------------------------------------------------\n\n");
 	printf("\n[SCAP-OPEN]: Bye!\n");
 }
 
@@ -992,9 +850,7 @@ int main(int argc, char** argv)
 
 	print_configurations();
 
-	enable_syscalls_and_print();
-
-	enable_tracepoints_and_print();
+	enable_sc_and_print();
 
 	g_h = scap_open(&oargs, error, &res);
 	if(g_h == NULL || res != SCAP_SUCCESS)
@@ -1007,9 +863,17 @@ int main(int argc, char** argv)
 
 	gettimeofday(&tval_start, NULL);
 
+	scap_start_capture(g_h);
+
+	if (drop_failed)
+	{
+		scap_set_dropfailed(g_h, true);
+	}
+
 	while(g_nevts != num_events)
 	{
 		res = scap_next(g_h, &ev, &cpuid);
+		number_of_scap_next++;
 		if(res == SCAP_UNEXPECTED_BLOCK)
 		{
 			res = scap_restart_capture(g_h);
@@ -1020,6 +884,7 @@ int main(int argc, char** argv)
 		}
 		if(res == SCAP_TIMEOUT || res == SCAP_FILTERED_EVENT)
 		{
+			number_of_timeouts++;
 			continue;
 		}
 		else if(res == SCAP_EOF)
@@ -1040,6 +905,7 @@ int main(int argc, char** argv)
 		g_nevts++;
 	}
 
+	scap_stop_capture(g_h);
 	print_stats();
 	scap_close(g_h);
 	return EXIT_SUCCESS;

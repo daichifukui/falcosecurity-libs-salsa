@@ -16,12 +16,12 @@ int BPF_PROG(fsconfig_e,
 	     long id)
 {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, FSCONFIG_E_SIZE))
+	if(!ringbuf__reserve_space(&ringbuf, ctx, FSCONFIG_E_SIZE, PPME_SYSCALL_FSCONFIG_E))
 	{
 		return 0;
 	}
 
-	ringbuf__store_event_header(&ringbuf, PPME_SYSCALL_FSCONFIG_E, FSCONFIG_E_SIZE);
+	ringbuf__store_event_header(&ringbuf);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -68,7 +68,7 @@ int BPF_PROG(fsconfig_x,
 
 	/* Parameter 4: key (type: PT_CHARBUF) */
 	unsigned long key_pointer = extract__syscall_argument(regs, 2);
-	auxmap__store_charbuf_param(auxmap, key_pointer, USER);
+	auxmap__store_charbuf_param(auxmap, key_pointer, MAX_PARAM_SIZE, USER);
 
 	int aux = extract__syscall_argument(regs, 4);
 
@@ -114,7 +114,7 @@ int BPF_PROG(fsconfig_x,
 			auxmap__store_empty_param(auxmap);
 
 			/* Parameter 6: value_charbuf (type: PT_CHARBUF) */
-			auxmap__store_charbuf_param(auxmap, value_pointer, USER);
+			auxmap__store_charbuf_param(auxmap, value_pointer, MAX_PATH, USER);
 			break;
 
 		case PPM_FSCONFIG_SET_BINARY:
@@ -146,7 +146,7 @@ int BPF_PROG(fsconfig_x,
 
 	auxmap__finalize_event_header(auxmap);
 
-	auxmap__submit_event(auxmap);
+	auxmap__submit_event(auxmap, ctx);
 
 	return 0;
 }

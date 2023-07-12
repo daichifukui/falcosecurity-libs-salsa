@@ -20,13 +20,17 @@ limitations under the License.
 #include <stdbool.h>
 #include <stdlib.h>
 #include "../../../../driver/ppm_events_public.h"
+#include "scap_open.h"
+#include "../libscap/engine/modern_bpf/modern_bpf_public.h"
 
 struct scap;
 
 struct modern_bpf_engine
 {
-	size_t m_num_cpus;
-	char* m_lasterr;
+	unsigned long m_retry_us; /* Microseconds to wait if all ring buffers are empty */
+	char* m_lasterr; /* Last error caught by the engine */
+	interesting_ppm_sc_set curr_sc_set; /* current ppm_sc */
+	uint64_t m_api_version;
+	uint64_t m_schema_version;
+	bool capturing;
 };
-
-#define SCAP_HANDLE_T struct modern_bpf_engine

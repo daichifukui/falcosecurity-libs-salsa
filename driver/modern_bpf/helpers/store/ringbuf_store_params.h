@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022 The Falco Authors.
+ * Copyright (C) 2023 The Falco Authors.
  *
  * This file is dual licensed under either the MIT or GPL 2. See MIT.txt
  * or GPL2.txt for full copies of the license.
@@ -7,8 +7,21 @@
 
 #pragma once
 
+#include <helpers/base/shared_size.h>
 #include <helpers/base/push_data.h>
 #include <helpers/extract/extract_from_kernel.h>
+#include <helpers/base/stats.h>
+
+/* `reserved_size - sizeof(u64)` free space is enough because this is the max dimension
+ * we put in the ring buffer in one atomic operation.
+ */
+#define CHECK_RINGBUF_SPACE(pos, reserved_size) pos >= reserved_size ? reserved_size - sizeof(u64) : pos
+
+#define PUSH_FIXED_SIZE_TO_RINGBUF(ringbuf, param, size)                                                                         \
+	__builtin_memcpy(&ringbuf->data[CHECK_RINGBUF_SPACE(ringbuf->payload_pos, ringbuf->reserved_event_size)], &param, size); \
+	ringbuf->payload_pos += size;                                                                                            \
+	*((u16 *)&ringbuf->data[CHECK_RINGBUF_SPACE(ringbuf->lengths_pos, ringbuf->reserved_event_size)]) = size;                \
+	ringbuf->lengths_pos += sizeof(u16);
 
 /* Concept of ringbuf(ring buffer):
  *
@@ -51,9 +64,11 @@
 
 struct ringbuf_struct
 {
-	u8 *data;	 /* pointer to the space reserved in the ring buffer. */
-	u64 payload_pos; /* position of the first empty byte in the `data` buf.*/
-	u8 lengths_pos;	 /* position the first empty slot into the lengths array of the event. */
+	u8 *data;		 /* pointer to the space reserved in the ring buffer. */
+	u64 payload_pos;	 /* position of the first empty byte in the `data` buf.*/
+	u8 lengths_pos;		 /* position the first empty slot into the lengths array of the event. */
+	u16 reserved_event_size; /* reserved size in the ringbuf. */
+	u16 event_type; /* event type we want to send to userspace */
 };
 
 /////////////////////////////////
@@ -69,15 +84,17 @@ struct ringbuf_struct
  * to know the event dimension at compile time.
  *
  * @param ringbuf pointer to the `ringbuf_struct`
+ * @param ctx BPF prog context
  * @param event_size exact size of the fixed-size event
  * @return `1` in case of success, `0` in case of failure.
  */
-static __always_inline u32 ringbuf__reserve_space(struct ringbuf_struct *ringbuf, u32 event_size)
+static __always_inline u32 ringbuf__reserve_space(struct ringbuf_struct *ringbuf, void* ctx, u32 event_size, u16 event_type)
 {
-
 	struct ringbuf_map *rb = maps__get_ringbuf_map();
 	if(!rb)
 	{
+		bpf_tail_call(ctx, &extra_event_prog_tail_table, T1_HOTPLUG_E);
+		bpf_printk("failed to tail call into the 'hotplug' prog");
 		return 0;
 	}
 
@@ -87,6 +104,9 @@ static __always_inline u32 ringbuf__reserve_space(struct ringbuf_struct *ringbuf
 		return 0;
 	}
 
+	/* This counts the event seen by the drivers even if they are dropped because the buffer is full. */
+	counter->n_evts++;
+
 	/* If we are not able to reserve space we stop here
 	 * the event collection.
 	 */
@@ -94,11 +114,13 @@ static __always_inline u32 ringbuf__reserve_space(struct ringbuf_struct *ringbuf
 	if(!space)
 	{
 		counter->n_drops_buffer++;
+		compute_event_types_stats(event_type, counter);
 		return 0;
 	}
 
-	counter->n_evts++;
 	ringbuf->data = space;
+	ringbuf->event_type = event_type;
+	ringbuf->reserved_event_size = event_size;
 	return 1;
 }
 
@@ -110,18 +132,16 @@ static __always_inline u32 ringbuf__reserve_space(struct ringbuf_struct *ringbuf
  * @brief Push the event header inside the ringbuf space.
  *
  * @param ringbuf pointer to the `ringbuf_struct`.
- * @param event_type type of the event that we are storing into the ringbuf.
- * @param event_size exact size of the fixed-size event.
  */
-static __always_inline void ringbuf__store_event_header(struct ringbuf_struct *ringbuf, u32 event_type, u32 event_size)
+static __always_inline void ringbuf__store_event_header(struct ringbuf_struct *ringbuf)
 {
 	struct ppm_evt_hdr *hdr = (struct ppm_evt_hdr *)ringbuf->data;
-	u8 nparams = maps__get_event_num_params(event_type);
+	u8 nparams = maps__get_event_num_params(ringbuf->event_type);
 	hdr->ts = maps__get_boot_time() + bpf_ktime_get_boot_ns();
 	hdr->tid = bpf_get_current_pid_tgid() & 0xffffffff;
-	hdr->type = event_type;
+	hdr->type = ringbuf->event_type;
 	hdr->nparams = nparams;
-	hdr->len = event_size;
+	hdr->len = ringbuf->reserved_event_size;
 
 	ringbuf->payload_pos = sizeof(struct ppm_evt_hdr) + nparams * sizeof(u16);
 	ringbuf->lengths_pos = sizeof(struct ppm_evt_hdr);
@@ -159,6 +179,19 @@ static __always_inline void ringbuf__submit_event(struct ringbuf_struct *ringbuf
  */
 
 /**
+ * @brief This helper should be used to store signed 16 bit params.
+ * The following types are compatible with this helper:
+ * - PT_INT16
+ *
+ * @param ringbuf pointer to the `ringbuf_struct`.
+ * @param param param to store.
+ */
+static __always_inline void ringbuf__store_s16(struct ringbuf_struct *ringbuf, s16 param)
+{
+	PUSH_FIXED_SIZE_TO_RINGBUF(ringbuf, param, sizeof(s16));
+}
+
+/**
  * @brief This helper should be used to store signed 32 bit params.
  * The following types are compatible with this helper:
  * - PT_INT32
@@ -168,8 +201,7 @@ static __always_inline void ringbuf__submit_event(struct ringbuf_struct *ringbuf
  */
 static __always_inline void ringbuf__store_s32(struct ringbuf_struct *ringbuf, s32 param)
 {
-	push__s32(ringbuf->data, &ringbuf->payload_pos, param);
-	push__param_len(ringbuf->data, &ringbuf->lengths_pos, sizeof(s32));
+	PUSH_FIXED_SIZE_TO_RINGBUF(ringbuf, param, sizeof(s32));
 }
 
 /**
@@ -184,8 +216,7 @@ static __always_inline void ringbuf__store_s32(struct ringbuf_struct *ringbuf, s
  */
 static __always_inline void ringbuf__store_s64(struct ringbuf_struct *ringbuf, s64 param)
 {
-	push__s64(ringbuf->data, &ringbuf->payload_pos, param);
-	push__param_len(ringbuf->data, &ringbuf->lengths_pos, sizeof(s64));
+	PUSH_FIXED_SIZE_TO_RINGBUF(ringbuf, param, sizeof(s64));
 }
 
 /**
@@ -201,8 +232,7 @@ static __always_inline void ringbuf__store_s64(struct ringbuf_struct *ringbuf, s
  */
 static __always_inline void ringbuf__store_u8(struct ringbuf_struct *ringbuf, u8 param)
 {
-	push__u8(ringbuf->data, &ringbuf->payload_pos, param);
-	push__param_len(ringbuf->data, &ringbuf->lengths_pos, sizeof(u8));
+	PUSH_FIXED_SIZE_TO_RINGBUF(ringbuf, param, sizeof(u8));
 }
 
 /**
@@ -217,8 +247,7 @@ static __always_inline void ringbuf__store_u8(struct ringbuf_struct *ringbuf, u8
  */
 static __always_inline void ringbuf__store_u16(struct ringbuf_struct *ringbuf, u16 param)
 {
-	push__u16(ringbuf->data, &ringbuf->payload_pos, param);
-	push__param_len(ringbuf->data, &ringbuf->lengths_pos, sizeof(u16));
+	PUSH_FIXED_SIZE_TO_RINGBUF(ringbuf, param, sizeof(u16));
 }
 
 /**
@@ -237,8 +266,7 @@ static __always_inline void ringbuf__store_u16(struct ringbuf_struct *ringbuf, u
  */
 static __always_inline void ringbuf__store_u32(struct ringbuf_struct *ringbuf, u32 param)
 {
-	push__u32(ringbuf->data, &ringbuf->payload_pos, param);
-	push__param_len(ringbuf->data, &ringbuf->lengths_pos, sizeof(u32));
+	PUSH_FIXED_SIZE_TO_RINGBUF(ringbuf, param, sizeof(u32));
 }
 
 /**
@@ -253,6 +281,52 @@ static __always_inline void ringbuf__store_u32(struct ringbuf_struct *ringbuf, u
  */
 static __always_inline void ringbuf__store_u64(struct ringbuf_struct *ringbuf, u64 param)
 {
-	push__u64(ringbuf->data, &ringbuf->payload_pos, param);
-	push__param_len(ringbuf->data, &ringbuf->lengths_pos, sizeof(u64));
+	PUSH_FIXED_SIZE_TO_RINGBUF(ringbuf, param, sizeof(u64));
+}
+
+/**
+ * @brief Store the size of a message extracted from an `iovec` struct array.
+ *
+ * @param auxmap pointer to the ringbuf in which we are storing the param.
+ * @param iov_pointer pointer to `iovec` struct array.
+ * @param iov_cnt number of `iovec` structs to be read from userspace.
+ */
+static __always_inline void ringbuf__store_iovec_size_param(struct ringbuf_struct *ringbuf, unsigned long iov_pointer, unsigned long iov_cnt)
+{
+	/* The idea here is to use the auxmap of this CPU as a scratch space
+	 * and normally use the ringbuf to send data to userspace. Note that
+	 * we are running on this CPU so nobody else can use the auxmap in the meanwhile.
+	 * Here we don't have to use the second half of the map, we can use all the space
+	 * we want since we will never use the map to send data to userspace!
+	 */
+
+	struct auxiliary_map *auxmap = maps__get_auxiliary_map();
+	if(!auxmap)
+	{
+		ringbuf__store_u32(ringbuf, 0);
+		return;
+	}
+
+	u32 total_iovec_size = iov_cnt * bpf_core_type_size(struct iovec);
+	if(bpf_probe_read_user((void *)&auxmap->data[0],
+			       SAFE_ACCESS(total_iovec_size),
+			       (void *)iov_pointer))
+	{
+		ringbuf__store_u32(ringbuf, 0);
+		return;
+	}
+
+	u32 total_size_to_read = 0;
+
+	/* Pointer to iovec structs */
+	const struct iovec *iovec = (const struct iovec *)&auxmap->data[0];
+	for(int j = 0; j < MAX_IOVCNT; j++)
+	{
+		if(j == iov_cnt)
+		{
+			break;
+		}
+		total_size_to_read += iovec[j].iov_len;
+	}
+	ringbuf__store_u32(ringbuf, total_size_to_read);
 }
