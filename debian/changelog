@@ -1,3 +1,9 @@
+falcosecurity-libs (0.11.3-1) UNRELEASED; urgency=medium
+
+  * New upstream release (Closes: #1034881)
+
+ -- Dima Kogan <dkogan@debian.org>  Tue, 11 Jul 2023 22:49:26 -0700
+
 falcosecurity-libs (0.9.1-1) unstable; urgency=medium
 
   * New upstream release
