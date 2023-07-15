@@ -24,16 +24,16 @@ bool bpm::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 	sinsp_container_info container_info;
 	bool matches = false;
 
-	for(auto it = tinfo->m_cgroups.begin(); it != tinfo->m_cgroups.end(); ++it)
+	for(const auto& it : tinfo->cgroups())
 	{
-		string cgroup = it->second;
+		std::string cgroup = it.second;
 		size_t pos;
 
 		//
 		// Non-systemd and systemd BPM
 		//
 		pos = cgroup.find("bpm-");
-		if(pos != string::npos)
+		if(pos != std::string::npos)
 		{
 			auto id_start = pos + sizeof("bpm-") - 1;
 			auto id_end = cgroup.find(".scope", id_start);
@@ -60,6 +60,7 @@ bool bpm::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 	if(container_cache().should_lookup(container_info.m_id, CT_BPM))
 	{
 		container_info.m_name = container_info.m_id;
+		container_cache().add_container(std::make_shared<sinsp_container_info>(container_info), tinfo);
 		container_cache().notify_new_container(container_info, tinfo);
 	}
 	return true;

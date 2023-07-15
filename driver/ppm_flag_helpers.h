@@ -9,20 +9,38 @@ or GPL2.txt for full copies of the license.
 
 #ifndef PPM_FLAG_HELPERS_H_
 #define PPM_FLAG_HELPERS_H_
-#ifndef UDIG
+
+/* The ASSERT is defined in other files that we don't 
+ * want to inlcude with the modern probe. `ppm.h`
+ */
+#ifdef __USE_VMLINUX__
+	#define ASSERT(expr)
+#endif
+
+#if !defined(UDIG) && !defined(__USE_VMLINUX__)
 #include <linux/mman.h>
 #include <linux/futex.h>
 #include <linux/ptrace.h>
+#include <linux/capability.h>
+#include <linux/eventpoll.h>
+#include <linux/prctl.h>
 #include "ppm.h"
+#ifdef __NR_io_uring_register
+#include <uapi/linux/io_uring.h>
 #endif
-#ifdef WDIG
-#include <fcntl.h>
-#endif
+#endif // ifndef UDIG
 
 #define PPM_MS_MGC_MSK 0xffff0000
 #define PPM_MS_MGC_VAL 0xC0ED0000
 
-static __always_inline uint32_t open_flags_to_scap(unsigned long flags)
+/* Check if the res is different from `PPM_SUCCCES` */
+#define CHECK_RES(x)           \
+	if(unlikely(x != PPM_SUCCESS)) \
+	{                      \
+		return x;    \
+	}                      \
+
+static __always_inline uint32_t open_flags_to_scap(uint32_t flags)
 {
 	uint32_t res = 0;
 
@@ -95,9 +113,6 @@ static __always_inline uint32_t open_flags_to_scap(unsigned long flags)
 static __always_inline u32 open_modes_to_scap(unsigned long flags,
 					      unsigned long modes)
 {
-#ifdef WDIG
-	return 0;
-#else
 #ifdef UDIG
 	unsigned long flags_mask = O_CREAT | O_TMPFILE;
 #else
@@ -196,14 +211,245 @@ static __always_inline u32 openat2_resolve_to_scap(unsigned long flags)
 		res |= PPM_RESOLVE_CACHED;
 #endif
 	return res;
-#endif // WDIG
+}
+
+static __always_inline u32 io_uring_setup_flags_to_scap(unsigned long flags){
+	u32 res = 0;
+
+#ifdef IORING_SETUP_IOPOLL
+	if (flags & IORING_SETUP_IOPOLL)
+		res |= PPM_IORING_SETUP_IOPOLL;
+#endif
+
+#ifdef IORING_SETUP_SQPOLL
+	if (flags & IORING_SETUP_SQPOLL)
+		res |= PPM_IORING_SETUP_SQPOLL;
+#endif
+
+#ifdef IORING_SQ_NEED_WAKEUP
+	if (flags & IORING_SQ_NEED_WAKEUP)
+		res |= PPM_IORING_SQ_NEED_WAKEUP;
+#endif
+
+#ifdef IORING_SETUP_SQ_AFF
+	if (flags & IORING_SETUP_SQ_AFF)
+		res |= PPM_IORING_SETUP_SQ_AFF;
+#endif
+
+#ifdef IORING_SETUP_CQSIZE
+	if (flags & IORING_SETUP_CQSIZE)
+		res |= PPM_IORING_SETUP_CQSIZE;
+#endif
+
+#ifdef IORING_SETUP_CLAMP
+	if (flags & IORING_SETUP_CLAMP)
+		res |= PPM_IORING_SETUP_CLAMP;
+#endif
+
+#ifdef IORING_SETUP_ATTACH_WQ
+	if (flags & IORING_SETUP_ATTACH_WQ)
+		res |= PPM_IORING_SETUP_ATTACH_WQ;
+#endif
+
+#ifdef IORING_SETUP_R_DISABLED
+	if (flags & IORING_SETUP_R_DISABLED)
+		res |= PPM_IORING_SETUP_R_DISABLED;
+#endif
+	return res;
+}
+
+static __always_inline u32 io_uring_setup_feats_to_scap(unsigned long flags){
+	u32 res = 0;
+
+#ifdef IORING_FEAT_SINGLE_MMAP
+	if (flags & IORING_FEAT_SINGLE_MMAP)
+		res |= PPM_IORING_FEAT_SINGLE_MMAP;
+#endif
+
+#ifdef IORING_FEAT_NODROP
+	if (flags & IORING_FEAT_NODROP)
+		res |= PPM_IORING_FEAT_NODROP;
+#endif
+
+#ifdef IORING_FEAT_SUBMIT_STABLE
+	if (flags & IORING_FEAT_SUBMIT_STABLE)
+		res |= PPM_IORING_FEAT_SUBMIT_STABLE;
+#endif
+
+#ifdef IORING_FEAT_RW_CUR_POS
+	if (flags & IORING_FEAT_RW_CUR_POS)
+		res |= PPM_IORING_FEAT_RW_CUR_POS;
+#endif
+
+#ifdef IORING_FEAT_CUR_PERSONALITY
+	if (flags & IORING_FEAT_CUR_PERSONALITY)
+		res |= PPM_IORING_FEAT_CUR_PERSONALITY;
+#endif
+
+
+#ifdef IORING_FEAT_FAST_POLL
+	if (flags & IORING_FEAT_FAST_POLL)
+		res |= PPM_IORING_FEAT_FAST_POLL;
+#endif
+
+#ifdef IORING_FEAT_POLL_32BITS
+	if (flags & IORING_FEAT_POLL_32BITS)
+		res |= PPM_IORING_FEAT_POLL_32BITS;
+#endif
+
+#ifdef IORING_FEAT_SQPOLL_NONFIXED
+	if (flags & IORING_FEAT_SQPOLL_NONFIXED)
+		res |= PPM_IORING_FEAT_SQPOLL_NONFIXED;
+#endif
+
+#ifdef IORING_FEAT_ENTER_EXT_ARG
+	if (flags & IORING_FEAT_ENTER_EXT_ARG)
+		res |= PPM_IORING_FEAT_ENTER_EXT_ARG;
+#endif
+
+#ifdef IORING_FEAT_NATIVE_WORKERS
+	if (flags & IORING_FEAT_NATIVE_WORKERS)
+		res |= PPM_IORING_FEAT_NATIVE_WORKERS;
+#endif
+
+#ifdef IORING_FEAT_RSRC_TAGS
+	if (flags & IORING_FEAT_RSRC_TAGS)
+		res |= PPM_IORING_FEAT_RSRC_TAGS;
+#endif
+	return res;
+}
+
+static __always_inline u32 io_uring_enter_flags_to_scap(unsigned long flags)
+{
+	u32 res = 0;
+
+#ifdef IORING_ENTER_GETEVENTS
+	if (flags & IORING_ENTER_GETEVENTS)
+		res |= PPM_IORING_ENTER_GETEVENTS;
+#endif
+
+#ifdef IORING_ENTER_SQ_WAKEUP
+	if (flags & IORING_ENTER_SQ_WAKEUP)
+		res |= PPM_IORING_ENTER_SQ_WAKEUP;
+#endif
+
+#ifdef IORING_ENTER_SQ_WAIT
+	if (flags & IORING_ENTER_SQ_WAIT)
+		res |= PPM_IORING_ENTER_SQ_WAIT;
+#endif
+
+#ifdef IORING_ENTER_EXT_ARG
+	if (flags & IORING_ENTER_EXT_ARG)
+		res |= PPM_IORING_ENTER_EXT_ARG;
+#endif
+	return res;
+}
+
+static __always_inline u32 io_uring_register_opcodes_to_scap(unsigned long flags)
+{
+	/*
+	 * io_uring_register opcodes are defined via enum in io_uring.h.
+	 * It is userspace API (thus stable) and arch independent.
+	 * Therefore we map them 1:1; if any unmapped flag arrives,
+	 * we will just print its value to userspace without mapping it to a string flag.
+	 * We then need to append new flags to both flags_table and ppm_events_public PPM_ flags.
+	 */
+	return flags;
+}
+
+/* Here we don't define new flags for `inotify` since under the hood it uses the open flags.
+ *
+ * `/include/uapi/linux/inotify.h` from kernel source tree.
+ *
+ *  #define IN_CLOEXEC O_CLOEXEC
+ *  #define IN_NONBLOCK O_NONBLOCK
+ */
+static __always_inline u16 inotify_init1_flags_to_scap(int32_t flags)
+{
+	u16 res = 0;
+
+	/* We need to explicitly handle the negative case otherwise `-1` will match all `flags & ...` */
+	if(flags < 0)
+	{
+		return res;
+	}
+
+#ifdef O_NONBLOCK
+	if (flags & O_NONBLOCK)
+		res |= PPM_O_NONBLOCK;
+#endif
+
+#ifdef O_CLOEXEC
+	if (flags & O_CLOEXEC)
+		res |= PPM_O_CLOEXEC;
+#endif
+
+	return res;
+}
+
+/* Here we don't define new flags for `eventfd2` since under the hood it uses the open flags.
+ *
+ * `/include/linux/eventd.h` from kernel source tree.
+ *
+ *  #define EFD_SEMAPHORE (1 << 0)  <---  we don't catch this flag right now.
+ *  #define EFD_CLOEXEC O_CLOEXEC
+ *  #define EFD_NONBLOCK O_NONBLOCK
+ */
+static __always_inline u16 eventfd2_flags_to_scap(int32_t flags)
+{
+	u16 res = 0;
+
+	/* We need to explicitly handle the negative case otherwise `-1` will match all `flags & ...` */
+	if(flags < 0)
+	{
+		return res;
+	}
+
+#ifdef O_NONBLOCK
+	if (flags & O_NONBLOCK)
+		res |= PPM_O_NONBLOCK;
+#endif
+
+#ifdef O_CLOEXEC
+	if (flags & O_CLOEXEC)
+		res |= PPM_O_CLOEXEC;
+#endif
+
+	return res;
+}
+
+/* Here we don't define new flags for `signalfd4` since under the hood it uses the open flags.
+ *
+ * `/include/uapi/linux/signalfd.h` from kernel source tree.
+ *
+ *  #define SFD_CLOEXEC O_CLOEXEC
+ *  #define SFD_NONBLOCK O_NONBLOCK
+ */
+static __always_inline u16 signalfd4_flags_to_scap(int32_t flags)
+{
+	u16 res = 0;
+
+	/* We need to explicitly handle the negative case otherwise `-1` will match all `flags & ...` */
+	if(flags < 0)
+	{
+		return res;
+	}
+
+#ifdef O_NONBLOCK
+	if (flags & O_NONBLOCK)
+		res |= PPM_O_NONBLOCK;
+#endif
+
+#ifdef O_CLOEXEC
+	if (flags & O_CLOEXEC)
+		res |= PPM_O_CLOEXEC;
+#endif
+
+	return res;
 }
 
 static __always_inline u32 clone_flags_to_scap(unsigned long flags)
 {
-#ifdef WDIG
-	return 0;
-#else
 	u32 res = 0;
 
 	if (flags & CLONE_FILES)
@@ -294,7 +540,6 @@ static __always_inline u32 clone_flags_to_scap(unsigned long flags)
 #endif
 
 	return res;
-#endif // WDIG
 }
 
 static __always_inline u8 socket_family_to_scap(u8 family)
@@ -455,7 +700,6 @@ static __always_inline u8 socket_family_to_scap(u8 family)
 	}
 }
 
-#ifndef WDIG
 static __always_inline u32 prot_flags_to_scap(int prot)
 {
 	u32 res = 0;
@@ -629,7 +873,6 @@ static __always_inline u8 fcntl_cmd_to_scap(unsigned long cmd)
 	}
 }
 
-#endif // WDIG
 
 static __always_inline u8 sockopt_level_to_scap(int level)
 {
@@ -738,12 +981,37 @@ static __always_inline u8 sockopt_optname_to_scap(int level, int optname)
 		case SO_SNDLOWAT:
 			return PPM_SOCKOPT_SO_SNDLOWAT;
 #endif
+/* We use this workaround to avoid 2 switch cases with the same value.
+ * An `elif` approach is not enough if `SO_RCVTIMEO` is not defined.
+ * In this case we have only `SO_RCVTIMEO_OLD` and `SO_RCVTIMEO_NEW` so
+ * we couldn't be able to detect the right flag value, for example: 
+ * `SO_RCVTIMEO_OLD` is defined so we compile only this branch, but
+ * actual value of `SO_RCVTIMEO` is `SO_RCVTIMEO_NEW`.
+ * https://github.com/torvalds/linux/commit/a9beb86ae6e55bd92f38453c8623de60b8e5a308
+ */
 #ifdef SO_RCVTIMEO
 		case SO_RCVTIMEO:
 			return PPM_SOCKOPT_SO_RCVTIMEO;
 #endif
+#if (defined(SO_RCVTIMEO_OLD) && !defined(SO_RCVTIMEO)) || (defined(SO_RCVTIMEO_OLD) && (SO_RCVTIMEO_OLD != SO_RCVTIMEO))
+		case SO_RCVTIMEO_OLD:
+			return PPM_SOCKOPT_SO_RCVTIMEO;
+#endif			
+#if (defined(SO_RCVTIMEO_NEW) && !defined(SO_RCVTIMEO)) || (defined(SO_RCVTIMEO_NEW) && (SO_RCVTIMEO_NEW != SO_RCVTIMEO)) 
+		case SO_RCVTIMEO_NEW:
+			return PPM_SOCKOPT_SO_RCVTIMEO;
+#endif
+/* Look at `SO_RCVTIMEO` */
 #ifdef SO_SNDTIMEO
 		case SO_SNDTIMEO:
+			return PPM_SOCKOPT_SO_SNDTIMEO;
+#endif
+#if (defined(SO_SNDTIMEO_OLD) && !defined(SO_SNDTIMEO)) || (defined(SO_SNDTIMEO_OLD) && (SO_SNDTIMEO_OLD != SO_SNDTIMEO))
+		case SO_SNDTIMEO_OLD:
+			return PPM_SOCKOPT_SO_SNDTIMEO;
+#endif
+#if (defined(SO_SNDTIMEO_NEW) && !defined(SO_SNDTIMEO)) || (defined(SO_SNDTIMEO_NEW) && (SO_SNDTIMEO_NEW != SO_SNDTIMEO))
+		case SO_SNDTIMEO_NEW:
 			return PPM_SOCKOPT_SO_SNDTIMEO;
 #endif
 #ifdef SO_SECURITY_AUTHENTICATION
@@ -886,7 +1154,6 @@ static __always_inline u8 sockopt_optname_to_scap(int level, int optname)
 	}
 }
 
-#ifndef WDIG
 /* XXX this is very basic for the moment, we'll need to improve it */
 static __always_inline u16 poll_events_to_scap(short revents)
 {
@@ -895,7 +1162,7 @@ static __always_inline u16 poll_events_to_scap(short revents)
 	if (revents & POLLIN)
 		res |= PPM_POLLIN;
 
-	if (revents & PPM_POLLPRI)
+	if (revents & POLLPRI)
 		res |= PPM_POLLPRI;
 
 	if (revents & POLLOUT)
@@ -1417,6 +1684,46 @@ static __always_inline u32 execveat_flags_to_scap(unsigned long flags)
 	return res;
 }
 
+static __always_inline u32 fsconfig_cmds_to_scap(u32 cmd)
+{
+	/*
+	 * fsconfig opcodes are defined via enum in uapi/linux/mount.h.
+	 * It is userspace API (thus stable) and arch-independent.
+	 * Therefore we map them 1:1; if any unmapped flag arrives,
+	 * we will just print its value to userspace without mapping it to a string flag.
+	 * We then need to append new flags to both flags_table and ppm_events_public PPM_ flags.
+	 */
+	return cmd;
+}
+
+static __always_inline u32 mlockall_flags_to_scap(unsigned long flags)
+{
+	u32 res = 0;
+#ifdef MCL_CURRENT
+	if (flags & MCL_CURRENT)
+		res |= PPM_MLOCKALL_MCL_CURRENT;
+#endif
+#ifdef MCL_FUTURE
+	if (flags & MCL_FUTURE)
+		res |= PPM_MLOCKALL_MCL_FUTURE;
+#endif
+#ifdef MCL_ONFAULT
+	if (flags & MCL_ONFAULT)
+		res |= PPM_MLOCKALL_MCL_ONFAULT;
+#endif
+	return res;
+}
+
+static __always_inline u32 mlock2_flags_to_scap(unsigned long flags)
+{
+	u32 res = 0;
+#ifdef MLOCK_ONFAULT
+	if (flags & MLOCK_ONFAULT)
+		res |= PPM_MLOCK_ONFAULT;
+#endif
+	return res;
+}
+
 static __always_inline u32 unlinkat_flags_to_scap(unsigned long flags)
 {
 	u32 res = 0;
@@ -1496,6 +1803,271 @@ static __always_inline u32 chmod_mode_to_scap(unsigned long modes)
 	return res;
 }
 
-#endif // !WDIG
+static __always_inline u32 fchownat_flags_to_scap(unsigned long flags)
+{
+	u32 res = 0;
+
+#ifdef AT_SYMLINK_FOLLOW
+	if (flags & AT_SYMLINK_FOLLOW)
+		res |= PPM_AT_SYMLINK_FOLLOW;
+#endif
+
+#ifdef AT_EMPTY_PATH
+	if (flags & AT_EMPTY_PATH)
+		res |= PPM_AT_EMPTY_PATH;
+#endif
+
+	return res;
+}
+
+static __always_inline u64 capabilities_to_scap(unsigned long caps)
+{
+	u64 res = 0;
+	
+#ifdef CAP_CHOWN
+	if(caps & (1UL << CAP_CHOWN))
+		res |= PPM_CAP_CHOWN;
+#endif
+#ifdef CAP_DAC_OVERRIDE
+	if(caps & (1UL << CAP_DAC_OVERRIDE))
+		res |= PPM_CAP_DAC_OVERRIDE;
+#endif
+#ifdef CAP_DAC_READ_SEARCH
+	if(caps & (1UL << CAP_DAC_READ_SEARCH))
+		res |= PPM_CAP_DAC_READ_SEARCH;
+#endif
+#ifdef CAP_FOWNER
+	if(caps & (1UL << CAP_FOWNER))
+		res |= PPM_CAP_FOWNER;
+#endif
+#ifdef CAP_FSETID
+	if(caps & (1UL << CAP_FSETID))
+		res |= PPM_CAP_FSETID;
+#endif
+#ifdef CAP_KILL
+	if(caps & (1UL << CAP_KILL))
+		res |= PPM_CAP_KILL;
+#endif
+#ifdef CAP_SETGID
+	if(caps & (1UL << CAP_SETGID))
+		res |= PPM_CAP_SETGID;
+#endif
+#ifdef CAP_SETUID
+	if(caps & (1UL << CAP_SETUID))
+		res |= PPM_CAP_SETUID;
+#endif
+#ifdef CAP_SETPCAP
+	if(caps & (1UL << CAP_SETPCAP))
+		res |= PPM_CAP_SETPCAP;
+#endif
+#ifdef CAP_LINUX_IMMUTABLE
+	if(caps & (1UL << CAP_LINUX_IMMUTABLE))
+		res |= PPM_CAP_LINUX_IMMUTABLE;
+#endif
+#ifdef CAP_NET_BIND_SERVICE
+	if(caps & (1UL << CAP_NET_BIND_SERVICE))
+		res |= PPM_CAP_NET_BIND_SERVICE;
+#endif
+#ifdef CAP_NET_BROADCAST
+	if(caps & (1UL << CAP_NET_BROADCAST))
+		res |= PPM_CAP_NET_BROADCAST;
+#endif
+#ifdef CAP_NET_ADMIN
+	if(caps & (1UL << CAP_NET_ADMIN))
+		res |= PPM_CAP_NET_ADMIN;
+#endif
+#ifdef CAP_NET_RAW
+	if(caps & (1UL << CAP_NET_RAW))
+		res |= PPM_CAP_NET_RAW;
+#endif
+#ifdef CAP_IPC_LOCK
+	if(caps & (1UL << CAP_IPC_LOCK))
+		res |= PPM_CAP_IPC_LOCK;
+#endif
+#ifdef CAP_IPC_OWNER
+	if(caps & (1UL << CAP_IPC_OWNER))
+		res |= PPM_CAP_IPC_OWNER;
+#endif
+#ifdef CAP_SYS_MODULE
+	if(caps & (1UL << CAP_SYS_MODULE))
+		res |= PPM_CAP_SYS_MODULE;
+#endif
+#ifdef CAP_SYS_RAWIO
+	if(caps & (1UL << CAP_SYS_RAWIO))
+		res |= PPM_CAP_SYS_RAWIO;
+#endif
+#ifdef CAP_SYS_CHROOT
+	if(caps & (1UL << CAP_SYS_CHROOT))
+		res |= PPM_CAP_SYS_CHROOT;
+#endif
+#ifdef CAP_SYS_PTRACE
+	if(caps & (1UL << CAP_SYS_PTRACE))
+		res |= PPM_CAP_SYS_PTRACE;
+#endif
+#ifdef CAP_SYS_PACCT
+	if(caps & (1UL << CAP_SYS_PACCT))
+		res |= PPM_CAP_SYS_PACCT;
+#endif
+#ifdef CAP_SYS_ADMIN
+	if(caps & (1UL << CAP_SYS_ADMIN))
+		res |= PPM_CAP_SYS_ADMIN;
+#endif
+#ifdef CAP_SYS_BOOT
+	if(caps & (1UL << CAP_SYS_BOOT))
+		res |= PPM_CAP_SYS_BOOT;
+#endif
+#ifdef CAP_SYS_NICE
+	if(caps & (1UL << CAP_SYS_NICE))
+		res |= PPM_CAP_SYS_NICE;
+#endif
+#ifdef CAP_SYS_RESOURCE
+	if(caps & (1UL << CAP_SYS_RESOURCE))
+		res |= PPM_CAP_SYS_RESOURCE;
+#endif
+#ifdef CAP_SYS_TIME
+	if(caps & (1UL << CAP_SYS_TIME))
+		res |= PPM_CAP_SYS_TIME;
+#endif
+#ifdef CAP_SYS_TTY_CONFIG
+	if(caps & (1UL << CAP_SYS_TTY_CONFIG))
+		res |= PPM_CAP_SYS_TTY_CONFIG;
+#endif
+#ifdef CAP_MKNOD
+	if(caps & (1UL << CAP_MKNOD))
+		res |= PPM_CAP_MKNOD;
+#endif
+#ifdef CAP_LEASE
+	if(caps & (1UL << CAP_LEASE))
+		res |= PPM_CAP_LEASE;
+#endif
+#ifdef CAP_AUDIT_WRITE
+	if(caps & (1UL << CAP_AUDIT_WRITE))
+		res |= PPM_CAP_AUDIT_WRITE;
+#endif
+#ifdef CAP_AUDIT_CONTROL
+	if(caps & (1UL << CAP_AUDIT_CONTROL))
+		res |= PPM_CAP_AUDIT_CONTROL;
+#endif
+#ifdef CAP_SETFCAP
+	if(caps & (1UL << CAP_SETFCAP))
+		res |= PPM_CAP_SETFCAP;
+#endif
+#ifdef CAP_MAC_OVERRIDE
+	if(caps & (1UL << CAP_MAC_OVERRIDE))
+		res |= PPM_CAP_MAC_OVERRIDE;
+#endif
+#ifdef CAP_MAC_ADMIN
+	if(caps & (1UL << CAP_MAC_ADMIN))
+		res |= PPM_CAP_MAC_ADMIN;
+#endif
+#ifdef CAP_SYSLOG
+	if(caps & (1UL << CAP_SYSLOG))
+		res |= PPM_CAP_SYSLOG;
+#endif
+#ifdef CAP_WAKE_ALARM
+	if(caps & (1UL << CAP_WAKE_ALARM))
+		res |= PPM_CAP_WAKE_ALARM;
+#endif
+#ifdef CAP_BLOCK_SUSPEND
+	if(caps & (1UL << CAP_BLOCK_SUSPEND))
+		res |= PPM_CAP_BLOCK_SUSPEND;
+#endif
+#ifdef CAP_AUDIT_READ
+	if(caps & (1UL << CAP_AUDIT_READ))
+		res |= PPM_CAP_AUDIT_READ;
+#endif
+#ifdef CAP_PERFMON
+	if(caps & (1UL << CAP_PERFMON))
+		res |= PPM_CAP_PERFMON;
+#endif
+#ifdef CAP_BPF
+	if(caps & (1UL << CAP_BPF))
+		res |= PPM_CAP_BPF;
+#endif
+#ifdef CAP_CHECKPOINT_RESTORE
+	if(caps & (1UL << CAP_CHECKPOINT_RESTORE))
+		res |= PPM_CAP_CHECKPOINT_RESTORE;
+#endif
+
+	return res;
+}
+
+static __always_inline u32 dup3_flags_to_scap(unsigned long flags)
+{
+	u32 res = 0;
+#ifdef O_CLOEXEC
+	if (flags & O_CLOEXEC)
+		res |= PPM_O_CLOEXEC;
+#endif
+	return res;
+}
+
+static __always_inline u32 pipe2_flags_to_scap(int32_t flags)
+{
+	u32 res = 0;
+
+	/* We need to explicitly handle the negative case otherwise `-1` will match all `flags & ...` */
+	if(flags < 0)
+	{
+		return res;
+	}
+
+#ifdef O_CLOEXEC
+	if (flags & O_CLOEXEC)
+		res |= PPM_O_CLOEXEC;
+#endif
+#ifdef O_DIRECT
+	if (flags & O_DIRECT)
+		res |= PPM_O_DIRECT;
+#endif
+#ifdef O_NONBLOCK
+	if (flags & O_NONBLOCK)
+		res |= PPM_O_NONBLOCK;
+#endif
+	return res;
+}
+
+static __always_inline uint32_t epoll_create1_flags_to_scap(uint32_t flags)
+{
+	uint32_t res = 0;
+#ifdef EPOLL_CLOEXEC
+	if (flags & EPOLL_CLOEXEC)
+		res |= PPM_EPOLL_CLOEXEC;
+#endif
+	return res;
+}
+
+static __always_inline uint32_t splice_flags_to_scap(uint32_t flags)
+{
+	uint32_t res = 0;
+#ifdef SPLICE_F_MOVE
+	if (flags & SPLICE_F_MOVE)
+		res |= PPM_SPLICE_F_MOVE;
+#endif
+#ifdef SPLICE_F_NONBLOCK
+	if (flags & SPLICE_F_NONBLOCK)
+		res |= PPM_SPLICE_F_NONBLOCK;
+#endif
+#ifdef SPLICE_F_MORE
+	if (flags & SPLICE_F_MORE)
+		res |= PPM_SPLICE_F_MORE;
+#endif
+#ifdef SPLICE_F_GIFT
+	if (flags & SPLICE_F_GIFT)
+		res |= PPM_SPLICE_F_GIFT;
+#endif
+	return res;
+}
+
+#ifdef OVERLAYFS_SUPER_MAGIC
+#define PPM_OVERLAYFS_SUPER_MAGIC OVERLAYFS_SUPER_MAGIC
+#else
+#define PPM_OVERLAYFS_SUPER_MAGIC 0x794c7630
+#endif
+
+static __always_inline u32 prctl_options_to_scap(int options)
+{
+	return (u32)options;
+}
 
 #endif /* PPM_FLAG_HELPERS_H_ */

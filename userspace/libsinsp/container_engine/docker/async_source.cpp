@@ -29,8 +29,7 @@ bool docker_async_source::m_query_image_info = true;
 docker_async_source::docker_async_source(uint64_t max_wait_ms,
 					 uint64_t ttl_ms,
 					 container_cache_interface *cache)
-	: async_key_value_source(max_wait_ms, ttl_ms),
-	  m_cache(cache)
+	: container_async_source(max_wait_ms, ttl_ms, cache)
 {
 }
 
@@ -39,53 +38,6 @@ docker_async_source::~docker_async_source()
 	this->stop();
 	g_logger.format(sinsp_logger::SEV_DEBUG,
 			"docker_async: Source destructor");
-}
-
-bool docker_async_source::lookup_sync(const docker_lookup_request& request, sinsp_container_info& value)
-{
-	value.m_lookup_state = sinsp_container_lookup_state::SUCCESSFUL;
-	value.m_type = request.container_type;
-	value.m_id = request.container_id;
-
-	if(!parse_docker(request, value))
-	{
-		// This is not always an error e.g. when using
-		// containerd as the runtime. Since the cgroup
-		// names are often identical between
-		// containerd and docker, we have to try to
-		// fetch both.
-		g_logger.format(sinsp_logger::SEV_DEBUG,
-				"docker (%s): Failed to get Docker metadata, returning successful=false",
-				request.container_id.c_str());
-		value.m_lookup_state = sinsp_container_lookup_state::FAILED;
-	}
-
-	return true;
-}
-
-void docker_async_source::run_impl()
-{
-	docker_lookup_request request;
-
-	while (dequeue_next_key(request))
-	{
-		g_logger.format(sinsp_logger::SEV_DEBUG,
-				"docker_async (%s : %s): Source dequeued key",
-				request.container_id.c_str(),
-				request.request_rw_size ? "true" : "false");
-
-		sinsp_container_info res;
-
-		lookup_sync(request, res);
-
-		g_logger.format(sinsp_logger::SEV_DEBUG,
-				"docker_async (%s): Parse successful, storing value",
-				request.container_id.c_str());
-
-		// Return a result object either way, to ensure any
-		// new container callbacks are called.
-		store_value(request, res);
-	}
 }
 
 bool docker_async_source::get_k8s_pod_spec(const Json::Value &config_obj,
@@ -442,12 +394,39 @@ void docker_async_source::fetch_image_info_from_list(const docker_lookup_request
 			"docker_async url: %s",
 			url.c_str());
 
-	if(!(m_connection.get_docker(request, url, img_json) == docker_connection::RESP_OK))
+	/*
+	* Apparently at least the RHEL9 version of podman doesn't properly respond
+	* to /images/json?digests=1, while it does return all the info we need
+	* without the query parameter.
+	*
+	* Since ?digests=1 is defined in the Docker API, prefer this as the default,
+	* but also try the podman variant.
+	* 
+	* Note: the API does not return an HTTP error but instead an empty 200 response,
+	* so checking the HTTP status is not enough.
+	*/
+	if(m_connection.get_docker(request, url, img_json) != docker_connection::RESP_OK
+		|| img_json.empty())
 	{
 		g_logger.format(sinsp_logger::SEV_ERROR,
-				"docker_async (%s): Could not fetch image list",
+				"docker_async (%s): Could not fetch image list; trying without ?digests=1",
 				request.container_id.c_str());
-		return;
+
+		std::string url = "/images/json";
+
+		g_logger.format(sinsp_logger::SEV_DEBUG,
+				"docker_async url: %s",
+				url.c_str());
+
+		if(m_connection.get_docker(request, url, img_json) != docker_connection::RESP_OK
+			|| img_json.empty())
+		{
+			g_logger.format(sinsp_logger::SEV_ERROR,
+					"docker_async (%s): Could not fetch image list",
+					request.container_id.c_str());
+
+			return;
+		}
 	}
 
 	g_logger.format(sinsp_logger::SEV_DEBUG,
@@ -647,7 +626,7 @@ void docker_async_source::get_image_info(const docker_lookup_request& request, s
 	}
 
 }
-void docker_async_source::parse_json_mounts(const Json::Value &mnt_obj, vector<sinsp_container_info::container_mount_info> &mounts)
+void docker_async_source::parse_json_mounts(const Json::Value &mnt_obj, std::vector<sinsp_container_info::container_mount_info> &mounts)
 {
 	if(!mnt_obj.isNull() && mnt_obj.isArray())
 	{
@@ -662,9 +641,9 @@ void docker_async_source::parse_json_mounts(const Json::Value &mnt_obj, vector<s
 }
 
 
-bool docker_async_source::parse_docker(const docker_lookup_request& request, sinsp_container_info& container)
+bool docker_async_source::parse(const docker_lookup_request& request, sinsp_container_info& container)
 {
-	string json;
+	std::string json;
 
 	g_logger.format(sinsp_logger::SEV_DEBUG,
 			"docker_async (%s): Looking up info for container via socket %s",
@@ -696,7 +675,6 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 		g_logger.format(sinsp_logger::SEV_DEBUG,
 				"docker_async (%s): Url fetch failed, returning false",
 				request.container_id.c_str());
-
 		return false;
 
 	case docker_connection::docker_response::RESP_OK:
@@ -721,10 +699,16 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 		ASSERT(false);
 		return false;
 	}
-
+	
 	get_image_info(request, container, root);
 
 	const Json::Value& config_obj = root["Config"];
+	const Json::Value& user = config_obj["User"];
+	if(!user.isNull())
+	{
+		container.m_container_user = user.asString();
+	}
+
 	parse_health_probes(config_obj, container);
 
 	container.m_full_id = root["Id"].asString();
@@ -745,12 +729,12 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 
 	const Json::Value& net_obj = root["NetworkSettings"];
 
-	string ip = net_obj["IPAddress"].asString();
+	std::string ip = net_obj["IPAddress"].asString();
 
 	if(ip.empty())
 	{
 		const Json::Value& hconfig_obj = root["HostConfig"];
-		string net_mode = hconfig_obj["NetworkMode"].asString();
+		std::string net_mode = hconfig_obj["NetworkMode"].asString();
 
 		if(strncmp(net_mode.c_str(), "container:", strlen("container:")) == 0)
 		{
@@ -767,12 +751,12 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 					request.container_id.c_str(),
 					secondary_container_id.c_str());
 
-			if(parse_docker(docker_lookup_request(secondary_container_id,
-							      request.docker_socket,
-							      request.container_type,
-							      request.uid,
-							      false /*don't request size since we just need the IP*/),
-					pcnt))
+			if(parse(docker_lookup_request(secondary_container_id,
+						       request.docker_socket,
+						       request.container_type,
+						       request.uid,
+						       false /*don't request size since we just need the IP*/),
+				 pcnt))
 			{
 				g_logger.format(sinsp_logger::SEV_DEBUG,
 						"docker_async (%s), secondary (%s): Secondary fetch successful",
@@ -798,11 +782,11 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 		container.m_container_ip = ntohl(container.m_container_ip);
 	}
 
-	vector<string> ports = net_obj["Ports"].getMemberNames();
-	for(vector<string>::const_iterator it = ports.begin(); it != ports.end(); ++it)
+	std::vector<std::string> ports = net_obj["Ports"].getMemberNames();
+	for(std::vector<std::string>::const_iterator it = ports.begin(); it != ports.end(); ++it)
 	{
 		size_t tcp_pos = it->find("/tcp");
-		if(tcp_pos == string::npos)
+		if(tcp_pos == std::string::npos)
 		{
 			continue;
 		}
@@ -817,7 +801,7 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 				sinsp_container_info::container_port_mapping port_mapping;
 
 				ip = v[j]["HostIp"].asString();
-				string port = v[j]["HostPort"].asString();
+				std::string port = v[j]["HostPort"].asString();
 
 				if(inet_pton(AF_INET, ip.c_str(), &port_mapping.m_host_ip) == -1)
 				{
@@ -833,10 +817,10 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 		}
 	}
 
-	vector<string> labels = config_obj["Labels"].getMemberNames();
-	for(vector<string>::const_iterator it = labels.begin(); it != labels.end(); ++it)
+	std::vector<std::string> labels = config_obj["Labels"].getMemberNames();
+	for(std::vector<std::string>::const_iterator it = labels.begin(); it != labels.end(); ++it)
 	{
-		string val = config_obj["Labels"][*it].asString();
+		std::string val = config_obj["Labels"][*it].asString();
 		if(val.length() <= sinsp_container_info::m_container_label_max_length ) {
 			container.m_labels[*it] = val;
 		}
@@ -850,7 +834,7 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 		}
 		else
 		{
-			container.m_labels["podman_owner_uid"] = to_string(request.uid);
+			container.m_labels["podman_owner_uid"] = std::to_string(request.uid);
 		}
 	}
 
@@ -894,7 +878,7 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 	 *
 	 * 2) When --cpu-quota and/or --cpu-period are used, the corresponding values are returned; NanoCpus is 0
 	 */
-	container.m_cpu_quota = max(host_config_obj["CpuQuota"].asInt64(), host_config_obj["NanoCpus"].asInt64()/10000);
+	container.m_cpu_quota = std::max(host_config_obj["CpuQuota"].asInt64(), host_config_obj["NanoCpus"].asInt64()/10000);
 	const auto cpu_period = host_config_obj["CpuPeriod"].asInt64();
 	if(cpu_period > 0)
 	{
@@ -916,13 +900,8 @@ bool docker_async_source::parse_docker(const docker_lookup_request& request, sin
 
 	container.m_size_rw_bytes = root["SizeRw"].asInt64();
 
-#ifdef HAS_ANALYZER
-	sinsp_utils::find_env(container.m_sysdig_agent_conf, container.get_env(), "SYSDIG_AGENT_CONF");
-	// container.m_sysdig_agent_conf = get_docker_env(env_vars, "SYSDIG_AGENT_CONF");
-#endif
-
 	g_logger.format(sinsp_logger::SEV_DEBUG,
-			"docker_async (%s): parse_docker returning true",
+			"docker_async (%s): parse returning true",
 			request.container_id.c_str());
 	return true;
 }

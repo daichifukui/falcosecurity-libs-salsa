@@ -1,17 +1,18 @@
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2022 The Falco Authors.
 
-Falco is free software; you can redistribute it and/or modify
-it under the terms of the GNU General Public License version 2 as
-published by the Free Software Foundation.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-Falco is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
+    http://www.apache.org/licenses/LICENSE-2.0
 
-You should have received a copy of the GNU General Public License
-along with Falco.  If not, see <http://www.gnu.org/licenses/>.
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
 */
 
 #pragma once
@@ -43,6 +44,8 @@ enum cmpop {
 	CO_PMATCH = 13,
 	CO_ENDSWITH = 14,
 	CO_INTERSECTS = 15,
+	CO_BCONTAINS = 16,
+	CO_BSTARTSWITH = 17,
 };
 
 enum boolop
@@ -56,6 +59,12 @@ enum boolop
 	BO_ORNOT = 3,
 	BO_ANDNOT = 5,
 };
+
+namespace std
+{
+std::string to_string(cmpop);
+std::string to_string(boolop);
+}
 
 enum evt_src
 {
@@ -71,16 +80,6 @@ public:
 	gen_event();
 	virtual ~gen_event();
 
-	/*!
-	  \brief Set an opaque "check id", corresponding to the id of the last filtercheck that matched this event.
-	*/
-	void set_check_id(int32_t id);
-
-	/*!
-	  \brief Get the opaque "check id" (-1 if not set).
-	*/
-	int32_t get_check_id() const;
-
 	// Every event must expose a timestamp
 	virtual uint64_t get_ts() const = 0;
 
@@ -94,11 +93,12 @@ public:
 	*/
 	virtual uint16_t get_type() const = 0;
 
-private:
-	int32_t m_check_id = 0;
-
 };
 
+typedef struct extract_value {
+	uint8_t* ptr;
+	uint32_t len;
+} extract_value_t;
 
 class gen_event_filter_check
 {
@@ -109,30 +109,14 @@ public:
 	boolop m_boolop;
 	cmpop m_cmpop;
 
+	size_t m_hits = 0;
+	size_t m_cached = 0;
+	size_t m_matched_true = 0;
+
 	virtual int32_t parse_field_name(const char* str, bool alloc_state, bool needed_for_filtering) = 0;
 	virtual void add_filter_value(const char* str, uint32_t len, uint32_t i = 0 ) = 0;
 	virtual bool compare(gen_event *evt) = 0;
-	virtual uint8_t* extract(gen_event *evt, uint32_t* len, bool sanitize_strings = true) = 0;
-
-	//
-	// Configure numeric id to be set on events that match this filter
-	//
-	void set_check_id(int32_t id);
-	virtual int32_t get_check_id();
-
-	// Return all event types used by this filtercheck. It's used in
-	// programs like falco to speed up rule evaluation.
-	virtual const std::set<uint16_t> &evttypes();
-
-	// Return all possible event types. Used for "not" operators
-	// where a set of events must be inverted.
-	virtual const std::set<uint16_t> &possible_evttypes();
-
-	static std::set<uint16_t> s_default_evttypes;
-
-private:
-	int32_t m_check_id = 0;
-
+	virtual bool extract(gen_event *evt, std::vector<extract_value_t>& values, bool sanitize_strings = true) = 0;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -165,7 +149,7 @@ public:
 
 	bool compare(gen_event *evt);
 
-	uint8_t* extract(gen_event *evt, uint32_t* len, bool sanitize_strings = true);
+	bool extract(gen_event *evt, std::vector<extract_value_t>& values, bool sanitize_strings = true);
 
 	//
 	// An expression is consistent if all its checks are of the same type (or/and).
@@ -175,30 +159,8 @@ public:
 	//
 	int32_t get_expr_boolop();
 
-	// Return all event types used by this expression. It's used in
-	// programs like falco to speed up rule evaluation.
-	const std::set<uint16_t> &evttypes() override;
-
-	// An expression does not directly have a set of possible
-	// event types, but it can determine them from the m_checks
-	// vector.
-	const std::set<uint16_t> &possible_evttypes() override;
-
 	gen_event_filter_expression* m_parent;
 	std::vector<gen_event_filter_check*> m_checks;
-
-private:
-
-	std::set<uint16_t> m_expr_event_types;
-	std::set<uint16_t> m_expr_possible_evttypes;
-
-	// Return the "inverse" of the provided set of event types, using the
-	// provided full possible set of event types as a hint.
-	std::set<uint16_t> inverse(const std::set<uint16_t> &evttypes);
-
-	// Given a boolean op and a set of event types from a
-	// filtercheck in the expression, update m_expr_event_types appropriately.
-	void combine_evttypes(boolop op, const std::set<uint16_t> &evttypes);
 };
 
 
@@ -220,10 +182,6 @@ public:
 	void push_expression(boolop op);
 	void pop_expression();
 	void add_check(gen_event_filter_check* chk);
-
-	// Return all event types used by this filter. It's used in
-	// programs like falco to speed up rule evaluation.
-	std::set<uint16_t> evttypes();
 
 	gen_event_filter_expression* m_filter;
 
@@ -258,6 +216,7 @@ public:
 		std::set<std::string> tags;
 
 		bool is_skippable();
+		bool is_deprecated();
 	};
 
 	// Describes a group of filtercheck fields ("ka")
@@ -278,12 +237,12 @@ public:
 		// Print a terminal-friendly representation of this
 		// field class, including name, description, supported
 		// event sources, and the name and description of each field.
-		std::string as_string(bool verbose, const std::set<std::string>& event_sources = std::set<std::string>());
+		std::string as_string(bool verbose, const std::set<std::string>& event_sources = std::set<std::string>(), bool include_deprecated=false);
 
 		// Print a markdown representation of this
 		// field class, suitable for publication on the documentation
 		// website.
-		std::string as_markdown(const std::set<std::string>& event_sources = std::set<std::string>());
+		std::string as_markdown(const std::set<std::string>& event_sources = std::set<std::string>(), bool include_deprecated=false);
 
 		// How far to right-justify the name/description/etc block.
 		static uint32_t s_rightblock_start;
@@ -331,6 +290,8 @@ public:
 	// The map should map from field name, without the '%'
 	// (e.g. "proc.name"), to field value (e.g. "nginx")
 	virtual bool get_field_values(gen_event *evt, std::map<std::string, std::string> &fields) = 0;
+
+	virtual void get_field_names(std::vector<std::string> &fields) = 0;
 
 	virtual output_format get_output_format() = 0;
 };

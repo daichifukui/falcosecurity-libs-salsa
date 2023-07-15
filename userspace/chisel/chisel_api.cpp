@@ -27,9 +27,9 @@ limitations under the License.
 #include <unistd.h>
 #include <sys/ioctl.h>
 #endif
-#include <third-party/tinydir.h>
 #include <json/json.h>
 
+#include "strlcpy.h"
 #include "sinsp.h"
 #include "sinsp_int.h"
 #include "chisel.h"
@@ -49,6 +49,8 @@ extern "C" {
 #include "lauxlib.h"
 }
 #endif
+
+using namespace std;
 
 extern vector<chiseldir_info>* g_chisel_dirs;
 extern sinsp_filter_check_list g_filterlist;
@@ -84,11 +86,13 @@ uint32_t lua_cbacks::rawval_to_lua_stack(lua_State *ls, uint8_t* rawval, ppm_par
 		case PT_L4PROTO: // This can be resolved in the future
 		case PT_FLAGS8:
 		case PT_UINT8:
+		case PT_ENUMFLAGS8:
 			lua_pushnumber(ls, *(uint8_t*)rawval);
 			return 1;
 		case PT_PORT: // This can be resolved in the future
 		case PT_FLAGS16:
 		case PT_UINT16:
+		case PT_ENUMFLAGS16:
 			lua_pushnumber(ls, *(uint16_t*)rawval);
 			return 1;
 		case PT_FLAGS32:
@@ -96,6 +100,7 @@ uint32_t lua_cbacks::rawval_to_lua_stack(lua_State *ls, uint8_t* rawval, ppm_par
 		case PT_MODE:
 		case PT_UID:
 		case PT_GID:
+		case PT_ENUMFLAGS32:
 			lua_pushnumber(ls, *(uint32_t*)rawval);
 			return 1;
 		case PT_UINT64:
@@ -168,7 +173,7 @@ uint32_t lua_cbacks::rawval_to_lua_stack(lua_State *ls, uint8_t* rawval, ppm_par
 
 				if(NULL == inet_ntop(AF_INET6, ip->m_b, address, 100))
 				{
-					strcpy(address, "<NA>");
+					strlcpy(address, "<NA>", sizeof(address));
 				}
 
 				strlcpy(ch->m_lua_fld_storage,
@@ -257,11 +262,15 @@ int lua_cbacks::get_type(lua_State *ls)
 
 	if(etype == PPME_GENERIC_E || etype == PPME_GENERIC_X)
 	{
+		/* We have no name associated with a generic event, for this reason
+		 * we get the ppm_sc from the event (first param) and we consider
+		 * the syscall name as the event name.
+		 */
 		sinsp_evt_param *parinfo = evt->get_param(0);
 		ASSERT(parinfo->m_len == sizeof(uint16_t));
-		uint16_t evid = *(uint16_t *)parinfo->m_val;
+		uint16_t ppm_sc = *(uint16_t *)parinfo->m_val;
 
-		evname = g_infotables.m_syscall_info_table[evid].name;
+		evname = scap_get_ppm_sc_name((ppm_sc_code)ppm_sc);
 	}
 	else
 	{
@@ -348,18 +357,17 @@ int lua_cbacks::field(lua_State *ls)
 	{
 		//
 		// This happens if the lua code is calling field() without invoking
-		// sysdig.request_field() before.
+		// request_field() before.
 		//
 		lua_pushnil(ls);
 		return 1;
 	}
 
-	uint32_t vlen;
-	uint8_t* rawval = chk->extract(evt, &vlen);
-
-	if(rawval != NULL)
+	chk->m_extracted_values.clear();
+	if (chk->extract(evt, chk->m_extracted_values))
 	{
-		return rawval_to_lua_stack(ls, rawval, chk->get_field_info()->m_type, vlen);
+		// todo: Do something better here. For now, only support single-value extracted fields
+		return rawval_to_lua_stack(ls, chk->m_extracted_values[0].ptr, chk->get_field_info()->m_type, chk->m_extracted_values[0].len);
 	}
 	else
 	{
@@ -768,6 +776,11 @@ int lua_cbacks::get_thread_table_int(lua_State *ls, bool include_fds, bool bareb
 		// If not, skip this thread
 		//
 		sinsp_fdtable* fdtable = tinfo.get_fd_table();
+		if(fdtable == nullptr)
+		{
+			// If no fdtable is available we can't do anything
+			return true;
+		}
 
 		if(filter != NULL)
 		{
@@ -824,10 +837,10 @@ int lua_cbacks::get_thread_table_int(lua_State *ls, bool include_fds, bool bareb
 			lua_pushnumber(ls, (uint32_t)tinfo.m_fdlimit);
 			lua_settable(ls, -3);
 			lua_pushliteral(ls, "uid");
-			lua_pushnumber(ls, (uint32_t)tinfo.m_uid);
+			lua_pushnumber(ls, (uint32_t)tinfo.m_user.uid);
 			lua_settable(ls, -3);
 			lua_pushliteral(ls, "gid");
-			lua_pushnumber(ls, (uint32_t)tinfo.m_gid);
+			lua_pushnumber(ls, (uint32_t)tinfo.m_group.gid);
 			lua_settable(ls, -3);
 			lua_pushliteral(ls, "nchilds");
 			lua_pushnumber(ls, (uint32_t)tinfo.m_nchilds);
@@ -854,32 +867,8 @@ int lua_cbacks::get_thread_table_int(lua_State *ls, bool include_fds, bool bareb
 			//
 			// Extract the user name
 			//
-			string username;
-			unordered_map<uint32_t, scap_userinfo*>::const_iterator uit;
-
-			const unordered_map<uint32_t, scap_userinfo*>* userlist = ch->m_inspector->get_userlist();
-			ASSERT(userlist->size() != 0);
-
-			if(tinfo.m_uid == 0xffffffff)
-			{
-				username = "<NA>";
-			}
-			else
-			{
-				uit = userlist->find(tinfo.m_uid);
-				if(uit == userlist->end())
-				{
-					username = "<NA>";
-				}
-				else
-				{
-					ASSERT(uit->second != NULL);
-					username = uit->second->name;
-				}
-			}
-
 			lua_pushliteral(ls, "username");
-			lua_pushstring(ls, username.c_str());
+			lua_pushstring(ls, tinfo.m_user.name);
 			lua_settable(ls, -3);
 
 			//
@@ -1003,14 +992,14 @@ int lua_cbacks::get_thread_table_int(lua_State *ls, bool include_fds, bool bareb
 					// Now convert the raw sip/cip to strings
 					if(NULL == inet_ntop(af, sip, sipbuf, sizeof(sipbuf)))
 					{
-						strcpy(sipbuf, "<NA>");
+						strlcpy(sipbuf, "<NA>", sizeof(sipbuf));
 					}
 
 					if(cip)
 					{
 						if(NULL == inet_ntop(af, cip, cipbuf, sizeof(cipbuf)))
 						{
-							strcpy(cipbuf, "<NA>");
+							strlcpy(cipbuf, "<NA>", sizeof(cipbuf));
 						}
 					}
 

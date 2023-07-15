@@ -35,6 +35,7 @@ struct iovec {
 #include <set>
 #include "fdinfo.h"
 #include "internal_metrics.h"
+#include "state/table.h"
 
 class sinsp_delays_info;
 class sinsp_tracerparser;
@@ -64,10 +65,12 @@ typedef struct erase_fd_params
   \note sinsp_threadinfo is also used to keep process state. For the sinsp
    library, a process is just a thread with TID=PID.
 */
-class SINSP_PUBLIC sinsp_threadinfo
+class SINSP_PUBLIC sinsp_threadinfo: public libsinsp::state::table_entry
 {
 public:
-	sinsp_threadinfo(sinsp *inspector = nullptr);
+	sinsp_threadinfo(
+		sinsp *inspector = nullptr,
+		std::shared_ptr<libsinsp::state::dynamic_struct::field_infos> dyn_fields = nullptr);
 	virtual ~sinsp_threadinfo();
 
 	/*!
@@ -108,6 +111,15 @@ public:
 	inline bool is_main_thread() const
 	{
 		return (m_tid == m_pid) || m_flags & PPM_CL_IS_MAIN_THREAD;
+	}
+
+	/*
+	  \brief returns true if there is a loop detected in the thread parent state.
+	  Needs traverse_parent_state() to have been called first.
+	*/
+	inline bool parent_loop_detected() const
+	{
+		return m_parent_loop_detected;
 	}
 
 	/*!
@@ -198,8 +210,6 @@ public:
 	*/
 	bool uses_client_port(uint16_t number);
 
-	void* get_private_state(uint32_t id);
-
 	/*!
 	  \brief Return the ratio between open FDs and maximum available FDs for this thread.
 	*/
@@ -229,6 +239,20 @@ public:
 	typedef std::function<bool (sinsp_threadinfo *)> visitor_func_t;
 	void traverse_parent_state(visitor_func_t &visitor);
 
+	// Note that the provided tid, a thread in this main thread's
+	// pid, has been used in an exec enter event. In the
+	// corresponding exec exit event, the threadinfo for this tid
+	// will be removed, as it no longer exists.
+	void set_exec_enter_tid(int64_t tid);
+
+	// Fill in the provided tid with any tid set in
+	// set_exec_enter_tid(). Returns true if a tid was set, false
+	// otherwise.
+	bool get_exec_enter_tid(int64_t* tid);
+
+	// Clear any value set in set_exec_enter_tid
+	void clear_exec_enter_tid();
+
 	static void populate_cmdline(std::string &cmdline, const sinsp_threadinfo *tinfo);
 
 	// Return true if this thread is a part of a healthcheck,
@@ -242,6 +266,23 @@ public:
 	 */
 	std::string get_path_for_dir_fd(int64_t dir_fd);
 
+	void set_user(uint32_t uid);
+	void set_group(uint32_t gid);
+	void set_loginuser(uint32_t loginuid);
+
+	using cgroups_t = std::vector<std::pair<std::string, std::string>>;
+	cgroups_t& cgroups() const;
+
+	// In rare cases, a thread may do an exec, which results in
+	// the thread having its tid reset to be the main thread of
+	// the pid and all other threads for the pid being destroyed.
+	//
+	// We need to keep track of the tid that started the exec so
+	// when parsing the exec exit event, we delete the thread that
+	// performed the exec, as it is now the main thread of the new
+	// pid.
+	std::unique_ptr<int64_t> m_exec_enter_tid;
+
 	//
 	// Core state
 	//
@@ -253,14 +294,24 @@ public:
 	std::string m_exe; ///< argv[0] (e.g. "sshd: user@pts/4")
 	std::string m_exepath; ///< full executable path
 	bool m_exe_writable;
+	bool m_exe_upper_layer; ///< True if the executable file belongs to upper layer in overlayfs
 	std::vector<std::string> m_args; ///< Command line arguments (e.g. "-d1")
 	std::vector<std::string> m_env; ///< Environment variables
-	std::vector<std::pair<std::string, std::string>> m_cgroups; ///< subsystem-cgroup pairs
+	std::unique_ptr<cgroups_t> m_cgroups; ///< subsystem-cgroup pairs
 	std::string m_container_id; ///< heuristic-based container id
 	uint32_t m_flags; ///< The thread flags. See the PPM_CL_* declarations in ppm_events_public.h.
 	int64_t m_fdlimit;  ///< The maximum number of FDs this thread can open
-	uint32_t m_uid; ///< user id
-	uint32_t m_gid; ///< group id
+	scap_userinfo m_user; ///< user infos
+	scap_userinfo m_loginuser; ///< loginuser infos (auid)
+	scap_groupinfo m_group; ///< group infos
+	uint64_t m_cap_permitted; ///< permitted capabilities
+	uint64_t m_cap_effective; ///< effective capabilities
+	uint64_t m_cap_inheritable; ///< inheritable capabilities
+	uint64_t m_exe_ino; ///< executable inode ino
+	uint64_t m_exe_ino_ctime; ///< executable inode ctime (last status change time)
+	uint64_t m_exe_ino_mtime; ///< executable inode mtime (last modification time)
+	uint64_t m_exe_ino_ctime_duration_clone_ts; ///< duration in ns between executable inode ctime (last status change time) and clone_ts
+	uint64_t m_exe_ino_ctime_duration_pidns_start; ///< duration in ns between pidns start ts and executable inode ctime (last status change time) if pidns start predates ctime
 	uint64_t m_nchilds; ///< When this is 0 the process can be deleted
 	uint32_t m_vmsize_kb; ///< total virtual memory (as kb).
 	uint32_t m_vmrss_kb; ///< resident non-swapped memory (as kb).
@@ -270,11 +321,12 @@ public:
 	int64_t m_vtid;  ///< The virtual id of this thread.
 	int64_t m_vpid; ///< The virtual id of the process containing this thread. In single thread threads, this is equal to vtid.
 	int64_t m_vpgid; // The virtual process group id, as seen from its pid namespace
+	uint64_t m_pidns_init_start_ts; ///<The pid_namespace init task (child_reaper) start_time ts.
 	std::string m_root;
 	size_t m_program_hash; ///< Unique hash of the current program
 	size_t m_program_hash_scripts;  ///< Unique hash of the current program, including arguments for scripting programs (like python or ruby)
-	int32_t m_tty;
-	int32_t m_loginuid; ///< loginuid (auid)
+	int32_t m_tty; ///< Number of controlling terminal
+
 
 	// In some cases, a threadinfo has a category that identifies
 	// why it was run. Descriptions:
@@ -302,6 +354,7 @@ public:
 	uint64_t m_prevevent_ts; ///< timestamp of the event before the last for this thread.
 	uint64_t m_lastaccess_ts; ///< The last time this thread was looked up. Used when cleaning up the table.
 	uint64_t m_clone_ts; ///< When the clone that started this process happened.
+	uint64_t m_lastexec_ts; ///< The last time exec was called
 
 	//
 	// Parser for the user events. Public so that filter fields can access it
@@ -319,15 +372,13 @@ public:
 			  std::string &rem) const;
 
 	void cgroups_to_iovec(struct iovec **iov, int *iovcnt,
-			      std::string &rem) const;
+			      std::string &rem, const cgroups_t& cgroups) const;
 
-#ifdef HAS_FILTERING
 	//
 	// State for filtering
 	//
 	uint64_t m_last_latency_entertime;
 	uint64_t m_latency;
-#endif
 
 	//
 	// Global state
@@ -354,7 +405,7 @@ protected:
 	{
 		if(!(m_flags & PPM_CL_CLONE_FILES))
 		{
-			return &m_fdtable;;
+			return &m_fdtable;
 		}
 		else
 		{
@@ -368,7 +419,7 @@ protected:
 	{
 		if(!(m_flags & PPM_CL_CLONE_FILES))
 		{
-			return &m_fdtable;;
+			return &m_fdtable;
 		}
 		else
 		{
@@ -405,7 +456,6 @@ VISIBILITY_PRIVATE
 			m_lastevent_cpuid = (uint16_t) - 1;
 		}
 	}
-	void allocate_private_state();
 	void compute_program_hash();
 	std::shared_ptr<sinsp_threadinfo> lookup_thread() const;
 
@@ -434,7 +484,6 @@ VISIBILITY_PRIVATE
 	std::string m_cwd; // current working directory
 	mutable std::weak_ptr<sinsp_threadinfo> m_main_thread;
 	uint8_t* m_lastevent_data; // Used by some event parsers to store the last enter event
-	std::vector<void*> m_private_state;
 
 	uint16_t m_lastevent_type;
 	uint16_t m_lastevent_cpuid;
@@ -531,42 +580,16 @@ protected:
 	std::unordered_map<int64_t, ptr_t> m_threads;
 };
 
-
-///////////////////////////////////////////////////////////////////////////////
-// Little class that manages the allocation of private state in the thread info class
-///////////////////////////////////////////////////////////////////////////////
-class sinsp_thread_privatestate_manager
-{
-public:
-	//
-	// The return value is the ID of the newly reserved memory area
-	//
-	uint32_t reserve(uint32_t size)
-	{
-		m_memory_sizes.push_back(size);
-		return (uint32_t)m_memory_sizes.size() - 1;
-	}
-
-	uint32_t get_size()
-	{
-		return (uint32_t)m_memory_sizes.size();
-	}
-
-private:
-	std::vector<uint32_t> m_memory_sizes;
-
-	friend class sinsp_threadinfo;
-};
-
 ///////////////////////////////////////////////////////////////////////////////
 // This class manages the thread table
 ///////////////////////////////////////////////////////////////////////////////
-class SINSP_PUBLIC sinsp_thread_manager
+class SINSP_PUBLIC sinsp_thread_manager: public libsinsp::state::table<int64_t>
 {
 public:
 	sinsp_thread_manager(sinsp* inspector);
 	void clear();
 
+	std::unique_ptr<sinsp_threadinfo> new_threadinfo() const;
 	bool add_thread(sinsp_threadinfo *threadinfo, bool from_scap_proctable);
 	void remove_thread(int64_t tid, bool force);
 	// Returns true if the table is actually scanned
@@ -633,6 +656,65 @@ public:
 
 	void set_m_max_n_proc_lookups(int32_t val) { m_max_n_proc_lookups = val; }
 	void set_m_max_n_proc_socket_lookups(int32_t val) { m_max_n_proc_socket_lookups = val; }
+
+	// ---- libsinsp::state::table implementation ----
+
+	size_t entries_count() const override
+	{
+		return m_threadtable.size();
+	}
+
+	void clear_entries() override
+	{
+		m_threadtable.clear();
+	}
+
+	std::unique_ptr<libsinsp::state::table_entry> new_entry() const override;
+
+	bool foreach_entry(std::function<bool(libsinsp::state::table_entry& e)> pred) override
+	{
+		return m_threadtable.loop([&pred](sinsp_threadinfo& e){ return pred(e); });
+	}
+
+	std::shared_ptr<libsinsp::state::table_entry> get_entry(const int64_t& key) override
+	{
+		return find_thread(key, false);
+	}
+
+	std::shared_ptr<libsinsp::state::table_entry> add_entry(const int64_t& key, std::unique_ptr<libsinsp::state::table_entry> entry) override
+	{
+		if (!entry)
+		{
+			throw sinsp_exception("null entry added to thread table");
+		}
+		auto tinfo = dynamic_cast<sinsp_threadinfo*>(entry.get());
+		if (!tinfo)
+		{
+			throw sinsp_exception("unknown entry type added to thread table");
+		}
+		if (tinfo->m_tid != key)
+		{
+			throw sinsp_exception("key does not match pid of entry added to thread table");
+		}
+		entry.release();
+		add_thread(tinfo, false);
+		return get_entry(key);
+	}
+
+	bool erase_entry(const int64_t& key) override
+	{
+		// todo(jasondellaluce): should we trigger the whole removal logic,
+		// or should we just erase the table entry?
+		// todo(jasondellaluce): should we make m_tid_to_remove a list, in case
+		// we have more than one thread removed in a given event loop iteration?
+		if(m_threadtable.get(key))
+		{
+			this->remove_thread(key, false);
+			return true;
+		}
+		return false;
+	}
+
 private:
 	void increment_mainthread_childcount(sinsp_threadinfo* threadinfo);
 	inline void clear_thread_pointers(sinsp_threadinfo& threadinfo);

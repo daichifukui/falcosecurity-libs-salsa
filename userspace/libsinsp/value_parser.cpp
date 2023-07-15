@@ -25,7 +25,7 @@ limitations under the License.
 #include <netdb.h>
 #endif
 
-size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len, uint8_t *storage, string::size_type max_len, ppm_param_type ptype)
+size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len, uint8_t *storage, std::string::size_type max_len, ppm_param_type ptype)
 {
 	size_t parsed_len;
 
@@ -52,12 +52,13 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 		case PT_L4PROTO: // This can be resolved in the future
 		case PT_FLAGS8:
 		case PT_UINT8:
+		case PT_ENUMFLAGS8:
 			*(uint8_t*)storage = sinsp_numparser::parseu8(str);
 			parsed_len = sizeof(int8_t);
 			break;
 		case PT_PORT:
 		{
-			string in(str);
+			std::string in(str);
 
 			if(in.empty())
 			{
@@ -90,12 +91,14 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 		}
 		case PT_FLAGS16:
 		case PT_UINT16:
+		case PT_ENUMFLAGS16:
 			*(uint16_t*)storage = sinsp_numparser::parseu16(str);
 			parsed_len = sizeof(uint16_t);
 			break;
 		case PT_FLAGS32:
 		case PT_UINT32:
 		case PT_MODE:
+		case PT_ENUMFLAGS32:
 			*(uint32_t*)storage = sinsp_numparser::parseu32(str);
 			parsed_len = sizeof(uint32_t);
 			break;
@@ -117,7 +120,7 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 				len = (uint32_t)strlen(str);
 				if(len >= max_len)
 				{
-					throw sinsp_exception("filter parameter too long:" + string(str));
+					throw sinsp_exception("filter parameter too long:" + std::string(str));
 				}
 
 				memcpy(storage, str, len);
@@ -127,17 +130,17 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 			break;
 		case PT_BOOL:
 			parsed_len = sizeof(uint32_t);
-			if(string(str) == "true")
+			if(std::string(str) == "true")
 			{
 				*(uint32_t*)storage = 1;
 			}
-			else if(string(str) == "false")
+			else if(std::string(str) == "false")
 			{
 				*(uint32_t*)storage = 0;
 			}
 			else
 			{
-				throw sinsp_exception("filter error: unrecognized boolean value " + string(str));
+				throw sinsp_exception("filter error: unrecognized boolean value " + std::string(str));
 			}
 
 			break;
@@ -155,18 +158,13 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 	        case PT_IPV4ADDR:
 			if(inet_pton(AF_INET, str, storage) != 1)
 			{
-				throw sinsp_exception("unrecognized IPv4 address " + string(str));
+				throw sinsp_exception("unrecognized IPv4 address " + std::string(str));
 			}
 			parsed_len = sizeof(struct in_addr);
 			break;
 	        case PT_IPV6ADDR:
-	        case PT_IPV6NET:
 		{
-			ipv6addr *addr = (ipv6addr*) storage;
-			if(inet_pton(AF_INET6, str, addr->m_b) != 1)
-			{
-				throw sinsp_exception("unrecognized IPv6 address " + string(str));
-			}
+			new (storage) ipv6addr(str);
 			parsed_len = sizeof(ipv6addr);
 			break;
 		}
@@ -183,13 +181,13 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 			break;
 		case PT_IPV4NET:
 		{
-			stringstream ss(str);
-			string ip, mask;
+			std::stringstream ss(str);
+			std::string ip, mask;
 			ipv4net* net = (ipv4net*)storage;
 
 			if (strchr(str, '/') == NULL)
 			{
-				throw sinsp_exception("unrecognized IP network " + string(str));
+				throw sinsp_exception("unrecognized IP network " + std::string(str));
 			}
 
 			getline(ss, ip, '/');
@@ -197,7 +195,7 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 
 			if(inet_pton(AF_INET, ip.c_str(), &net->m_ip) != 1)
 			{
-				throw sinsp_exception("unrecognized IP address " + string(str));
+				throw sinsp_exception("unrecognized IP address " + std::string(str));
 			}
 
 			uint32_t cidrlen = sinsp_numparser::parseu8(mask);
@@ -220,9 +218,15 @@ size_t sinsp_filter_value_parser::string_to_rawval(const char* str, uint32_t len
 			parsed_len = sizeof(ipv4net);
 			break;
 		}
+		case PT_IPV6NET:
+		{
+			new (storage) ipv6net(str);
+			parsed_len = sizeof(ipv6net);
+			break;
+		}
 		default:
 			ASSERT(false);
-			throw sinsp_exception("wrong parameter type " + to_string((long long) ptype));
+			throw sinsp_exception("wrong parameter type " + std::to_string((long long) ptype));
 	}
 
 	return parsed_len;

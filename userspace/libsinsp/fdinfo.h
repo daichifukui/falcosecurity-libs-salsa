@@ -45,6 +45,9 @@ class sinsp_protodecoder;
 #define CHAR_FD_INOTIFY			'i'
 #define CHAR_FD_TIMERFD			't'
 #define CHAR_FD_NETLINK			'n'
+#define CHAR_FD_BPF     		'b'
+#define CHAR_FD_USERFAULTFD		'u'
+#define CHAR_FD_IO_URING		'r'
 
 /** @defgroup state State management 
  * A collection of classes to query process and FD state.
@@ -113,6 +116,7 @@ public:
 		m_openflags = other.m_openflags;	
 		m_sockinfo = other.m_sockinfo;
 		m_name = other.m_name;
+		m_name_raw = other.m_name_raw;
 		m_oldname = other.m_oldname;
 		m_flags = other.m_flags;
 		m_dev = other.m_dev;
@@ -268,6 +272,11 @@ public:
 		return (m_dev & 0xff) | ((m_dev >> 12) & 0xfff00);
 	}
 
+	uint64_t get_ino() const
+	{
+		return m_ino;
+	}
+
 	/*!
 	  \brief If this is a socket, returns the IP protocol. Otherwise, return SCAP_FD_UNKNOWN.
 	*/
@@ -337,6 +346,7 @@ public:
 	sinsp_sockinfo m_sockinfo = {};
 
 	std::string m_name; ///< Human readable rendering of this FD. For files, this is the full file name. For sockets, this is the tuple. And so on.
+	std::string m_name_raw; // Human readable rendering of this FD. See m_name, only used if fd is a file path. Path is kept "raw" with limited sanitization and without absolute path derivation.
 	std::string m_oldname; // The name of this fd at the beginning of event parsing. Used to detect name changes that result from parsing an event.
 
 	inline bool has_decoder_callbacks()
@@ -376,6 +386,7 @@ private:
 		FLAGS_CONNECTION_FAILED = (1 << 16),
 	};
 
+	void add_filename_raw(const char* rawpath);
 	void add_filename(const char* fullpath);
 
 public:

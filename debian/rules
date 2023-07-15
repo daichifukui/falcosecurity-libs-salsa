@@ -6,6 +6,8 @@
 
 include /usr/share/dpkg/pkg-info.mk
 
+DEB_VERSION_UPSTREAM := $(patsubst %+repack,%,$(DEB_VERSION_UPSTREAM))
+
 # Increase hardening to maximum, considering attack surface
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
@@ -15,25 +17,19 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 override_dh_auto_configure:
 	dh_auto_configure -- \
 		-DUSE_BUNDLED_DEPS=OFF \
+		-DUSE_BUNDLED_VALIJSON=OFF \
+		-DBUILD_SHARED_LIBS=ON \
 		-DBUILD_DRIVER=OFF     \
 		-DVALIJSON_INCLUDE=/usr/include/valijson \
 		-DFALCOSECURITY_LIBS_VERSION="$(DEB_VERSION_UPSTREAM)" \
+		-DBUILD_LIBSCAP_GVISOR=OFF \
 		-DBUILD_LIBSCAP_EXAMPLES=OFF \
 		-DBUILD_LIBSINSP_EXAMPLES=OFF \
 		-DCREATE_TEST_TARGETS=ON \
-		-DWITH_CHISEL=ON
-
-# I install the headers. Doing this here is way faster and easier than doing it
-# with CMake.
-override_dh_auto_install-arch:
-	dh_auto_install -a
-
-	Din=.; \
-	Dout=debian/tmp/usr/include/falcosecurity-libs; \
-	mkdir -p $$Dout && \
-	rsync -am --include '*.h' --exclude debian --exclude obj-$(DEB_HOST_GNU_TYPE) --include '*/' --exclude '*' $$Din/ $$Dout && \
-        cp obj-$(DEB_HOST_GNU_TYPE)/libsinsp/cri.* $$Dout/userspace/libsinsp && \
-        cp obj-$(DEB_HOST_GNU_TYPE)/driver/src/driver_config.h $$Dout/driver
+		-DENABLE_DRIVERS_TESTS=ON \
+		-DENABLE_LIBSCAP_TESTS=ON \
+		-DWITH_CHISEL=ON \
+		-DDRIVER_VERSION=$(DEB_VERSION_UPSTREAM)
 
 override_dh_auto_install-indep:
 	dh_auto_install -i
@@ -41,7 +37,7 @@ override_dh_auto_install-indep:
 
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 override_dh_auto_test:
-	cd obj-$(DEB_HOST_GNU_TYPE)/libsinsp/test && ./unit-test-libsinsp
+	$(MAKE) -C obj-$(DEB_HOST_GNU_TYPE) run-unit-tests
 endif
 
 # Everything is small. Compressing creates extra work for little benefit, so I

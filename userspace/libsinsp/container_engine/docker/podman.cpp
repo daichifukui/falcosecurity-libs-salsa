@@ -21,12 +21,16 @@ limitations under the License.
 #include "runc.h"
 #include "sinsp.h"
 
+#include <glob.h>
+#include <unistd.h>
+
 #include <fstream>
 
 using namespace libsinsp::container_engine;
 using namespace libsinsp::runc;
 
 std::string podman::m_api_sock = "/run/podman/podman.sock";
+std::string podman::m_user_api_sock_pattern = "/run/user/*/podman/podman.sock";
 
 namespace {
 constexpr const cgroup_layout ROOT_PODMAN_CGROUP_LAYOUT[] = {
@@ -40,7 +44,7 @@ std::string get_systemd_cgroup(const sinsp_threadinfo *tinfo)
 	// in the cgroups field, so we have to do a check here, and load /proc/pid/cgroups
 	// ourselves if needed
 
-	for(const auto& it : tinfo->m_cgroups)
+	for(const auto& it : tinfo->cgroups())
 	{
 		if(it.first == "name=systemd")
 		{
@@ -93,38 +97,93 @@ int detect_podman(const sinsp_threadinfo *tinfo, std::string& container_id)
 	}
 
 	size_t pos = systemd_cgroup.find("podman-");
-	if(pos == std::string::npos)
+	if(pos != std::string::npos)
 	{
+		// .../podman-<pid>.scope/<container_id>
+		int podman_pid; // unused except to set the sscanf return value
+		char c;         // ^ same
+		if(sscanf(systemd_cgroup.c_str() + pos, "podman-%d.scope/%c", &podman_pid, &c) != 2)
+		{
+			// cgroup doesn't match the expected pattern
+			return libsinsp::procfs_utils::NO_MATCH;
+		}
+
+		if(!match_one_container_id(systemd_cgroup, ".scope/", "", container_id))
+		{
+			return libsinsp::procfs_utils::NO_MATCH;
+		}
+
+		int uid = get_userns_root_uid(tinfo);
+		if(uid == 0)
+		{
+			// root doesn't spawn rootless containers
+			return libsinsp::procfs_utils::NO_MATCH;
+		}
+
+		return uid;
+	}
+	else
+	{
+		// when rootless podman containers are run as a service,
+		// there's nothing identifying podman in the cgroup as it looks like:
+		// /user.slice/user-<uid>.slice/user@<uid>.service/<unit>/<container_id>
+		// where <unit> is whatever started the container, e.g. foo.service
+		//
+		// let's hope for the best and assume that all such cgroups are
+		// podman containers
+
+		// we can probably narrow the prefix down to ".service/" in the typical
+		// case but as we're already basically guessing, let's keep it generic
+		if(!match_one_container_id(systemd_cgroup, "/", "", container_id))
+		{
+			return libsinsp::procfs_utils::NO_MATCH;
+		}
+
+		int uid;
+		if (sscanf(systemd_cgroup.c_str(), "/user.slice/user-%d.slice/", &uid) == 1)
+		{
+			return uid;
+		}
 		return libsinsp::procfs_utils::NO_MATCH;
 	}
-
-	int podman_pid; // unused except to set the sscanf return value
-	char c;         // ^ same
-	if(sscanf(systemd_cgroup.c_str() + pos, "podman-%d.scope/%c", &podman_pid, &c) != 2)
-	{
-		// cgroup doesn't match the expected pattern
-		return libsinsp::procfs_utils::NO_MATCH;
-	}
-
-	if(!match_one_container_id(systemd_cgroup, ".scope/", "", container_id))
-	{
-		return libsinsp::procfs_utils::NO_MATCH;
-	}
-
-	int uid = get_userns_root_uid(tinfo);
-	if(uid == 0)
-	{
-		// root doesn't spawn rootless containers
-		return libsinsp::procfs_utils::NO_MATCH;
-	}
-
-	return uid;
 }
+}
+
+bool podman::can_api_sock_exist()
+{
+	glob_t gl;
+	int rc;
+	int glob_flags = 0;
+
+	// If the GNU extension GLOB_BRACE were universal, we could
+	// probably do this as one glob.
+
+	if (access(m_api_sock.c_str(), R_OK|W_OK) == 0)
+	{
+		return true;
+	}
+
+	// NULL is errfunc
+	rc = glob(m_user_api_sock_pattern.c_str(), glob_flags, NULL, &gl);
+	globfree(&gl);
+
+	return (rc == 0);
 }
 
 bool podman::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 {
 	std::string container_id, api_sock;
+
+	if(m_api_sock_can_exist == nullptr)
+	{
+		m_api_sock_can_exist.reset(new bool(can_api_sock_exist()));
+	}
+
+	if(! (*(m_api_sock_can_exist.get())))
+	{
+		return false;
+	}
+
 	int uid = detect_podman(tinfo, container_id);
 
 	switch(uid)
