@@ -1,8 +1,12 @@
-falcosecurity-libs (0.11.3+repack-1) UNRELEASED; urgency=medium
+falcosecurity-libs (0.11.3+repack-1) unstable; urgency=medium
 
   * New upstream release (Closes: #1034881)
+    - The libscap, libsinsp shared object split into subcomponent libraries
 
- -- Dima Kogan <dkogan@debian.org>  Tue, 11 Jul 2023 22:49:26 -0700
+    - Headers shipped into /usr/include/falcosecurity and not
+      /usr/include/falcosecurity-libs to conform with upstream
+
+ -- Dima Kogan <dkogan@debian.org>  Sat, 15 Jul 2023 08:52:13 -0700
 
 falcosecurity-libs (0.9.1-1) unstable; urgency=medium
 
