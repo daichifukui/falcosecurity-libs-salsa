@@ -7,7 +7,7 @@ if(LIBELF_INCLUDE)
     # we already have LIBELF
 elseif(NOT USE_BUNDLED_LIBELF)
     find_path(LIBELF_INCLUDE elf.h PATH_SUFFIXES elf)
-    find_library(LIBELF_LIB NAMES libelf.a libelf.so)
+    find_library(LIBELF_LIB NAMES libelf.so)
     if(LIBELF_LIB)
         message(STATUS "Found LIBELF: include: ${LIBELF_INCLUDE}, lib: ${LIBELF_LIB}")
     else()
