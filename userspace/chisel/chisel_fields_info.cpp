@@ -18,7 +18,6 @@ limitations under the License.
 //
 // Various helper functions to render stuff on the screen
 //
-#define __STDC_FORMAT_MACROS
 #include <stdio.h>
 #include <iostream>
 #include <assert.h>
@@ -34,6 +33,8 @@ limitations under the License.
 #define CONSOLE_LINE_LEN 79
 #define PRINTF_WRAP_CPROC(x) #x
 #define PRINTF_WRAP(x) PRINTF_WRAP_CPROC(x)
+
+using namespace std;
 
 struct summary_chisel_comparer
 {

@@ -20,7 +20,6 @@ limitations under the License.
 #include <string>
 #include <vector>
 
-#ifdef HAS_FILTERING
 class sinsp_filter_check;
 class filter_check_info;
 class sinsp;
@@ -33,7 +32,7 @@ class filter_check_list
 {
 public:
 	filter_check_list();
-	~filter_check_list();
+	virtual ~filter_check_list();
 	void add_filter_check(sinsp_filter_check* filter_check);
 	void get_all_fields(std::vector<const filter_check_info*>& list);
 	sinsp_filter_check* new_filter_check_from_another(sinsp_filter_check *chk);
@@ -55,4 +54,3 @@ public:
 // This is the "default" filter check list
 extern sinsp_filter_check_list g_filterlist;
 
-#endif // HAS_FILTERING

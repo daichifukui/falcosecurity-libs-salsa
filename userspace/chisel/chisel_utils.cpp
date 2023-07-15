@@ -56,11 +56,13 @@ limitations under the License.
 #define PATH_MAX 4096
 #endif
 
+using namespace std;
+
 const chiseldir_info g_chisel_dirs_array[] =
 	{
 		{false, ""}, // file as is
 #ifdef _WIN32
-		{false, "c:/sysdig/chisels/"},
+		{false, "c:/" CHISEL_TOOL_LIBRARY_NAME "/chisels/"},
 #endif
 		{false, "./chisels/"},
 		{true, "~/.chisels/"},
@@ -92,7 +94,7 @@ static std::string realpath_ex(const std::string& path)
 	}
 	std::string ret = resolved;
 	free(resolved);
-	return resolved;
+	return ret;
 }
 #endif
 

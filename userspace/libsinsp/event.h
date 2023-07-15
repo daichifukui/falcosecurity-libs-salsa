@@ -24,6 +24,7 @@ limitations under the License.
 
 #include "sinsp_inet.h"
 #include "sinsp_public.h"
+#include "sinsp_event_source.h"
 #include "scap.h"
 #include "gen_filter.h"
 #include "settings.h"
@@ -46,10 +47,15 @@ typedef enum filtercheck_field_flags
 	EPF_NONE              = 0,
 	EPF_FILTER_ONLY       = 1 << 0, ///< this field can only be used as a filter.
 	EPF_PRINT_ONLY        = 1 << 1, ///< this field can only be printed.
-	EPF_REQUIRES_ARGUMENT = 1 << 2, ///< this field includes an argument, under the form 'property.argument'.
+	EPF_ARG_REQUIRED      = 1 << 2, ///< this field includes an argument, under the form 'property.argument'.
 	EPF_TABLE_ONLY        = 1 << 3, ///< this field is designed to be used in a table and won't appear in the field listing.
 	EPF_INFO              = 1 << 4, ///< this field contains summary information about the event.
 	EPF_CONVERSATION      = 1 << 5, ///< this field can be used to identify conversations.
+	EPF_IS_LIST           = 1 << 6, ///< this field is a list of values.
+	EPF_ARG_ALLOWED       = 1 << 7, ///< this field optionally includes an argument.
+	EPF_ARG_INDEX         = 1 << 8, ///< this field accepts numeric arguments.
+	EPF_ARG_KEY           = 1 << 9, ///< this field accepts string arguments.
+	EPF_DEPRECATED        = 1 << 10,///< this field is deprecated.
 }filtercheck_field_flags;
 
 /*!
@@ -58,7 +64,7 @@ typedef enum filtercheck_field_flags
 typedef struct filtercheck_field_info
 {
 	ppm_param_type m_type; ///< Field type.
-	filtercheck_field_flags m_flags;  ///< Field flags.
+	uint32_t m_flags;  ///< Field flags.
 	ppm_print_format m_print_format;  ///< If this is a numeric field, this flag specifies if it should be rendered as octal, decimal or hex.
 	char m_name[64];  ///< Field name.
 	char m_display[64];  ///< Field display name (short description). May be empty.
@@ -77,7 +83,6 @@ class SINSP_PUBLIC sinsp_evttables
 {
 public:
 	const struct ppm_event_info* m_event_info; ///< List of events supported by the capture and analysis subsystems. Each entry fully documents an event and its parameters.
-	const struct ppm_syscall_desc* m_syscall_info_table; ///< List of system calls that the capture subsystem recognizes, including the ones that are not decoded yet.
 };
 
 /*!
@@ -194,19 +199,31 @@ public:
 	}
 
 	/*!
+	  \brief Get the event source index, as in the positional order of
+	  used by the event's inspector event sources.
+	  Returns sinsp_no_event_source_idx if the event source is unknown.
+	*/
+	inline size_t get_source_idx() const
+	{
+		return m_source_idx;
+	}
+
+	/*!
+	  \brief Get the event source name, as in the event's inspector
+	  event sources. Returns sinsp_no_event_source_name if
+	  the event source is unknown.
+	*/
+	inline const char* get_source_name() const
+	{
+		return m_source_name;
+	}
+
+	/*!
 	  \brief Get the event's flags.
 	*/
 	inline ppm_event_flags get_info_flags() const
 	{
 		return m_info->flags;
-	}
-
-	/*!
-	\brief Get the event's category.
-	*/
-	inline ppm_event_category get_info_category() const
-	{
-		return m_info->category;
 	}
 
 	/*!
@@ -232,9 +249,23 @@ public:
 	/*!
 	  \brief Return the event category.
 	*/
+	/// TODO: in the next future we need to rename this into `get_syscall_category_from_event`
 	inline ppm_event_category get_category() const
 	{
-		return m_info->category;
+		/* Every event category is composed of 2 parts:
+		 * 1. The highest bits represent the event category:
+		 *   - `EC_SYSCALL`
+		 *   - `EC_TRACEPOINT
+		 *   - `EC_PLUGIN`
+		 *   - `EC_METAEVENT`
+		 * 
+		 * 2. The lowest bits represent the syscall category
+		 * to which the specific event belongs.
+		 * 
+		 * This function removes the highest bits, so we consider only the syscall category.
+		 */
+		const int bitmask = EC_SYSCALL - 1;
+		return static_cast<ppm_event_category>(m_info->category & bitmask);
 	}
 
 	/*!
@@ -330,23 +361,13 @@ public:
 	*/
 	void get_category(OUT sinsp_evt::category* cat);
 
-#ifdef HAS_FILTERING
 	/*!
 	  \brief Return true if the event has been rejected by the filtering system.
 	*/
 	bool is_filtered_out();
 	scap_dump_flags get_dump_flags(OUT bool* should_drop);
-#endif
 
-	/*!
-	  \brief Return whether or not a simple consumer that privileges low overhead to
-	  full event capture should consider this event. (Generally, these events are
-	  automatically filtered out, but some events related to internal tracking are
-	  returned by next() anyway).
-	*/
-
-	bool simple_consumer_consider();
-
+	// todo(jasondellaluce): this is deprecated and will need to be removed
 	inline uint16_t get_source() const override
 	{
 		return ESRC_SINSP;
@@ -407,12 +428,16 @@ private:
 		m_fdinfo_name_changed = false;
 		m_iosize = 0;
 		m_poriginal_evt = NULL;
+		m_source_idx = sinsp_no_event_source_idx;
+		m_source_name = sinsp_no_event_source_name;
 	}
 	inline void init()
 	{
 		init_keep_threadinfo();
 		m_tinfo_ref.reset();
 		m_tinfo = NULL;
+		m_fdinfo = NULL;
+		m_fdinfo_name_changed = false;
 	}
 	inline void init(uint8_t* evdata, uint16_t cpuid)
 	{
@@ -425,8 +450,9 @@ private:
 		m_fdinfo_name_changed = false;
 		m_iosize = 0;
 		m_cpuid = cpuid;
-		m_evtnum = 0;
 		m_poriginal_evt = NULL;
+		m_source_idx = sinsp_no_event_source_idx;
+		m_source_name = sinsp_no_event_source_name;
 	}
 	inline void init(scap_evt *scap_event,
 			 ppm_event_info * ppm_event,
@@ -438,48 +464,92 @@ private:
 		m_tinfo_ref.reset(); // we don't own the threadinfo so don't try to manage its lifetime
 		m_tinfo = threadinfo;
 		m_fdinfo = fdinfo;
+		m_source_idx = sinsp_no_event_source_idx;
+		m_source_name = sinsp_no_event_source_name;
+	}
+	inline void init(scap_evt* scap_event,
+			 ppm_event_info* ppm_event,
+			 int32_t errorcode)
+	{
+		m_pevt = scap_event;
+		m_info = ppm_event;
+		m_errorcode = errorcode;
 	}
 	inline void load_params()
 	{
 		uint32_t j;
-		uint32_t nparams;
 		sinsp_evt_param par;
+		struct scap_sized_buffer params[PPM_MAX_EVENT_PARAMS];
 
-		// If we're reading a capture created with a newer version, it may contain
-		// new parameters. If instead we're reading an older version, the current
-		// event table entry may contain new parameters.
-		// Use the minimum between the two values.
-		nparams = m_info->nparams < m_pevt->nparams ? m_info->nparams : m_pevt->nparams;
-
-		char *valptr;
-		union {
-			uint16_t* lens16;
-			uint32_t* lens32;
-		} lens;
-
-		const bool large_payload = get_info_flags() & EF_LARGE_PAYLOAD;
-
-		if (large_payload) {
-			lens.lens32 = (uint32_t *)((char *)m_pevt + sizeof(struct ppm_evt_hdr));
-			// The offset in the block is instead always based on the capture value.
-			valptr = (char *)lens.lens32 + m_pevt->nparams * sizeof(uint32_t);
-		} else
-		{
-			lens.lens16 = (uint16_t*)((char*)m_pevt + sizeof(struct ppm_evt_hdr));
-			// The offset in the block is instead always based on the capture value.
-			valptr = (char *)lens.lens16 + m_pevt->nparams * sizeof(uint16_t);
-		}
 		m_params.clear();
 
+		uint32_t nparams = scap_event_decode_params(m_pevt, params);
+
+		/* We need the event info to overwrite some parameters if necessary. */
+		const struct ppm_event_info* event_info = &m_event_info_table[m_pevt->type];
+		int param_type = 0;
+		
 		for(j = 0; j < nparams; j++)
 		{
-			if (large_payload) {
-				par.init(valptr, lens.lens32[j]);
-				valptr += lens.lens32[j];
-			} else {
-				par.init(valptr, lens.lens16[j]);
-				valptr += lens.lens16[j];
+			/* Here we need to manage a particular case:
+			* 
+			*    - PT_CHARBUF
+			*    - PT_FSRELPATH
+			*    - PT_BYTEBUF
+			*    - PT_BYTEBUF
+			* 
+			* In the past these params could be `<NA>` or `(NULL)` or empty.
+			* Now they can be only empty! The ideal solution would be:
+			* 	params[i].buf = NULL;
+			*	params[i].size = 0;
+			* 
+			* The problem is that userspace is not
+			* able to manage `NULL` pointers... but it manages `<NA>` so we
+			* convert all these cases to `<NA>` when they are empty!
+			* 
+			* If we read scap-files we could face `(NULL)` params, so also in
+			* this case we convert them to `<NA>`.
+			* 
+			* To be honest there could be another corner case, but right now
+			* we don't have to manage it:
+			*    
+			*    - PT_SOCKADDR
+			*    - PT_SOCKTUPLE
+			*    - PT_FDLIST
+			* 
+			* Could be empty, so we will have:
+			* 	params[i].buf = "pointer to the next param";
+			*	params[i].size = 0;
+			* 
+			* However, as we said in the previous case, the ideal outcome would be:
+			* 	params[i].buf = NULL;
+			*	params[i].size = 0;
+			* 
+			* The difference with the previous case is that the userspace can manage
+			* these params when they have `params[i].size == 0`, so we don't have
+			* to use the `<NA>` workaround! We could also introduce the `NULL` and so
+			* put in place the ideal solution for this parameter, but before doing this
+			* we need to be sure that the userspace never tries to deference the pointer
+			* otherwise it will trigger a segmentation fault at run-time. So as a first
+			* step we would keep them as they are.
+			*/
+			param_type = event_info->params[j].type;
+			
+			if((param_type == PT_CHARBUF ||
+				param_type == PT_FSRELPATH ||
+				param_type == PT_FSPATH)
+				&&
+				(params[j].size == 0 ||
+				(params[j].size == 7 && strncmp((char*)params[j].buf, "(NULL)", 7) == 0)))
+			{
+				/* Overwrite the value and the size of the param.
+				* 5 = strlen("<NA>") + `\0`.
+				*/
+				params[j].buf = (void*)"<NA>";
+				params[j].size = 5;
 			}
+
+			par.init((char*)params[j].buf, (int)params[j].size);
 			m_params.push_back(par);
 		}
 	}
@@ -488,6 +558,7 @@ private:
 	char* render_fd(int64_t fd, const char** resolved_str, sinsp_evt::param_fmt fmt);
 	int render_fd_json(Json::Value *ret, int64_t fd, const char** resolved_str, sinsp_evt::param_fmt fmt);
 	uint32_t get_dump_flags();
+	static bool clone_event(sinsp_evt& dest, const sinsp_evt& src);
 
 VISIBILITY_PRIVATE
 	enum flags
@@ -524,14 +595,18 @@ VISIBILITY_PRIVATE
 	uint32_t m_iosize;
 	int32_t m_errorcode;
 	int32_t m_rawbuf_str_len;
-#ifdef HAS_FILTERING
 	bool m_filtered_out;
-#endif
 	const struct ppm_event_info* m_event_info_table;
+
+	std::shared_ptr<sinsp_fdinfo_t> m_fdinfo_ref;
+
+	size_t m_source_idx;
+	const char* m_source_name;
 
 	friend class sinsp;
 	friend class sinsp_parser;
 	friend class sinsp_threadinfo;
+	friend class sinsp_plugin;
 	friend class sinsp_analyzer;
 	friend class sinsp_filter_check_event;
 	friend class sinsp_filter_check_thread;
@@ -540,7 +615,7 @@ VISIBILITY_PRIVATE
 	friend class sinsp_analyzer_parsers;
 	friend class lua_cbacks;
 	friend class sinsp_container_manager;
-	friend class sinsp_table;
+	friend class chisel_table;
 	friend class sinsp_cursesui;
 	friend class sinsp_baseliner;
 	friend class capture_job_handler;
@@ -550,6 +625,7 @@ VISIBILITY_PRIVATE
 	friend class protocol_manager;
 	friend class test_helpers::event_builder;
 	friend class test_helpers::sinsp_mock;
+	friend class sinsp_usergroup_manager;
 };
 
 /*@}*/

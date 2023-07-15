@@ -20,6 +20,8 @@ limitations under the License.
 #include <string>
 #include <vector>
 #include <list>
+#include <set>
+#include <unordered_set>
 #include <cctype>
 #include <algorithm>
 #include <locale>
@@ -28,7 +30,8 @@ limitations under the License.
 #include <tuples.h>
 #include <scap.h>
 #include "json/json.h"
-#include "../common/strlcpy.h"
+#include "../common/types.h"
+#include "sinsp_public.h"
 
 class sinsp_evttables;
 typedef union _sinsp_sockinfo sinsp_sockinfo;
@@ -82,13 +85,17 @@ public:
 	static bool startswith(const std::string& s, const std::string& prefix);
 
 	//
+	// Transform a hex string into bytes 
+	//
+	static bool unhex(const std::vector<char> &hex_chars, std::vector<char> &hex_bytes);
+
+	//
 	// Concatenate two paths and puts the result in "target".
 	// If path2 is relative, the concatenation happens and the result is true.
 	// If path2 is absolute, the concatenation does not happen, target contains path2 and the result is false.
 	// Assumes that path1 is well formed.
-	// Supports both unix and windows paths. Use the windows_paths argument to specify which one you want.
 	//
-	static bool concatenate_paths(char* target, uint32_t targetlen, const char* path1, uint32_t len1, const char* path2, uint32_t len2, bool windows_paths);
+	static bool concatenate_paths(char* target, uint32_t targetlen, const char* path1, uint32_t len1, const char* path2, uint32_t len2);
 
 	//
 	// Determines if an IPv6 address is IPv4-mapped
@@ -140,6 +147,13 @@ public:
         // timezone of Z for UTC, but does support parsing fractional seconds,
         // unlike get_epoch_utc_seconds_* below.
 	static bool parse_iso_8601_utc_string(const std::string& time_str, uint64_t &ns);
+
+	//
+	// Convert caps from their numeric representation to a space-separated string list
+	//
+	static std::string caps_to_string(const uint64_t caps);
+	
+	static uint64_t get_max_caps();
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -168,6 +182,31 @@ inline void sanitize_string(std::string &str)
 	//
 	// Optimize for the release case, then.
 	str.erase(remove_if(str.begin(), str.end(), g_invalidchar()), str.end());
+}
+
+inline void remove_duplicate_path_separators(std::string &str)
+{
+    // Light fd name sanitization if fd is a file - only remove consecutive duplicate separators
+    if(str.size() < 2)
+    {
+        // There is nothing to do if there are 0 or 1 chars in the string, protecting dereference operations
+        return;
+    }
+
+    char prev_char = *str.begin();
+
+    for (auto cur_char_it = str.begin() + 1; cur_char_it != str.end();)
+    {
+        if (prev_char == *cur_char_it && prev_char == '/')
+        {
+            cur_char_it = str.erase(cur_char_it);
+        }
+        else
+        {
+            prev_char = *cur_char_it;
+            cur_char_it++;
+        }
+    }
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -364,20 +403,12 @@ struct ci_compare
 	// less-than, for use in STL containers
 	bool operator() (const std::string& a, const std::string& b) const
 	{
-#ifndef _WIN32
 		return strcasecmp(a.c_str(), b.c_str()) < 0;
-#else
-		return lstrcmpiA(a.c_str(), b.c_str()) < 0;
-#endif // _WIN32
 	}
 
 	static bool is_equal(const std::string& a, const std::string& b)
 	{
-#ifndef _WIN32
 		return strcasecmp(a.c_str(), b.c_str()) == 0;
-#else
-		return lstrcmpiA(a.c_str(), b.c_str()) == 0;
-#endif // _WIN32
 	}
 };
 
@@ -399,3 +430,37 @@ inline void hash_combine(std::size_t &seed, const T& val)
 {
 	seed ^= std::hash<T>()(val) + 0x9e3779b9 + (seed<<6) + (seed>>2);
 }
+
+///////////////////////////////////////////////////////////////////////////////
+// Log helpers
+///////////////////////////////////////////////////////////////////////////////
+void sinsp_scap_debug_log_fn(const char* msg);
+
+///////////////////////////////////////////////////////////////////////////////
+// Set operation functions.
+///////////////////////////////////////////////////////////////////////////////
+
+
+template<typename T>
+std::set<T> unordered_set_to_ordered(const std::unordered_set<T>& unordered_set);
+
+template<typename T>
+std::unordered_set<T> unordered_set_difference(const std::unordered_set<T>& a, const std::unordered_set<T>& b);
+
+template<typename T>
+std::set<T> set_difference(const std::set<T>& a, const std::set<T>& b);
+
+template<typename T>
+std::unordered_set<T> unordered_set_union(const std::unordered_set<T>& a, const std::unordered_set<T>& b);
+
+template<typename T>
+std::set<T> set_union(const std::set<T>& a, const std::set<T>& b);
+
+template<typename T>
+std::unordered_set<T> unordered_set_intersection(const std::unordered_set<T>& a, const std::unordered_set<T>& b);
+
+template<typename T>
+std::set<T> set_intersection(const std::set<T>& a, const std::set<T>& b);
+
+std::string concat_set_in_order(const std::unordered_set<std::string>& s, const std::string& delim = ", ");
+std::string concat_set_in_order(const std::set<std::string>& s, const std::string& delim = ", ");

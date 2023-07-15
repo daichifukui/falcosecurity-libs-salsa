@@ -29,17 +29,18 @@ limitations under the License.
 #define NOMINMAX
 #endif
 
-#include <regex>
 #include <algorithm>
 
 #include "sinsp.h"
 #include "sinsp_int.h"
 #include "utils.h"
 
-#ifdef HAS_FILTERING
+#include "strlcpy.h"
+
 #include "filter.h"
 #include "filterchecks.h"
 #include "value_parser.h"
+#include "filter/parser.h"
 #ifndef _WIN32
 #include "arpa/inet.h"
 #endif
@@ -84,8 +85,14 @@ bool flt_compare_uint64(cmpop op, uint64_t operand1, uint64_t operand2)
 	case CO_ICONTAINS:
 		throw sinsp_exception("'icontains' not supported for numeric filters");
 		return false;
+	case CO_BCONTAINS:
+		throw sinsp_exception("'bcontains' not supported for numeric filters");
+		return false;
 	case CO_STARTSWITH:
 		throw sinsp_exception("'startswith' not supported for numeric filters");
+		return false;
+	case CO_BSTARTSWITH:
+		throw sinsp_exception("'bstartswith' not supported for numeric filters");
 		return false;
 	case CO_ENDSWITH:
 		throw sinsp_exception("'endswith' not supported for numeric filters");
@@ -121,12 +128,18 @@ bool flt_compare_int64(cmpop op, int64_t operand1, int64_t operand2)
 	case CO_ICONTAINS:
 		throw sinsp_exception("'icontains' not supported for numeric filters");
 		return false;
+	case CO_BCONTAINS:
+		throw sinsp_exception("'bcontains' not supported for numeric filters");
+		return false;
 	case CO_STARTSWITH:
 		throw sinsp_exception("'startswith' not supported for numeric filters");
 		return false;
-        case CO_ENDSWITH:
-                throw sinsp_exception("'endswith' not supported for numeric filters");
-                return false;
+	case CO_BSTARTSWITH:
+		throw sinsp_exception("'bstartswith' not supported for numeric filters");
+		return false;
+	case CO_ENDSWITH:
+		throw sinsp_exception("'endswith' not supported for numeric filters");
+		return false;
 	case CO_GLOB:
 		throw sinsp_exception("'glob' not supported for numeric filters");
 		return false;
@@ -149,8 +162,8 @@ bool flt_compare_string(cmpop op, char* operand1, char* operand2)
     case CO_ICONTAINS:
 #ifdef _WIN32
 	{
-		string s1(operand1);
-		string s2(operand2);
+		std::string s1(operand1);
+		std::string s2(operand2);
 		std::transform(s1.begin(), s1.end(), s1.begin(), [](unsigned char c){ return std::tolower(c); });
 		std::transform(s2.begin(), s2.end(), s2.begin(), [](unsigned char c){ return std::tolower(c); });
 		return (strstr(s1.c_str(), s2.c_str()) != NULL);
@@ -158,9 +171,13 @@ bool flt_compare_string(cmpop op, char* operand1, char* operand2)
 #else
 		return (strcasestr(operand1, operand2) != NULL);
 #endif
+	case CO_BCONTAINS:
+		throw sinsp_exception("'bcontains' not supported for string filters");
 	case CO_STARTSWITH:
 		return (strncmp(operand1, operand2, strlen(operand2)) == 0);
-	case CO_ENDSWITH: 
+	case CO_BSTARTSWITH:
+		throw sinsp_exception("'bstartswith' not supported for string filters");
+	case CO_ENDSWITH:
 		return (sinsp_utils::endswith(operand1, operand2));
 	case CO_GLOB:
 		return sinsp_utils::glob_match(operand2, operand1);
@@ -191,9 +208,13 @@ bool flt_compare_buffer(cmpop op, char* operand1, char* operand2, uint32_t op1_l
 		return (memmem(operand1, op1_len, operand2, op2_len) != NULL);
 	case CO_ICONTAINS:
 		throw sinsp_exception("'icontains' not supported for buffer filters");
+	case CO_BCONTAINS:
+		return (memmem(operand1, op1_len, operand2, op2_len) != NULL);
 	case CO_STARTSWITH:
-		return (memcmp(operand1, operand2, op2_len) == 0);
-	case CO_ENDSWITH: 
+		return op2_len <= op1_len && (memcmp(operand1, operand2, op2_len) == 0);
+	case CO_BSTARTSWITH:
+		return op2_len <= op1_len && (memcmp(operand1, operand2, op2_len) == 0);
+	case CO_ENDSWITH:
 		return (sinsp_utils::endswith(operand1, operand2, op1_len, op2_len));
 	case CO_GLOB:
 		throw sinsp_exception("'glob' not supported for buffer filters");
@@ -234,8 +255,14 @@ bool flt_compare_double(cmpop op, double operand1, double operand2)
 	case CO_ICONTAINS:
 		throw sinsp_exception("'icontains' not supported for numeric filters");
 		return false;
+	case CO_BCONTAINS:
+		throw sinsp_exception("'bcontains' not supported for numeric filters");
+		return false;
 	case CO_STARTSWITH:
 		throw sinsp_exception("'startswith' not supported for numeric filters");
+		return false;
+	case CO_BSTARTSWITH:
+		throw sinsp_exception("'bstartswith' not supported for numeric filters");
 		return false;
 	case CO_ENDSWITH:
 		throw sinsp_exception("'endswith' not supported for numeric filters");
@@ -249,7 +276,7 @@ bool flt_compare_double(cmpop op, double operand1, double operand2)
 	}
 }
 
-bool flt_compare_ipv4net(cmpop op, uint64_t operand1, ipv4net* operand2)
+bool flt_compare_ipv4net(cmpop op, uint64_t operand1, const ipv4net* operand2)
 {
 	switch(op)
 	{
@@ -266,8 +293,14 @@ bool flt_compare_ipv4net(cmpop op, uint64_t operand1, ipv4net* operand2)
 	case CO_ICONTAINS:
 		throw sinsp_exception("'icontains' not supported for numeric filters");
 		return false;
+	case CO_BCONTAINS:
+		throw sinsp_exception("'bcontains' not supported for numeric filters");
+		return false;
 	case CO_STARTSWITH:
 		throw sinsp_exception("'startswith' not supported for numeric filters");
+		return false;
+	case CO_BSTARTSWITH:
+		throw sinsp_exception("'bstartswith' not supported for numeric filters");
 		return false;
 	case CO_ENDSWITH:
 		throw sinsp_exception("'endswith' not supported for numeric filters");
@@ -295,8 +328,14 @@ bool flt_compare_ipv6addr(cmpop op, ipv6addr *operand1, ipv6addr *operand2)
 	case CO_ICONTAINS:
 		throw sinsp_exception("'icontains' not supported for ipv6 addresses");
 		return false;
+	case CO_BCONTAINS:
+		throw sinsp_exception("'bcontains' not supported for ipv6 addresses");
+		return false;
 	case CO_STARTSWITH:
 		throw sinsp_exception("'startswith' not supported for ipv6 addresses");
+		return false;
+	case CO_BSTARTSWITH:
+		throw sinsp_exception("'bstartswith' not supported for ipv6 addresses");
 		return false;
 	case CO_GLOB:
 		throw sinsp_exception("'glob' not supported for ipv6 addresses");
@@ -306,23 +345,29 @@ bool flt_compare_ipv6addr(cmpop op, ipv6addr *operand1, ipv6addr *operand2)
 	}
 }
 
-bool flt_compare_ipv6net(cmpop op, ipv6addr *operand1, ipv6addr *operand2)
+bool flt_compare_ipv6net(cmpop op, const ipv6addr *operand1, const ipv6net *operand2)
 {
 	switch(op)
 	{
 	case CO_EQ:
 	case CO_IN:
-		return operand1->in_subnet(*operand2);
+		return operand2->in_cidr(*operand1);
 	case CO_NE:
-		return !operand1->in_subnet(*operand2);
+		return !operand2->in_cidr(*operand1);
 	case CO_CONTAINS:
 		throw sinsp_exception("'contains' not supported for ipv6 networks");
 		return false;
 	case CO_ICONTAINS:
 		throw sinsp_exception("'icontains' not supported for ipv6 networks");
 		return false;
+	case CO_BCONTAINS:
+		throw sinsp_exception("'bcontains' not supported for ipv6 networks");
+		return false;
 	case CO_STARTSWITH:
 		throw sinsp_exception("'startswith' not supported for ipv6 networks");
+		return false;
+	case CO_BSTARTSWITH:
+		throw sinsp_exception("'bstartswith' not supported for ipv6 networks");
 		return false;
 	case CO_GLOB:
 		throw sinsp_exception("'glob' not supported for ipv6 networks");
@@ -357,16 +402,19 @@ bool flt_compare(cmpop op, ppm_param_type type, void* operand1, void* operand2, 
 	case PT_ERRNO:
 		return flt_compare_int64(op, *(int64_t*)operand1, *(int64_t*)operand2);
 	case PT_FLAGS8:
+	case PT_ENUMFLAGS8:
 	case PT_UINT8:
 	case PT_SIGTYPE:
 		return flt_compare_uint64(op, (uint64_t)*(uint8_t*)operand1, (uint64_t)*(uint8_t*)operand2);
 	case PT_FLAGS16:
 	case PT_UINT16:
+	case PT_ENUMFLAGS16:
 	case PT_PORT:
 	case PT_SYSCALLID:
 		return flt_compare_uint64(op, (uint64_t)*(uint16_t*)operand1, (uint64_t)*(uint16_t*)operand2);
 	case PT_UINT32:
 	case PT_FLAGS32:
+	case PT_ENUMFLAGS32:
 	case PT_MODE:
 	case PT_BOOL:
 	case PT_IPV4ADDR:
@@ -376,7 +424,7 @@ bool flt_compare(cmpop op, ppm_param_type type, void* operand1, void* operand2, 
 	case PT_IPV6ADDR:
 		return flt_compare_ipv6addr(op, (ipv6addr *)operand1, (ipv6addr *)operand2);
 	case PT_IPV6NET:
-		return flt_compare_ipv6net(op, (ipv6addr *)operand1, (ipv6addr*)operand2);
+		return flt_compare_ipv6net(op, (ipv6addr *)operand1, (ipv6net*)operand2);
 	case PT_IPADDR:
 		if(op1_len == sizeof(struct in_addr))
 		{
@@ -388,7 +436,7 @@ bool flt_compare(cmpop op, ppm_param_type type, void* operand1, void* operand2, 
 		}
 		else
 		{
-			throw sinsp_exception("rawval_to_string called with IP address of incorrect size " + to_string(op1_len));
+			throw sinsp_exception("rawval_to_string called with IP address of incorrect size " + std::to_string(op1_len));
 		}
 	case PT_IPNET:
 		if(op1_len == sizeof(struct in_addr))
@@ -401,7 +449,7 @@ bool flt_compare(cmpop op, ppm_param_type type, void* operand1, void* operand2, 
 		}
 		else
 		{
-			throw sinsp_exception("rawval_to_string called with IP network of incorrect size " + to_string(op1_len));
+			throw sinsp_exception("rawval_to_string called with IP network of incorrect size " + std::to_string(op1_len));
 		}
 	case PT_UINT64:
 	case PT_RELTIME:
@@ -483,6 +531,7 @@ bool flt_compare_avg(cmpop op,
 		return flt_compare_int64(op, i641, i642);
 	case PT_FLAGS8:
 	case PT_UINT8:
+	case PT_ENUMFLAGS8:
 	case PT_SIGTYPE:
 		u641 = ((uint64_t)*(uint8_t*)operand1) / cnt1;
 		u642 = ((uint64_t)*(uint8_t*)operand2) / cnt2;
@@ -491,6 +540,7 @@ bool flt_compare_avg(cmpop op,
 		return flt_compare_uint64(op, u641, u642);
 	case PT_FLAGS16:
 	case PT_UINT16:
+	case PT_ENUMFLAGS16:
 	case PT_PORT:
 	case PT_SYSCALLID:
 		u641 = ((uint64_t)*(uint16_t*)operand1) / cnt1;
@@ -500,6 +550,7 @@ bool flt_compare_avg(cmpop op,
 		return flt_compare_uint64(op, u641, u642);
 	case PT_UINT32:
 	case PT_FLAGS32:
+	case PT_ENUMFLAGS32:
 	case PT_MODE:
 	case PT_BOOL:
 	case PT_IPV4ADDR:
@@ -542,33 +593,9 @@ sinsp_filter_check::sinsp_filter_check()
 	m_info.m_fields = NULL;
 	m_info.m_nfields = -1;
 	m_val_storage_len = 0;
-	m_aggregation = A_NONE;
-	m_merge_aggregation = A_NONE;
-	m_val_storages = vector<vector<uint8_t>> (1, vector<uint8_t>(256));
-	m_val_storages_min_size = (numeric_limits<uint32_t>::max)();
-	m_val_storages_max_size = (numeric_limits<uint32_t>::min)();
-
-	// Do this once
-	if(s_all_event_types.size() == 0)
-	{
-		sinsp_evttables* einfo = m_inspector->get_event_info_tables();
-		const struct ppm_event_info* etable = einfo->m_event_info;
-
-		//
-		// Fill in from 2 to PPM_EVENT_MAX-1. 0 and 1 are excluded as
-		// those are PPM_GENERIC_E/PPME_GENERIC_X.
-		for(uint16_t i = 2; i < PPM_EVENT_MAX; i++)
-		{
-			// Skip "old" event versions that have been replaced
-			// by newer event versions, or events that are unused.
-			if(etable[i].flags & (EF_OLD_VERSION | EF_UNUSED))
-			{
-				continue;
-			}
-
-			s_all_event_types.insert(i);
-		}
-	}
+	m_val_storages = std::vector<std::vector<uint8_t>> (1, std::vector<uint8_t>(256));
+	m_val_storages_min_size = (std::numeric_limits<uint32_t>::max)();
+	m_val_storages_max_size = (std::numeric_limits<uint32_t>::min)();
 }
 
 void sinsp_filter_check::set_inspector(sinsp* inspector)
@@ -635,9 +662,18 @@ Json::Value sinsp_filter_check::rawval_to_json(uint8_t* rawval,
 				ASSERT(false);
 				return Json::nullValue;
 			}
-
+		case PT_DOUBLE:
+			if(print_format == PF_DEC)
+			{
+		 		return (Json::Value::Int64)(int64_t)*(double*)rawval;
+			}
+			else
+			{
+				return (Json::Value)*(double*)rawval;
+			}
 		case PT_INT64:
 		case PT_PID:
+		case PT_FD:
 			if(print_format == PF_DEC ||
 			   print_format == PF_ID)
 			{
@@ -736,11 +772,12 @@ Json::Value sinsp_filter_check::rawval_to_json(uint8_t* rawval,
 		case PT_IPV4ADDR:
 		case PT_IPV6ADDR:
 		case PT_IPADDR:
+		case PT_IPNET:
 		case PT_FSRELPATH:
 			return rawval_to_string(rawval, ptype, print_format, len);
 		default:
 			ASSERT(false);
-			throw sinsp_exception("wrong event type " + to_string((long long) ptype));
+			throw sinsp_exception("wrong param type " + std::to_string((long long) ptype));
 	}
 }
 
@@ -830,6 +867,7 @@ char* sinsp_filter_check::rawval_to_string(uint8_t* rawval,
 		case PT_INT64:
 		case PT_PID:
 		case PT_ERRNO:
+		case PT_FD:
 			if(print_format == PF_OCT)
 			{
 				prfmt = (char*)"%" PRIo64;
@@ -1012,7 +1050,7 @@ char* sinsp_filter_check::rawval_to_string(uint8_t* rawval,
 
 			if(NULL == inet_ntop(AF_INET6, rawval, address, INET6_ADDRSTRLEN))
 			{
-				strcpy(address, "<NA>");
+				strlcpy(address, "<NA>", INET6_ADDRSTRLEN);
 			}
 
 			strlcpy(m_getpropertystr_storage, address, sizeof(m_getpropertystr_storage));
@@ -1030,7 +1068,7 @@ char* sinsp_filter_check::rawval_to_string(uint8_t* rawval,
 			}
 			else
 			{
-				throw sinsp_exception("rawval_to_string called with IP address of incorrect size " + to_string(len));
+				throw sinsp_exception("rawval_to_string called with IP address of incorrect size " + std::to_string(len));
 			}
 
 		case PT_DOUBLE:
@@ -1038,23 +1076,41 @@ char* sinsp_filter_check::rawval_to_string(uint8_t* rawval,
 					 sizeof(m_getpropertystr_storage),
 					 "%.1lf", *(double*)rawval);
 			return m_getpropertystr_storage;
+		case PT_IPNET:
+			snprintf(m_getpropertystr_storage,
+				 sizeof(m_getpropertystr_storage),
+				 "<IPNET>");
+			return m_getpropertystr_storage;
 		default:
 			ASSERT(false);
-			throw sinsp_exception("wrong event type " + to_string((long long) ptype));
+			throw sinsp_exception("wrong param type " + std::to_string((long long) ptype));
 	}
 }
 
 char* sinsp_filter_check::tostring(sinsp_evt* evt)
 {
-	uint32_t len;
-	uint8_t* rawval = extract(evt, &len);
-
-	if(rawval == NULL)
+	m_extracted_values.clear();
+	if(!extract_cached(evt, m_extracted_values))
 	{
 		return NULL;
 	}
 
-	return rawval_to_string(rawval, m_field->m_type, m_field->m_print_format, len);
+	if (m_field->m_flags & EPF_IS_LIST)
+	{
+		std::string res = "(";
+		for (auto &val : m_extracted_values)
+		{
+			if (res.size() > 1)
+			{
+				res += ",";
+			}
+			res += rawval_to_string(val.ptr, m_field->m_type, m_field->m_print_format, val.len);
+		}
+		res += ")";
+		strlcpy(m_getpropertystr_storage, res.c_str(), sizeof(m_getpropertystr_storage));
+		return m_getpropertystr_storage;
+	}
+	return rawval_to_string(m_extracted_values[0].ptr, m_field->m_type, m_field->m_print_format, m_extracted_values[0].len);
 }
 
 Json::Value sinsp_filter_check::tojson(sinsp_evt* evt)
@@ -1064,12 +1120,21 @@ Json::Value sinsp_filter_check::tojson(sinsp_evt* evt)
 
 	if(jsonval == Json::nullValue)
 	{
-		uint8_t* rawval = extract(evt, &len);
-		if(rawval == NULL)
+		m_extracted_values.clear();
+		if(!extract_cached(evt, m_extracted_values))
 		{
 			return Json::nullValue;
 		}
-		return rawval_to_json(rawval, m_field->m_type, m_field->m_print_format, len);
+
+		if (m_field->m_flags & EPF_IS_LIST)
+		{
+			for (auto &val : m_extracted_values)
+			{
+				jsonval.append(rawval_to_json(val.ptr, m_field->m_type, m_field->m_print_format, val.len));
+			}
+			return jsonval;
+		}
+		return rawval_to_json(m_extracted_values[0].ptr, m_field->m_type, m_field->m_print_format, m_extracted_values[0].len);
 	}
 
 	return jsonval;
@@ -1084,24 +1149,22 @@ int32_t sinsp_filter_check::parse_field_name(const char* str, bool alloc_state, 
 	ASSERT(m_info.m_fields != NULL);
 	ASSERT(m_info.m_nfields != -1);
 
-	string val(str);
-
 	m_field_id = 0xffffffff;
 
 	for(j = 0; j < m_info.m_nfields; j++)
 	{
-		string fldname = m_info.m_fields[j].m_name;
-		int32_t fldlen = (uint32_t)fldname.length();
-
-		if(val.compare(0, fldlen, fldname) == 0)
+		int32_t fldlen = (int32_t)strlen(m_info.m_fields[j].m_name);
+		if(fldlen <= max_fldlen)
 		{
-			if(fldlen > max_fldlen)
-			{
-				m_field_id = j;
-				m_field = &m_info.m_fields[j];
-				max_fldlen = fldlen;
-				max_flags = (m_info.m_fields[j]).m_flags;
-			}
+			continue;
+		}
+
+		if(strncmp(str, m_info.m_fields[j].m_name, fldlen) == 0)
+		{
+			m_field_id = j;
+			m_field = &m_info.m_fields[j];
+			max_fldlen = fldlen;
+			max_flags = (m_info.m_fields[j]).m_flags;
 		}
 	}
 
@@ -1109,7 +1172,7 @@ int32_t sinsp_filter_check::parse_field_name(const char* str, bool alloc_state, 
 	{
 		if(max_flags & EPF_FILTER_ONLY)
 		{
-			throw sinsp_exception(string(str) + " is filter only and cannot be used as a display field");
+			throw sinsp_exception(std::string(str) + " is filter only and cannot be used as a display field");
 		}
 	}
 
@@ -1122,7 +1185,7 @@ void sinsp_filter_check::add_filter_value(const char* str, uint32_t len, uint32_
 
 	if (i >= m_val_storages.size())
 	{
-		m_val_storages.push_back(vector<uint8_t>(256));
+		m_val_storages.push_back(std::vector<uint8_t>(256));
 	}
 
 	parsed_len = parse_filter_value(str, len, filter_value_p(i), filter_value(i)->size());
@@ -1130,6 +1193,7 @@ void sinsp_filter_check::add_filter_value(const char* str, uint32_t len, uint32_
 	// XXX/mstemm this doesn't work if someone called
 	// add_filter_value more than once for a given index.
 	filter_value_t item(filter_value_p(i), parsed_len);
+	m_vals.push_back(item);
 	m_val_storages_members.insert(item);
 
 	if(parsed_len < m_val_storages_min_size)
@@ -1158,7 +1222,7 @@ size_t sinsp_filter_check::parse_filter_value(const char* str, uint32_t len, uin
 	{
 		if(len >= storage_len)
 		{
-			throw sinsp_exception("filter parameter too long:" + string(str));
+			throw sinsp_exception("filter parameter too long:" + std::string(str));
 		}
 		memcpy(storage, str, len);
 		m_val_storage_len = len;
@@ -1176,6 +1240,124 @@ size_t sinsp_filter_check::parse_filter_value(const char* str, uint32_t len, uin
 const filtercheck_field_info* sinsp_filter_check::get_field_info()
 {
 	return &m_info.m_fields[m_field_id];
+}
+
+bool sinsp_filter_check::flt_compare(cmpop op, ppm_param_type type, std::vector<extract_value_t>& values, uint32_t op2_len)
+{
+	if (m_info.m_fields[m_field_id].m_flags & EPF_IS_LIST)
+	{
+		// NOTE: using m_val_storages_members.find(item) relies on memcmp to
+		// compare filter_value_t values, and not the base-level flt_compare.
+		// This has two main consequences. First, this only works for equality
+		// comparison, which luckily is what we want for 'in' and 'intersects'.
+		// Second, the comparison happens between the value parsed data, which
+		// means it may not work for all the supported data types, since
+		// flt_compare uses some additional logic for certain data types (e.g. ipv6).
+		// None of the libsinsp internal filterchecks use list type fields for now.
+		//
+		// todo(jasondellaluce): refactor filter_value_t to actually use flt_compare instead of memcmp.
+		switch (type)
+		{
+			case PT_CHARBUF:
+			case PT_UINT64:
+			case PT_RELTIME:
+			case PT_ABSTIME:
+			case PT_BOOL:
+			case PT_IPADDR:
+			case PT_IPNET:
+				break;
+			default:
+				throw sinsp_exception("list filters are not supported for type " + std::string(param_type_to_string(type)));
+		}
+		filter_value_t item(NULL, 0);
+		switch (op)
+		{
+			case CO_EXISTS:
+				// note: sinsp_filter_check_*::compare already discard NULL values
+				return true;
+			case CO_IN:
+				for (const auto& it : values)
+				{
+					item.first = it.ptr;
+					item.second = it.len;
+					
+					// note: PT_IPNET would not work with simple memcmp comparison
+					// todo(jasondellaluce): refactor filter_value_t to actually use flt_compare instead of memcmp.
+					if (type == PT_IPNET)
+					{
+						bool found = false;
+						for (const auto& m : m_val_storages_members)
+						{
+							if (::flt_compare(CO_EQ, type, item.first, m.first, item.second, m.second))
+							{
+								found = true;
+								break;
+							}
+						}
+						if (!found)
+						{
+							return false;
+						}
+					}
+					else
+					{
+						if(it.len < m_val_storages_min_size || it.len > m_val_storages_max_size
+							 || m_val_storages_members.find(item) == m_val_storages_members.end())
+						{
+							return false;
+						}
+					}
+				}
+				return true;
+			case CO_INTERSECTS:
+				for (const auto& it : values)
+				{
+					item.first = it.ptr;
+					item.second = it.len;
+
+					// note: PT_IPNET would not work with simple memcmp comparison
+					// todo(jasondellaluce): refactor filter_value_t to actually use flt_compare instead of memcmp.
+					if (type == PT_IPNET)
+					{
+						for (const auto& m : m_val_storages_members)
+						{
+							if (::flt_compare(CO_EQ, type, item.first, m.first, item.second, m.second))
+							{
+								return true;
+							}
+						}
+					}
+					else
+					{
+						if(it.len >= m_val_storages_min_size && it.len <= m_val_storages_max_size
+							&& m_val_storages_members.find(item) != m_val_storages_members.end())
+						{
+							return true;
+						}
+					}
+				}
+				return false;
+			default:
+				ASSERT(false);
+				throw sinsp_exception("list filter '"
+					+ std::string(m_info.m_fields[m_field_id].m_name)
+					+ "' only supports operators 'exists', 'in' and 'intersects'");
+		}
+	}
+	else if (values.size() > 1)
+	{
+		ASSERT(false);
+		throw sinsp_exception("non-list filter '"
+			+ std::string(m_info.m_fields[m_field_id].m_name)
+			+ "' expected to extract a single value, but "
+			+ std::to_string(values.size()) + " were found");
+	}
+
+	return flt_compare(m_cmpop,
+		m_info.m_fields[m_field_id].m_type,
+		values[0].ptr,
+		values[0].len,
+		op2_len);
 }
 
 bool sinsp_filter_check::flt_compare(cmpop op, ppm_param_type type, void* operand1, uint32_t op1_len, uint32_t op2_len)
@@ -1256,13 +1438,36 @@ bool sinsp_filter_check::flt_compare(cmpop op, ppm_param_type type, void* operan
 	}
 }
 
-uint8_t* sinsp_filter_check::extract(gen_event *evt, OUT uint32_t* len, bool sanitize_strings)
+bool sinsp_filter_check::extract(gen_event *evt, OUT std::vector<extract_value_t>& values, bool sanitize_strings)
 {
-	return extract((sinsp_evt *) evt, len, sanitize_strings);
+	return extract((sinsp_evt *) evt, values, sanitize_strings);
 }
 
-uint8_t* sinsp_filter_check::extract_cached(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings)
+bool sinsp_filter_check::extract(sinsp_evt *evt, OUT std::vector<extract_value_t>& values, bool sanitize_strings)
 {
+	values.clear();
+	extract_value_t val;
+	val.ptr = extract(evt, &val.len, sanitize_string);
+	if (val.ptr != NULL)
+	{
+		values.push_back(val);
+		return true;
+	}
+	return false;
+}
+
+uint8_t* sinsp_filter_check::extract(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings)
+{
+	return NULL;
+}
+
+bool sinsp_filter_check::extract_cached(sinsp_evt *evt, OUT std::vector<extract_value_t>& values, bool sanitize_strings)
+{
+	if(m_cache_metrics != NULL)
+	{
+		m_cache_metrics->m_num_extract++;
+	}
+
 	if(m_extraction_cache_entry != NULL)
 	{
 		uint64_t en = ((sinsp_evt *)evt)->get_num();
@@ -1270,31 +1475,35 @@ uint8_t* sinsp_filter_check::extract_cached(sinsp_evt *evt, OUT uint32_t* len, b
 		if(en != m_extraction_cache_entry->m_evtnum)
 		{
 			m_extraction_cache_entry->m_evtnum = en;
-			m_extraction_cache_entry->m_res = extract(evt, len, sanitize_strings);
+			extract(evt, m_extraction_cache_entry->m_res, sanitize_strings);
+		}
+		else
+		{
+			if(m_cache_metrics != NULL)
+			{
+				m_cache_metrics->m_num_extract_cache++;
+			}
 		}
 
-		return m_extraction_cache_entry->m_res;
+		// Shallow-copy the m_cached values to values
+		values = m_extraction_cache_entry->m_res;
+
+		return !m_extraction_cache_entry->m_res.empty();
 	}
 	else
 	{
-		return extract(evt, len, sanitize_strings);
+		return extract(evt, values, sanitize_strings);
 	}
-}
-
-const std::set<uint16_t> &sinsp_filter_check::evttypes()
-{
-	// By default a check should be considered for all event types
-	// so use the default.
-	return s_all_event_types;
-}
-
-const std::set<uint16_t> &sinsp_filter_check::possible_evttypes()
-{
-	return s_all_event_types;
 }
 
 bool sinsp_filter_check::compare(gen_event *evt)
 {
+	m_hits++;
+	if(m_cache_metrics != NULL)
+	{
+		m_cache_metrics->m_num_eval++;
+	}
+
 	if(m_eval_cache_entry != NULL)
 	{
 		uint64_t en = ((sinsp_evt *)evt)->get_num();
@@ -1304,31 +1513,46 @@ bool sinsp_filter_check::compare(gen_event *evt)
 			m_eval_cache_entry->m_evtnum = en;
 			m_eval_cache_entry->m_res = compare((sinsp_evt *) evt);
 		}
+		else
+		{
+			if(m_cache_metrics != NULL)
+			{
+				m_cache_metrics->m_num_eval_cache++;
+			}
+		}
+
+		if (m_eval_cache_entry->m_res)
+		{
+			m_matched_true++;
+		}
+		m_cached++;
 
 		return m_eval_cache_entry->m_res;
 	}
 	else
 	{
-		return compare((sinsp_evt *) evt);
+		auto res = compare((sinsp_evt *) evt);
+		if (res)
+		{
+			m_matched_true++;
+		}
+
+		return res;
 	}
 }
 
 bool sinsp_filter_check::compare(sinsp_evt *evt)
 {
-	uint32_t evt_val_len=0;
-	bool sanitize_strings = false;
-	uint8_t* extracted_val = extract_cached(evt, &evt_val_len, sanitize_strings);
-
-	if(extracted_val == NULL)
+	m_extracted_values.clear();
+	if(!extract_cached(evt, m_extracted_values, false))
 	{
 		return false;
 	}
 
 	return flt_compare(m_cmpop,
-			   m_info.m_fields[m_field_id].m_type,
-			   extracted_val,
-			   evt_val_len,
-			   m_val_storage_len);
+		m_info.m_fields[m_field_id].m_type,
+		m_extracted_values,
+		m_val_storage_len);
 }
 
 sinsp_filter::sinsp_filter(sinsp *inspector)
@@ -1343,691 +1567,341 @@ sinsp_filter::~sinsp_filter()
 ///////////////////////////////////////////////////////////////////////////////
 // sinsp_filter_compiler implementation
 ///////////////////////////////////////////////////////////////////////////////
-sinsp_filter_compiler::sinsp_filter_compiler(sinsp* inspector, const string& fltstr, bool ttable_only)
+sinsp_filter_compiler::sinsp_filter_compiler(
+		sinsp* inspector,
+		const std::string& fltstr,
+		bool ttable_only)
 {
-	m_inspector = inspector;
+	m_factory.reset(new sinsp_filter_factory(inspector));
+	m_filter = NULL;
+	m_flt_str = fltstr;
+	m_flt_ast = NULL;
 	m_ttable_only = ttable_only;
-	m_scanpos = -1;
-	m_scansize = 0;
-	m_state = ST_NEED_EXPRESSION;
-	m_filter = new sinsp_filter(m_inspector);
-	m_last_boolop = BO_NONE;
-	m_nest_level = 0;
-	m_fltstr = fltstr;
 }
 
-sinsp_filter_compiler::~sinsp_filter_compiler()
+sinsp_filter_compiler::sinsp_filter_compiler(
+		std::shared_ptr<gen_event_filter_factory> factory,
+		const std::string& fltstr,
+		bool ttable_only)
 {
+	m_factory = factory;
+	m_filter = NULL;
+	m_flt_str = fltstr;
+	m_flt_ast = NULL;
+	m_ttable_only = ttable_only;
 }
 
-bool sinsp_filter_compiler::isblank(char c)
+sinsp_filter_compiler::sinsp_filter_compiler(
+		std::shared_ptr<gen_event_filter_factory> factory,
+		const libsinsp::filter::ast::expr* fltast,
+		bool ttable_only)
 {
-	if(c == ' ' || c == '\t' || c == '\n' || c == '\r')
-	{
-		return true;
-	}
-	else
-	{
-		return false;
-	}
-}
-
-bool sinsp_filter_compiler::is_special_char(char c)
-{
-	if(c == '(' || c == ')' || c == '!' || c == '=' || c == '<' || c == '>')
-	{
-		return true;
-	}
-
-	return false;
-}
-
-bool sinsp_filter_compiler::is_bracket(char c)
-{
-	if(c == '(' || c == ')')
-	{
-		return true;
-	}
-
-	return false;
-}
-
-char sinsp_filter_compiler::next()
-{
-	while(true)
-	{
-		m_scanpos++;
-
-		if(m_scanpos >= m_scansize)
-		{
-			return 0;
-		}
-
-		if(!isblank(m_fltstr[m_scanpos]))
-		{
-			return m_fltstr[m_scanpos];
-		}
-	}
-}
-
-vector<char> sinsp_filter_compiler::next_operand(bool expecting_first_operand, bool in_or_pmatch_clause)
-{
-	vector<char> res;
-	bool is_quoted = false;
-	int32_t start;
-	int32_t nums[2];
-	uint32_t num_pos;
-	enum ppm_escape_state
-	{
-		PES_NORMAL,
-		PES_SLASH,
-		PES_NUMBER,
-		PES_ERROR,
-	} escape_state;
-
-	//
-	// Skip spaces
-	//
-	if(isblank(m_fltstr[m_scanpos]))
-	{
-		next();
-	}
-
-	//
-	// If there are quotes, don't stop on blank
-	//
-	if(m_scanpos < m_scansize &&
-		(m_fltstr[m_scanpos] == '"' || m_fltstr[m_scanpos] == '\''))
-	{
-		is_quoted = true;
-		m_scanpos++;
-	}
-
-	//
-	// Mark the beginning of the word
-	//
-	start = m_scanpos;
-	escape_state = PES_NORMAL;
-	num_pos = 0;
-
-	while(m_scanpos < m_scansize && escape_state != PES_ERROR)
-	{
-		char curchar = m_fltstr[m_scanpos];
-		bool is_end_of_word;
-
-		if(expecting_first_operand)
-		{
-			is_end_of_word = (isblank(curchar) || is_special_char(curchar));
-		}
-		else
-		{
-			is_end_of_word = (!is_quoted && (isblank(curchar) || is_bracket(curchar) || (in_or_pmatch_clause && curchar == ','))) ||
-				(is_quoted && escape_state != PES_SLASH && (curchar == '"' || curchar == '\''));
-		}
-
-		if(is_end_of_word)
-		{
-			if(escape_state != PES_NORMAL)
-			{
-				escape_state = PES_ERROR;
-				break;
-			}
-
-			//
-			// End of word
-			//
-			ASSERT(m_scanpos >= start);
-
-			if(curchar == '(' || curchar == ')' || (in_or_pmatch_clause && curchar == ','))
-			{
-				m_scanpos--;
-			}
-
-			res.push_back('\0');
-			return res;
-		}
-
-		switch(escape_state)
-		{
-		case PES_NORMAL:
-			if(curchar == '\\' && !expecting_first_operand)
-			{
-				escape_state = PES_SLASH;
-			}
-			else
-			{
-				res.push_back(curchar);
-			}
-			break;
-		case PES_SLASH:
-			switch(curchar)
-			{
-			case '\\':
-			case '"':
-				escape_state = PES_NORMAL;
-				res.push_back(curchar);
-				break;
-			case 'x':
-				escape_state = PES_NUMBER;
-				break;
-			default:
-				escape_state = PES_NORMAL;
-				res.push_back('\\');
-				res.push_back(curchar);
-				break;
-			}
-			break;
-		case PES_NUMBER:
-			if(isdigit((int)curchar))
-			{
-				nums[num_pos++] = curchar - '0';
-			}
-			else if((curchar >= 'a' && curchar <= 'f') || (curchar >= 'A' && curchar <= 'F'))
-			{
-				nums[num_pos++] = tolower((int)curchar) - 'a' + 10;
-			}
-			else
-			{
-				escape_state = PES_ERROR;
-			}
-
-			if(num_pos == 2 && escape_state != PES_ERROR)
-			{
-				res.push_back((char)(nums[0] * 16 + nums[1]));
-
-				num_pos = 0;
-				escape_state = PES_NORMAL;
-			}
-			break;
-		default:
-			ASSERT(false);
-			escape_state = PES_ERROR;
-			break;
-		}
-
-		m_scanpos++;
-	}
-
-	if(escape_state == PES_ERROR)
-	{
-		throw sinsp_exception("filter error: unrecognized escape sequence at " + m_fltstr.substr(start, m_scanpos));
-	}
-	else if(is_quoted)
-	{
-		throw sinsp_exception("filter error: unclosed quotes");
-	}
-
-	//
-	// End of filter
-	//
-	res.push_back('\0');
-	return res;
-}
-
-bool sinsp_filter_compiler::compare_no_consume(const string& str)
-{
-	//
-	// If the rest of the filter cannot contain the operand we may return
-	// The filter may finish with the operand itself though (e.g. "proc.name exists")
-	//
-	if(m_scanpos + (int32_t)str.size() > m_scansize)
-	{
-		return false;
-	}
-
-	string tstr = m_fltstr.substr(m_scanpos, str.size());
-
-	if(tstr == str)
-	{
-		return true;
-	}
-	else
-	{
-		return false;
-	}
-}
-
-cmpop sinsp_filter_compiler::next_comparison_operator()
-{
-	int32_t start;
-
-	//
-	// Skip spaces
-	//
-	if(isblank(m_fltstr[m_scanpos]))
-	{
-		next();
-	}
-
-	//
-	// Mark the beginning of the word
-	//
-	start = m_scanpos;
-
-	if(compare_no_consume("="))
-	{
-		m_scanpos += 1;
-		return CO_EQ;
-	}
-	else if(compare_no_consume("!="))
-	{
-		m_scanpos += 2;
-		return CO_NE;
-	}
-	else if(compare_no_consume("<="))
-	{
-		m_scanpos += 2;
-		return CO_LE;
-	}
-	else if(compare_no_consume("<"))
-	{
-		m_scanpos += 1;
-		return CO_LT;
-	}
-	else if(compare_no_consume(">="))
-	{
-		m_scanpos += 2;
-		return CO_GE;
-	}
-	else if(compare_no_consume(">"))
-	{
-		m_scanpos += 1;
-		return CO_GT;
-	}
-	else if(compare_no_consume("contains"))
-	{
-		m_scanpos += 8;
-		return CO_CONTAINS;
-	}
-	else if(compare_no_consume("icontains"))
-	{
-		m_scanpos += 9;
-		return CO_ICONTAINS;
-	}
-	else if(compare_no_consume("startswith"))
-	{
-		m_scanpos += 10;
-		return CO_STARTSWITH;
-	}
-	else if(compare_no_consume("endswith"))
-	{
-		m_scanpos += 8;
-		return CO_ENDSWITH;
-	}
-	else if(compare_no_consume("glob"))
-	{
-		m_scanpos += 4;
-		return CO_GLOB;
-	}
-	else if(compare_no_consume("in"))
-	{
-		m_scanpos += 2;
-		return CO_IN;
-	}
-	else if(compare_no_consume("intersects"))
-	{
-		m_scanpos += 10;
-		return CO_INTERSECTS;
-	}
-	else if(compare_no_consume("pmatch"))
-	{
-		m_scanpos += 6;
-		return CO_PMATCH;
-	}
-	else if(compare_no_consume("exists"))
-	{
-		m_scanpos += 6;
-		return CO_EXISTS;
-	}
-	else
-	{
-		throw sinsp_exception("filter error: unrecognized comparison operator after " + m_fltstr.substr(0, start));
-	}
-}
-
-void sinsp_filter_compiler::parse_check()
-{
-	uint32_t startpos = m_scanpos;
-	vector<char> operand1 = next_operand(true, false);
-	string str_operand1 = string((char *)&operand1[0]);
-	sinsp_filter_check* chk = g_filterlist.new_filter_check_from_fldname(str_operand1, m_inspector, true);
-	boolop op = m_last_boolop;
-
-	if(chk == NULL)
-	{
-		throw sinsp_exception("filter error: unrecognized field " +
-			str_operand1 + " at pos " + to_string((long long) startpos));
-	}
-
-	if(m_ttable_only)
-	{
-		if(!(chk->get_fields()->m_flags & filter_check_info::FL_WORKS_ON_THREAD_TABLE))
-		{
-			if(str_operand1 != "evt.rawtime" &&
-				str_operand1 != "evt.rawtime.s" &&
-				str_operand1 != "evt.rawtime.ns" &&
-				str_operand1 != "evt.time" &&
-				str_operand1 != "evt.time.s" &&
-				str_operand1 != "evt.datetime" &&
-				str_operand1 != "evt.reltime")
-			{
-				throw sinsp_exception("the given filter is not supported for thread table filtering");
-			}
-		}
-	}
-
-	cmpop co = next_comparison_operator();
-
-	chk->m_boolop = op;
-	chk->m_cmpop = co;
-
-	chk->parse_field_name((char *)&operand1[0], true, true);
-
-	if(co == CO_IN || co == CO_INTERSECTS || co == CO_PMATCH)
-	{
-		//
-		// Skip spaces
-		//
-		if(isblank(m_fltstr[m_scanpos]))
-		{
-			next();
-		}
-
-		if(m_fltstr[m_scanpos] != '(')
-		{
-			throw sinsp_exception("expected '(' after 'in/intersects/pmatch' operand");
-		}
-
-		//
-		// Skip '('
-		//
-		m_scanpos++;
-
-		if(chk->get_field_info()->m_type == PT_CHARBUF)
-		{
-			//
-			// For character buffers, we can check all
-			// values at once by putting them in a set and
-			// checking for set membership.
-			//
-
-			//
-			// Create the 'or' sequence
-			//
-			uint32_t num_values = 0;
-			while(true)
-			{
-				// 'in' clause aware
-				vector<char> operand2 = next_operand(false, true);
-
-				chk->add_filter_value((char *)&operand2[0], (uint32_t)operand2.size() - 1, num_values);
-				num_values++;
-				next();
-
-				if(m_fltstr[m_scanpos] == ')')
-				{
-					break;
-				}
-				else if(m_fltstr[m_scanpos] == ',')
-				{
-					m_scanpos++;
-				}
-				else
-				{
-					throw sinsp_exception("expected either ')' or ',' after a value inside the 'in/pmatch' clause");
-				}
-			}
-			m_filter->add_check(chk);
-		}
-		else if (co == CO_PMATCH)
-		{
-			// the pmatch operator can only work on charbufs
-			throw sinsp_exception("pmatch requires all charbuf arguments");
-		}
-		else
-		{
-			//
-			// In this case we need to create '(field=value1 or field=value2 ...)'
-			//
-
-			//
-			// Separate the 'or's from the
-			// rest of the conditions
-			//
-			m_filter->push_expression(op);
-			m_last_boolop = BO_NONE;
-			m_nest_level++;
-
-			//
-			// The first boolean operand will be BO_NONE
-			// Then we will start putting BO_ORs
-			//
-			op = BO_NONE;
-
-			//
-			// Create the 'or' sequence
-			//
-			while(true)
-			{
-				// 'in' clause aware
-				vector<char> operand2 = next_operand(false, true);
-
-				//
-				// Append every sinsp_filter_check creating the 'or' sequence
-				//
-				sinsp_filter_check* newchk = g_filterlist.new_filter_check_from_another(chk);
-				newchk->m_boolop = op;
-				newchk->m_cmpop = CO_EQ;
-				newchk->add_filter_value((char *)&operand2[0], (uint32_t)operand2.size() - 1);
-
-				m_filter->add_check(newchk);
-
-				next();
-
-				if(m_fltstr[m_scanpos] == ')')
-				{
-					break;
-				}
-				else if(m_fltstr[m_scanpos] == ',')
-				{
-					m_scanpos++;
-				}
-				else
-				{
-					throw sinsp_exception("expected either ')' or ',' after a value inside the 'in' clause");
-				}
-
-				//
-				// From now on we 'or' every newchk
-				//
-				op = BO_OR;
-			}
-
-			//
-			// Come back to the rest of the filter
-			//
-			m_filter->pop_expression();
-			m_nest_level--;
-		}
-	}
-	else
-	{
-		//
-		// In this case we want next() to return the very next character
-		// At this moment m_scanpos is already at it
-		// e.g. "(field exists) and ..."
-		//
-		if(co == CO_EXISTS)
-		{
-			m_scanpos--;
-		}
-		//
-		// Otherwise we need a value for the operand
-		//
-		else
-		{
-			vector<char> operand2 = next_operand(false, false);
-			chk->add_filter_value((char *)&operand2[0], (uint32_t)operand2.size() - 1);
-		}
-
-		m_filter->add_check(chk);
-	}
+	m_factory = factory;
+	m_filter = NULL;
+	m_flt_ast = fltast;
+	m_ttable_only = ttable_only;
 }
 
 sinsp_filter* sinsp_filter_compiler::compile()
 {
-	try
+	// parse filter string on-the-fly if not pre-parsed AST is provided
+	if (m_flt_ast == NULL)
 	{
-		return compile_();
-	}
-	catch(const sinsp_exception& e)
-	{
-		delete m_filter;
-		throw sinsp_exception(string("filter error at position ") + to_string(m_scanpos) + ": " + e.what());
-	}
-	catch(...)
-	{
-		delete m_filter;
-		throw sinsp_exception("error parsing the filter string");
-	}
-}
-
-sinsp_filter* sinsp_filter_compiler::compile_()
-{
-	m_scansize = (uint32_t)m_fltstr.size();
-	while(true)
-	{
-		char a = next();
-
-		switch(a)
+		libsinsp::filter::parser parser(m_flt_str);
+		try
 		{
-		case 0:
-			//
-			// Finished parsing the filter string
-			//
-			if(m_nest_level != 0)
-			{
-				throw sinsp_exception("filter error: unexpected end of filter");
-			}
-
-			if(m_state != ST_EXPRESSION_DONE)
-			{
-				throw sinsp_exception("filter error: unexpected end of filter");
-			}
-
-			if(m_filter->m_filter->get_expr_boolop() == -1)
-			{
-				throw sinsp_exception("expression mixes 'and' and 'or' in an ambiguous way. Please use brackets.");
-			}
-
-			//
-			// Good filter
-			//
-			return m_filter;
-
-			break;
-		case '(':
-			if(m_state != ST_NEED_EXPRESSION)
-			{
-				throw sinsp_exception("unexpected '(' after " + m_fltstr.substr(0, m_scanpos));
-			}
-
-			m_filter->push_expression(m_last_boolop);
-			m_last_boolop = BO_NONE;
-			m_nest_level++;
-
-			break;
-		case ')':
-			m_filter->pop_expression();
-			m_nest_level--;
-			break;
-		case 'o':
-			if(m_scanpos != 0 && m_state != ST_NEED_EXPRESSION)
-			{
-				if(next() == 'r')
-				{
-					m_last_boolop = BO_OR;
-				}
-				else
-				{
-					throw sinsp_exception("syntax error in filter");
-				}
-
-				if(m_state != ST_EXPRESSION_DONE)
-				{
-					throw sinsp_exception("unexpected 'or' after " + m_fltstr.substr(0, m_scanpos));
-				}
-
-				m_state = ST_NEED_EXPRESSION;
-			}
-			else
-			{
-				parse_check();
-				m_state = ST_EXPRESSION_DONE;
-			}
-
-			break;
-		case 'a':
-			if(m_scanpos != 0 && m_state != ST_NEED_EXPRESSION)
-			{
-
-				if(next() == 'n' && next() == 'd')
-				{
-					m_last_boolop = BO_AND;
-				}
-				else
-				{
-					throw sinsp_exception("syntax error in filter");
-				}
-
-				if(m_state != ST_EXPRESSION_DONE)
-				{
-					throw sinsp_exception("unexpected 'and' after " + m_fltstr.substr(0, m_scanpos));
-				}
-
-				m_state = ST_NEED_EXPRESSION;
-			}
-			else
-			{
-				parse_check();
-				m_state = ST_EXPRESSION_DONE;
-			}
-
-			break;
-		case 'n':
-			if(next() == 'o' && next() == 't')
-			{
-				m_last_boolop = (boolop)((uint32_t)m_last_boolop | BO_NOT);
-			}
-			else
-			{
-				throw sinsp_exception("syntax error in filter");
-			}
-
-			if(m_state != ST_EXPRESSION_DONE && m_state != ST_NEED_EXPRESSION)
-			{
-				throw sinsp_exception("unexpected 'not' after " + m_fltstr.substr(0, m_scanpos));
-			}
-
-			m_state = ST_NEED_EXPRESSION;
-
-			break;
-		default:
-			if(m_state == ST_NEED_EXPRESSION)
-			{
-				parse_check();
-
-				m_state = ST_EXPRESSION_DONE;
-			}
-			else
-			{
-				throw sinsp_exception("syntax error in filter");
-			}
-			break;
+			m_internal_flt_ast = parser.parse();
+			m_flt_ast = m_internal_flt_ast.get();
+		}
+		catch (const sinsp_exception& e)
+		{
+			throw sinsp_exception("filter error at "
+				+ parser.get_pos().as_string() + ": " + e.what());
 		}
 	}
-	return m_filter;
+
+	// create new filter using factory
+	auto new_filter = m_factory->new_filter();
+	auto new_sinsp_filter = dynamic_cast<sinsp_filter*>(new_filter);
+	if (new_sinsp_filter == nullptr)
+	{
+		ASSERT(false);
+		delete new_filter;
+		throw sinsp_exception("filter error: factory did not create a sinsp_filter");
+	}
+
+	// setup compiler state and start compilation
+	m_filter = new_sinsp_filter;
+	m_last_boolop = BO_NONE;
+	m_expect_values = false;
+	try
+	{
+		m_flt_ast->accept(this);
+	}
+	catch (const sinsp_exception& e)
+	{
+		delete new_sinsp_filter;
+		m_filter = NULL;
+		throw e;
+	}
+
+	// return compiled filter
+	m_filter = NULL;
+	return new_sinsp_filter;
 }
+
+void sinsp_filter_compiler::visit(const libsinsp::filter::ast::and_expr* e)
+{
+	m_pos = e->get_pos();
+	bool nested = m_last_boolop != BO_AND;
+	if (nested)
+	{
+		m_filter->push_expression(m_last_boolop);
+		m_last_boolop = BO_NONE;
+	}
+	for (auto &c : e->children)
+	{
+		c->accept(this);
+		m_last_boolop = BO_AND;
+	}
+	if (nested)
+	{
+		m_filter->pop_expression();
+	}
+}
+
+void sinsp_filter_compiler::visit(const libsinsp::filter::ast::or_expr* e)
+{
+	m_pos = e->get_pos();
+	bool nested = m_last_boolop != BO_OR;
+	if (nested)
+	{
+		m_filter->push_expression(m_last_boolop);
+		m_last_boolop = BO_NONE;
+	}
+	for (auto &c : e->children)
+	{
+		c->accept(this);
+		m_last_boolop = BO_OR;
+	}
+	if (nested)
+	{
+		m_filter->pop_expression();
+	}
+}
+
+void sinsp_filter_compiler::visit(const libsinsp::filter::ast::not_expr* e)
+{
+	m_pos = e->get_pos();
+	m_last_boolop = (boolop)((uint32_t)m_last_boolop | BO_NOT);
+	m_filter->push_expression(m_last_boolop);
+	m_last_boolop = BO_NONE;
+	e->child->accept(this);
+	m_filter->pop_expression();
+}
+
+void sinsp_filter_compiler::visit(const libsinsp::filter::ast::unary_check_expr* e)
+{
+	m_pos = e->get_pos();
+	std::string field = create_filtercheck_name(e->field, e->arg);
+	gen_event_filter_check *check = create_filtercheck(field);
+	m_filter->add_check(check);
+	check_ttable_only(field, check);
+	check->m_cmpop = str_to_cmpop(e->op);
+	check->m_boolop = m_last_boolop;
+	check->parse_field_name(field.c_str(), true, true);
+}
+
+static void add_filtercheck_value(gen_event_filter_check *chk, size_t idx, const std::string& value)
+{
+	std::vector<char> hex_bytes;
+	switch(chk->m_cmpop)
+	{
+		case CO_BCONTAINS:
+		case CO_BSTARTSWITH:
+			if(!sinsp_utils::unhex(std::vector<char>(value.c_str(), value.c_str() + value.size()), hex_bytes))
+			{
+				throw sinsp_exception("filter error: bcontains and bstartswith operator support hex strings only");
+			}
+			chk->add_filter_value(&hex_bytes[0], hex_bytes.size(), idx);
+			break;
+		default:
+			chk->add_filter_value(value.c_str(), value.size(), idx);
+			break;
+	}
+}
+
+void sinsp_filter_compiler::visit(const libsinsp::filter::ast::binary_check_expr* e)
+{
+	m_pos = e->get_pos();
+	std::string field = create_filtercheck_name(e->field, e->arg);
+	gen_event_filter_check *check = create_filtercheck(field);
+	m_filter->add_check(check);
+	check_ttable_only(field, check);
+	check->m_cmpop = str_to_cmpop(e->op);
+	check->m_boolop = m_last_boolop;
+	check->parse_field_name(field.c_str(), true, true);
+
+	// Read the the the right-hand values of the filtercheck.
+	// For list-related operators ('in', 'intersects', 'pmatch'), the vector
+	// can be filled with more than 1 value, whereas in all other cases we
+	// expect the vector to only have 1 value. We don't check this here, as
+	// the parser is trusted to apply proper grammar checks on this constraint.
+	m_expect_values = true;
+	e->value->accept(this);
+	m_expect_values = false;
+	for (size_t i = 0; i < m_field_values.size(); i++)
+	{
+		add_filtercheck_value(check, i, m_field_values[i]);
+	}
+}
+
+void sinsp_filter_compiler::visit(const libsinsp::filter::ast::value_expr* e)
+{
+	m_pos = e->get_pos();
+	if (!m_expect_values)
+	{
+		// this ensures that identifiers, such as Falco macros, are not left
+		// unresolved at filter compilation time
+		throw sinsp_exception("filter error: unexpected identifier '" + e->value + "'");
+	}
+	m_field_values.clear();
+	m_field_values.push_back(e->value);
+}
+
+void sinsp_filter_compiler::visit(const libsinsp::filter::ast::list_expr* e)
+{
+	m_pos = e->get_pos();
+	if (!m_expect_values)
+	{
+		ASSERT(false);
+		// this is not expected, as it should not be allowed by the parser
+		throw sinsp_exception("filter error: unexpected value list");
+	}
+	m_field_values.clear();
+	m_field_values = e->values;
+}
+
+std::string sinsp_filter_compiler::create_filtercheck_name(const std::string& name, const std::string& arg)
+{
+	// The filtercheck factories parse the name + arg as a whole.
+	// We keep this for now, but we may want to change this in the future.
+	// todo(jasondellaluce): handle field arg parsing at compilation time
+	std::string fld = name;
+	if (arg.size() > 0)
+	{
+		fld += "[" + arg + "]";
+	}
+	return fld;
+}
+
+gen_event_filter_check* sinsp_filter_compiler::create_filtercheck(std::string& field)
+{
+	gen_event_filter_check *chk = m_factory->new_filtercheck(field.c_str());
+	if(chk == NULL)
+	{
+		throw sinsp_exception("filter_check called with nonexistent field " + field);
+	}
+	return chk;
+}
+
+void sinsp_filter_compiler::check_ttable_only(std::string& field, gen_event_filter_check *check)
+{
+	if(m_ttable_only)
+	{
+		sinsp_filter_check* sinsp_check = dynamic_cast<sinsp_filter_check*>(check);
+		if (sinsp_check != nullptr
+			&& !(sinsp_check->get_fields()->m_flags & filter_check_info::FL_WORKS_ON_THREAD_TABLE))
+		{
+			if(field != "evt.rawtime" &&
+				field != "evt.rawtime.s" &&
+				field != "evt.rawtime.ns" &&
+				field != "evt.time" &&
+				field != "evt.time.s" &&
+				field != "evt.datetime" &&
+				field != "evt.reltime")
+			{
+				throw sinsp_exception("filter error: '" + field + "' is not supported for thread table filtering");
+			}
+		}
+	}
+}
+
+cmpop sinsp_filter_compiler::str_to_cmpop(const std::string& str)
+{
+	if(str == "=" || str == "==")
+	{
+		return CO_EQ;
+	}
+	else if(str == "!=")
+	{
+		return CO_NE;
+	}
+	else if(str == "<=")
+	{
+		return CO_LE;
+	}
+	else if(str == "<")
+	{
+		return CO_LT;
+	}
+	else if(str == ">=")
+	{
+		return CO_GE;
+	}
+	else if(str == ">")
+	{
+		return CO_GT;
+	}
+	else if(str == "contains")
+	{
+		return CO_CONTAINS;
+	}
+	else if(str == "icontains")
+	{
+		return CO_ICONTAINS;
+	}
+	else if(str == "bcontains")
+	{
+		return CO_BCONTAINS;
+	}
+	else if(str == "startswith")
+	{
+		return CO_STARTSWITH;
+	}
+	else if(str == "bstartswith")
+	{
+		return CO_BSTARTSWITH;
+	}
+	else if(str == "endswith")
+	{
+		return CO_ENDSWITH;
+	}
+	else if(str == "in")
+	{
+		return CO_IN;
+	}
+	else if(str == "intersects")
+	{
+		return CO_INTERSECTS;
+	}
+	else if(str == "pmatch")
+	{
+		return CO_PMATCH;
+	}
+	else if(str == "exists")
+	{
+		return CO_EXISTS;
+	}
+	else if(str == "glob")
+	{
+		return CO_GLOB;
+	}
+	// we are not supposed to get here, as the parser pre-checks this
+	ASSERT(false);
+	throw sinsp_exception("filter error: unrecognized comparison operator '" + std::string(str) + "'");
+}
+
 
 sinsp_filter_factory::sinsp_filter_factory(sinsp *inspector,
 					   filter_check_list &available_checks)
@@ -2054,14 +1928,14 @@ gen_event_filter_check *sinsp_filter_factory::new_filtercheck(const char *fldnam
 
 std::list<gen_event_filter_factory::filter_fieldclass_info> sinsp_filter_factory::get_fields()
 {
-	vector<const filter_check_info*> fc_plugins;
+	std::vector<const filter_check_info*> fc_plugins;
 	m_available_checks.get_all_fields(fc_plugins);
 
 	return check_infos_to_fieldclass_infos(fc_plugins);
 }
 
 std::list<gen_event_filter_factory::filter_fieldclass_info> sinsp_filter_factory::check_infos_to_fieldclass_infos(
-	const vector<const filter_check_info*> &fc_plugins)
+	const std::vector<const filter_check_info*> &fc_plugins)
 {
 	std::list<gen_event_filter_factory::filter_fieldclass_info> ret;
 
@@ -2096,12 +1970,26 @@ std::list<gen_event_filter_factory::filter_fieldclass_info> sinsp_filter_factory
 
 			if(fld->m_flags & EPF_FILTER_ONLY)
 			{
-				info.tags.insert("FILTER ONLY");
+				info.tags.insert("FILTER_ONLY");
 			}
 
 			if(fld->m_flags & EPF_TABLE_ONLY)
 			{
 				info.tags.insert("EPF_TABLE_ONLY");
+			}
+
+			if(fld->m_flags & EPF_DEPRECATED)
+			{
+				info.tags.insert("EPF_DEPRECATED");
+			}
+
+			if(fld->m_flags & EPF_ARG_REQUIRED)
+			{
+				info.tags.insert("ARG_REQUIRED");
+			}
+			else if(fld->m_flags & EPF_ARG_ALLOWED)
+			{
+				info.tags.insert("ARG_ALLOWED");
 			}
 
 			cinfo.fields.emplace_back(std::move(info));
@@ -2113,4 +2001,3 @@ std::list<gen_event_filter_factory::filter_fieldclass_info> sinsp_filter_factory
 	return ret;
 }
 
-#endif // HAS_FILTERING

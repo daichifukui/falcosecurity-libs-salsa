@@ -45,7 +45,7 @@ docker_base::resolve_impl(sinsp_threadinfo *tinfo, const docker_lookup_request& 
 					request.container_id.c_str());
 
 			// give docker a chance to return metadata for this container
-			cache->set_lookup_status(request.container_id, request.container_type, sinsp_container_lookup_state::STARTED);
+			cache->set_lookup_status(request.container_id, request.container_type, sinsp_container_lookup::state::STARTED);
 			parse_docker(request, cache);
 		}
 #endif
@@ -60,31 +60,27 @@ docker_base::resolve_impl(sinsp_threadinfo *tinfo, const docker_lookup_request& 
 
 void docker_base::parse_docker(const docker_lookup_request& request, container_cache_interface *cache)
 {
-	auto cb = [cache](const docker_lookup_request& request, const sinsp_container_info& res)
-	{
-		g_logger.format(sinsp_logger::SEV_DEBUG,
-				"docker (%s): Source callback result=%d",
-				request.container_id.c_str(),
-				res.m_lookup_state);
-
-		cache->notify_new_container(res);
-	};
-
 	sinsp_container_info result;
 
 	bool done;
 	if (cache->async_allowed())
 	{
-		done = m_docker_info_source->lookup(request, result, cb);
+		g_logger.format(sinsp_logger::SEV_DEBUG,
+				"docker_async (%s): Starting asynchronous lookup",
+				request.container_id.c_str());
+		done = m_docker_info_source->lookup(request, result);
 	}
 	else
 	{
+		g_logger.format(sinsp_logger::SEV_DEBUG,
+				"docker_async (%s): Starting synchronous lookup",
+				request.container_id.c_str());
 		done = m_docker_info_source->lookup_sync(request, result);
 	}
 	if (done)
 	{
 		// if a previous lookup call already found the metadata, process it now
-		cb(request, result);
+		m_docker_info_source->source_callback(request, result);
 
 		if(cache->async_allowed())
 		{

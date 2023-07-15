@@ -6,8 +6,8 @@ This file is dual licensed under either the MIT or GPL 2. See MIT.txt
 or GPL2.txt for full copies of the license.
 
 */
-#ifndef __SYSDIGBPF_HELPERS_H
-#define __SYSDIGBPF_HELPERS_H
+#ifndef __FILLER_HELPERS_H
+#define __FILLER_HELPERS_H
 
 #include <linux/compat.h>
 #include <net/compat.h>
@@ -20,6 +20,22 @@ or GPL2.txt for full copies of the license.
 
 #include "../ppm_flag_helpers.h"
 #include "builtins.h"
+
+// Old kernels (like 4.14) have too strict limits on the bpf program length to support 32 path components. For the moment we decrease the limit to 16.
+#define MAX_PATH_COMPONENTS 16
+#define MAX_PATH_LENGTH 4096
+
+/* Helper used to please the verifier with operations on the number of arguments */
+#define SAFE_ARG_NUMBER(x) x & (PPM_MAX_EVENT_PARAMS - 1)
+
+/* This enum is used to tell our helpers if they have to
+ * read from kernel or user memory.
+ */
+enum read_memory
+{
+	USER = 0,
+	KERNEL = 1,
+};
 
 static __always_inline bool in_port_range(uint16_t port, uint16_t min, uint16_t max)
 {
@@ -57,6 +73,57 @@ static __always_inline struct file *bpf_fget(int fd)
 	return fil;
 }
 
+// Kernel 5.10 introduced a new bpf_helper called `bpf_d_path` to extract a file path starting from a file descriptor.
+// Libscap loads our bpf programs as `BPF_PROG_TYPE_RAW_TRACEPOINT` programs. This type of program doesn't seem able to call this new helper because it is out of its scope. For more details see here https://github.com/torvalds/linux/blob/58e1100fdc5990b0cc0d4beaf2562a92e621ac7d/kernel/trace/bpf_trace.c#L1574
+static __always_inline char *bpf_get_path(struct filler_data *data, int fd)
+{
+	struct file *f = bpf_fget(fd);
+	const unsigned char** pointers_buf = (const unsigned char**)data->tmp_scratch;
+	char *filepath = (char *)&data->tmp_scratch[(MAX_PATH_COMPONENTS* sizeof(const unsigned char*)) & SCRATCH_SIZE_HALF];
+
+	struct dentry *de_p = _READ(f->f_path.dentry); 
+	if(!de_p)
+	{
+		return NULL;
+	}
+	struct dentry de = _READ(*de_p); 
+	uint16_t i = 0;
+	pointers_buf[i & (MAX_PATH_COMPONENTS-1)] = de.d_name.name;
+	uint16_t nreads = 1;
+
+	# pragma unroll MAX_PATH_COMPONENTS
+	for(i = 1; i < MAX_PATH_COMPONENTS && de.d_parent != de_p; i++)
+	{
+		de_p = de.d_parent;
+		de = _READ(*de.d_parent);
+		pointers_buf[i & (MAX_PATH_COMPONENTS-1)] = de.d_name.name;
+		nreads++;
+	}
+
+	uint32_t curoff_bounded = 0;
+	uint16_t path_level = 0;
+	int res = 0;
+
+	# pragma unroll MAX_PATH_COMPONENTS
+	for(i = 1; i < MAX_PATH_COMPONENTS && i <= nreads && res >= 0; i++)
+	{
+		path_level = (nreads-i) & (MAX_PATH_COMPONENTS-1);	
+		res = bpf_probe_read_kernel_str(&filepath[curoff_bounded], MAX_PATH_LENGTH,
+				(const void*)pointers_buf[path_level]);	
+		curoff_bounded = (curoff_bounded+res-1) & SCRATCH_SIZE_HALF;
+		if(i>1 && i<nreads && res>0)
+		{
+			filepath[curoff_bounded] = '/';
+			curoff_bounded = (curoff_bounded+1) & SCRATCH_SIZE_HALF;
+		}
+	}
+	if(res<0)
+	{
+		return NULL;
+	}
+	return filepath;
+}
+
 static __always_inline struct socket *bpf_sockfd_lookup(struct filler_data *data,
 							int fd)
 {
@@ -87,31 +154,32 @@ static __always_inline unsigned long bpf_encode_dev(dev_t dev)
 	return (minor & 0xff) | (major << 8) | ((minor & ~0xff) << 12);
 }
 
-static __always_inline bool bpf_get_fd_dev_ino(int fd, unsigned long *dev, unsigned long *ino)
+static __always_inline void bpf_get_fd_dev_ino(int fd, unsigned long *dev, unsigned long *ino)
 {
 	struct super_block *sb;
 	struct inode *inode;
 	struct file *file;
 	dev_t kdev;
 
+	if (fd < 0)
+		return;
+
 	file = bpf_fget(fd);
 	if (!file)
-		return false;
+		return;
 
 	inode = _READ(file->f_inode);
 	if (!inode)
-		return false;
+		return;
 
 	sb = _READ(inode->i_sb);
 	if (!sb)
-		return false;
+		return;
 
 	kdev = _READ(sb->s_dev);
 	*dev = bpf_encode_dev(kdev);
 
 	*ino = _READ(inode->i_ino);
-
-	return true;
 }
 
 static __always_inline bool bpf_ipv6_addr_any(const struct in6_addr *a)
@@ -199,9 +267,9 @@ static __always_inline bool bpf_getsockname(struct socket *sock,
 
 #ifdef BPF_FORBIDS_ZERO_ACCESS
 			if (len > 0)
-				bpf_probe_read(sunaddr, ((len - 1) & 0xff) + 1, addr->name);
+				bpf_probe_read_kernel(sunaddr, ((len - 1) & 0xff) + 1, addr->name);
 #else
-			bpf_probe_read(sunaddr, len, addr->name);
+			bpf_probe_read_kernel(sunaddr, len, addr->name);
 #endif
 		}
 
@@ -217,16 +285,17 @@ static __always_inline bool bpf_getsockname(struct socket *sock,
 static __always_inline int bpf_addr_to_kernel(void *uaddr, int ulen,
 					      struct sockaddr *kaddr)
 {
-	int len = _READ(ulen);
+	int len = ulen & 0xfff;	/* required by BPF verifier */
+
 	if (len < 0 || len > sizeof(struct sockaddr_storage))
 		return -EINVAL;
 	if (len == 0)
 		return 0;
 
 #ifdef BPF_FORBIDS_ZERO_ACCESS
-	if (bpf_probe_read(kaddr, ((len - 1) & 0xff) + 1, uaddr))
+	if (bpf_probe_read_user(kaddr, ((len - 1) & 0xff) + 1, uaddr))
 #else
-	if (bpf_probe_read(kaddr, len & 0xff, uaddr))
+	if (bpf_probe_read_user(kaddr, len & 0xff, uaddr))
 #endif
 		return -EFAULT;
 
@@ -262,7 +331,7 @@ static __always_inline u32 bpf_compute_snaplen(struct filler_data *data,
 
 		i_rdev = _READ(f_inode->i_rdev);
 		if (i_rdev == PPM_NULL_RDEV)
-			return RW_SNAPLEN_EVENT;
+			return SNAPLEN_TRACERS_ENABLED;
 	}
 
 	if (!data->settings->do_dynamic_snaplen)
@@ -307,7 +376,7 @@ static __always_inline u32 bpf_compute_snaplen(struct filler_data *data,
 		int addrlen;
 
 		val = bpf_syscall_get_argument(data, 1);
-		if (bpf_probe_read(&mh, sizeof(mh), (void *)val)) {
+		if (bpf_probe_read_user(&mh, sizeof(mh), (void *)val)) {
 			usrsockaddr = NULL;
 			addrlen = 0;
 		} else {
@@ -352,7 +421,7 @@ static __always_inline u32 bpf_compute_snaplen(struct filler_data *data,
 		 * Before checking the well-known ports, see if the user has requested
 		 * an increased snaplen for the port in question.
 		 */
-		return RW_MAX_FULLCAPTURE_PORT_SNAPLEN;
+		return SNAPLEN_FULLCAPTURE_PORT;
 	} else if (sport == PPM_PORT_MYSQL || dport == PPM_PORT_MYSQL) {
 		if (lookahead_size >= 5) {
 			if (get_buf(0) == 3 ||
@@ -360,9 +429,9 @@ static __always_inline u32 bpf_compute_snaplen(struct filler_data *data,
 			    get_buf(2) == 3 ||
 			    get_buf(3) == 3 ||
 			    get_buf(4) == 3) {
-				return 2000;
+				return SNAPLEN_EXTENDED;
 			} else if (get_buf(2) == 0 && get_buf(3) == 0) {
-				return 2000;
+				return SNAPLEN_EXTENDED;
 			}
 		}
 	} else if (sport == PPM_PORT_POSTGRES || dport == PPM_PORT_POSTGRES) {
@@ -372,10 +441,10 @@ static __always_inline u32 bpf_compute_snaplen(struct filler_data *data,
 			    (get_buf(4) == 0 && get_buf(5) == 3 && get_buf(6) == 0) || /* startup command */
 			    (get_buf(0) == 'E' && get_buf(1) == 0) /* error or execute command */
 			) {
-				return 2000;
+				return SNAPLEN_EXTENDED;
 			}
 		}
-	} else if ((lookahead_size >= 4 && get_buf(1) == 0 && get_buf(2) == 0 && get_buf(2) == 0) || /* matches command */
+	} else if ((sport == PPM_PORT_MONGODB || dport == PPM_PORT_MONGODB) ||
 			(lookahead_size >= 16 && (*(s32 *)&get_buf(12) == 1 || /* matches header */
 						  *(s32 *)&get_buf(12) == 2001 ||
 						  *(s32 *)&get_buf(12) == 2002 ||
@@ -384,22 +453,25 @@ static __always_inline u32 bpf_compute_snaplen(struct filler_data *data,
 						  *(s32 *)&get_buf(12) == 2005 ||
 						  *(s32 *)&get_buf(12) == 2006 ||
 						  *(s32 *)&get_buf(12) == 2007))) {
-		return 2000;
+		return SNAPLEN_EXTENDED;
 	} else if (dport == data->settings->statsd_port) {
-		return 2000;
+		return SNAPLEN_EXTENDED;
 	} else {
 		if (lookahead_size >= 5) {
 			u32 buf = *(u32 *)&get_buf(0);
 
-			if (buf == 0x20544547 || // "GET "
-			    buf == 0x54534F50 || // "POST"
-			    buf == 0x20545550 || // "PUT "
-			    buf == 0x454C4544 || // "DELE"
-			    buf == 0x43415254 || // "TRAC"
-			    buf == 0x4E4E4F43 || // "CONN"
-			    buf == 0x4954504F || // "OPTI"
-			    (buf == 0x50545448 && data->buf[(data->state->tail_ctx.curoff + 4) & SCRATCH_SIZE_HALF] == '/')) { // "HTTP/"
-				return 2000;
+#ifdef CONFIG_S390
+			buf = __builtin_bswap32(buf);
+#endif
+			if (buf == BPF_HTTP_GET ||
+			    buf == BPF_HTTP_POST ||
+			    buf == BPF_HTTP_PUT ||
+			    buf == BPF_HTTP_DELETE ||
+			    buf == BPF_HTTP_TRACE ||
+			    buf == BPF_HTTP_CONNECT ||
+			    buf == BPF_HTTP_OPTIONS ||
+			    (buf == BPF_HTTP_PREFIX && data->buf[(data->state->tail_ctx.curoff + 4) & SCRATCH_SIZE_HALF] == '/')) { // "HTTP/"
+				return SNAPLEN_EXTENDED;
 			}
 		}
 	}
@@ -408,9 +480,9 @@ static __always_inline u32 bpf_compute_snaplen(struct filler_data *data,
 }
 
 static __always_inline int unix_socket_path(char *dest, const char *user_ptr, size_t size) {
-	int res = bpf_probe_read_str(dest,
-				     size,
-				     user_ptr);
+	int res = bpf_probe_read_kernel_str(dest,
+				            size,
+				            user_ptr);
 	/*
   	 * Extract from: https://man7.org/linux/man-pages/man7/unix.7.html
 	 * an abstract socket address is distinguished (from a
@@ -421,9 +493,9 @@ static __always_inline int unix_socket_path(char *dest, const char *user_ptr, si
 	 */
 	if (res == 1) {
 		dest[0] = '@';
-		res = bpf_probe_read_str(dest + 1,
-					 size - 1, // account for '@'
-					 user_ptr + 1);
+		res = bpf_probe_read_kernel_str(dest + 1,
+					        size - 1, // account for '@'
+					        user_ptr + 1);
 		res++; // account for '@'
 	}
 	return res;
@@ -539,6 +611,7 @@ static __always_inline long bpf_fd_to_socktuple(struct filler_data *data,
 	struct socket *sock;
 	struct sock *sk;
 	long size = 0;
+	struct in6_addr in6 = {0};
 
 	sock = bpf_sockfd_lookup(data, fd);
 	if (!sock)
@@ -587,8 +660,26 @@ static __always_inline long bpf_fd_to_socktuple(struct filler_data *data,
 			struct sockaddr_in *usrsockaddr_in = (struct sockaddr_in *)usrsockaddr;
 
 			if (is_inbound) {
-				sip = usrsockaddr_in->sin_addr.s_addr;
-				sport = ntohs(usrsockaddr_in->sin_port);
+				/* To take peer address info we try to use the kernel where possible.
+				 * TCP allows us to obtain the right information, while the kernel doesn't fill
+				 * `sk->__sk_common.skc_daddr` for UDP connection.
+				 * Instead of having a custom logic for each protocol we try to read from
+				 * kernel structs and if we don't find valid data we fallback to userspace
+				 * structs.
+				 */
+				bpf_probe_read_kernel(&sport, sizeof(sport), &sk->__sk_common.skc_dport);
+				if(sport != 0)
+				{
+					/* We can read from the kernel */
+					bpf_probe_read_kernel(&sip, sizeof(sip), &sk->__sk_common.skc_daddr);
+					sport = ntohs(sport);
+				}
+				else
+				{
+					/* Fallback to userspace struct */
+					sip = usrsockaddr_in->sin_addr.s_addr;
+					sport = ntohs(usrsockaddr_in->sin_port);
+				}
 				dip = ((struct sockaddr_in *)sock_address)->sin_addr.s_addr;
 				dport = ntohs(((struct sockaddr_in *)sock_address)->sin_port);
 			} else {
@@ -643,8 +734,20 @@ static __always_inline long bpf_fd_to_socktuple(struct filler_data *data,
 			struct sockaddr_in6 *usrsockaddr_in6 = (struct sockaddr_in6 *)usrsockaddr;
 
 			if (is_inbound) {
-				sip6 = usrsockaddr_in6->sin6_addr.s6_addr;
-				sport = ntohs(usrsockaddr_in6->sin6_port);
+				bpf_probe_read_kernel(&sport, sizeof(sport), &sk->__sk_common.skc_dport);
+				if(sport != 0)
+				{
+					/* We can read from the kernel */
+					bpf_probe_read_kernel(&in6, sizeof(in6), &sk->__sk_common.skc_v6_daddr);
+					sip6 = in6.in6_u.u6_addr8;
+					sport = ntohs(sport);
+				}
+				else
+				{
+					/* Fallback to userspace struct */
+					sip6 = usrsockaddr_in6->sin6_addr.s6_addr;
+					sport = ntohs(usrsockaddr_in6->sin6_port);
+				}
 				dip6 = ((struct sockaddr_in6 *)sock_address)->sin6_addr.s6_addr;
 				dport = ntohs(((struct sockaddr_in6 *)sock_address)->sin6_port);
 			} else {
@@ -733,16 +836,47 @@ static __always_inline long bpf_fd_to_socktuple(struct filler_data *data,
 	return size;
 }
 
+static __always_inline int __bpf_read_val_into(struct filler_data *data,
+					       unsigned long curoff_bounded,
+					       unsigned long val,
+					       volatile u16 read_size,
+					       enum read_memory mem)
+{
+	int rc;
+	int read_size_bound;
+
+#ifdef BPF_FORBIDS_ZERO_ACCESS
+	if (read_size == 0)
+		return -1;
+
+	read_size_bound = ((read_size - 1) & SCRATCH_SIZE_HALF) + 1;
+#else
+	read_size_bound = read_size & SCRATCH_SIZE_HALF;
+#endif
+
+	if (mem == KERNEL)
+		rc = bpf_probe_read_kernel(&data->buf[curoff_bounded],
+				read_size_bound,
+				(void *)val);
+	else
+		rc = bpf_probe_read_user(&data->buf[curoff_bounded],
+				read_size_bound,
+				(void *)val);
+
+	return rc;
+}
+
 static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 					     unsigned long val,
 					     unsigned long val_len,
 					     enum ppm_param_type type,
 					     u8 dyn_idx,
-					     bool enforce_snaplen)
+					     bool enforce_snaplen,
+					     enum read_memory mem)
 {
 	unsigned int len_dyn = 0;
-	unsigned int len;
-	unsigned long curoff_bounded;
+	unsigned int len = 0;
+	unsigned long curoff_bounded = 0;
 
 	curoff_bounded = data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF;
 	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
@@ -767,57 +901,83 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 	case PT_CHARBUF:
 	case PT_FSPATH:
 	case PT_FSRELPATH: {
-		if (!data->curarg_already_on_frame) {
-			int res;
+		if (!data->curarg_already_on_frame)
+		{
+			int res = -1;
 
-			res = bpf_probe_read_str(&data->buf[curoff_bounded],
-						 PPM_MAX_ARG_SIZE,
-						 (const void *)val);
-			if (res == -EFAULT)
-				return PPM_FAILURE_INVALID_USER_MEMORY;
-			len = res;
-		} else {
+			if (val)
+				/* Return `res<0` only in case of error. */
+				res = (mem == KERNEL) ? bpf_probe_read_kernel_str(&data->buf[curoff_bounded],
+								PPM_MAX_ARG_SIZE,
+								(const void *)val)
+						      : bpf_probe_read_user_str(&data->buf[curoff_bounded],
+								PPM_MAX_ARG_SIZE,
+								(const void *)val);
+			if(res >= 0)
+			{
+				len = res;
+			}
+			else
+			{
+				/* This should be already `0`, but just to be future-proof. */
+				len = 0;
+			}
+		} 
+		else
+		{
 			len = val_len;
 		}
 		break;
 	}
 	case PT_BYTEBUF: {
-		if (val_len) {
+		if(data->curarg_already_on_frame || (val && val_len))
+		{
 			len = val_len;
 
-			if (enforce_snaplen) {
+			if(enforce_snaplen) 
+			{
 				u32 dpi_lookahead_size = DPI_LOOKAHEAD_SIZE;
 				unsigned int sl;
 
-				if (dpi_lookahead_size > len)
+				if(dpi_lookahead_size > len)
+				{
 					dpi_lookahead_size = len;
-
-				if (!data->curarg_already_on_frame) {
-					volatile u16 read_size = dpi_lookahead_size;
-
-#ifdef BPF_FORBIDS_ZERO_ACCESS
-					if (read_size)
-						if (bpf_probe_read(&data->buf[curoff_bounded],
-								   ((read_size - 1) & SCRATCH_SIZE_HALF) + 1,
-								   (void *)val))
-#else
-					if (bpf_probe_read(&data->buf[curoff_bounded],
-							   read_size & SCRATCH_SIZE_HALF,
-							   (void *)val))
-#endif
-						return PPM_FAILURE_INVALID_USER_MEMORY;
 				}
 
+				if(!data->curarg_already_on_frame) 
+				{
+					/* We need to read the first `dpi_lookahead_size` bytes. 
+					 * If we are not able to read at least `dpi_lookahead_size` 
+					 * we send an empty param `len=0`.
+					 */
+					volatile u16 read_size = dpi_lookahead_size;
+					int rc = 0;
+
+					rc = __bpf_read_val_into(data, curoff_bounded, val, read_size, mem);
+					if (rc)
+					{
+						len=0;
+						break;
+					}
+				}
+
+				/* If `curarg` was already on frame, we are interested only in this computation,
+				 * so we can understand how many bytes of the `curarg` we have to consider.
+				 */
 				sl = bpf_compute_snaplen(data, dpi_lookahead_size);
-				if (len > sl)
+				if(len > sl)
+				{
 					len = sl;
+				}
 			}
 
 			if (len > PPM_MAX_ARG_SIZE)
 				len = PPM_MAX_ARG_SIZE;
 
-			if (!data->curarg_already_on_frame) {
+			if(!data->curarg_already_on_frame)
+			{
 				volatile u16 read_size = len;
+				int rc = 0;
 
 				curoff_bounded = data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF;
 				if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
@@ -825,19 +985,17 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 					return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
 				}
 
-#ifdef BPF_FORBIDS_ZERO_ACCESS
-				if (read_size)
-					if (bpf_probe_read(&data->buf[curoff_bounded],
-							   ((read_size - 1) & SCRATCH_SIZE_HALF) + 1,
-							   (void *)val))
-#else
-				if (bpf_probe_read(&data->buf[curoff_bounded],
-						   read_size & SCRATCH_SIZE_HALF,
-						   (void *)val))
-#endif
-					return PPM_FAILURE_INVALID_USER_MEMORY;
+				rc = __bpf_read_val_into(data, curoff_bounded, val, read_size, mem);
+				if (rc)
+				{
+					len=0;
+					break;
+				}
 			}
-		} else {
+		} 
+		else 
+		{
+			/* Handle NULL pointers */
 			len = 0;
 		}
 		break;
@@ -845,22 +1003,33 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 	case PT_SOCKADDR:
 	case PT_SOCKTUPLE:
 	case PT_FDLIST:
-		if (!data->curarg_already_on_frame) {
-			bpf_printk("expected arg already on frame: evt_type %d, curarg %d, type %d\n",
-				   data->state->tail_ctx.evt_type,
-				   data->state->tail_ctx.curarg, type);
-			return PPM_FAILURE_BUG;
+		if(data->curarg_already_on_frame)
+		{
+			len = val_len;
+			break;
 		}
+		/* Cases in which we don't have the tuple and
+		 * we want to send an empty param.
+		 */
+		else if(val==0)
+		{
+			len = 0;
+			break;
+		}
+		bpf_printk("expected arg already on frame: evt_type %d, curarg %d, type %d\n",
+				data->state->tail_ctx.evt_type,
+				data->state->tail_ctx.curarg, type);
+		return PPM_FAILURE_BUG;
 
-		len = val_len;
-		break;
 	case PT_FLAGS8:
+	case PT_ENUMFLAGS8:
 	case PT_UINT8:
 	case PT_SIGTYPE:
 		*((u8 *)&data->buf[curoff_bounded]) = val;
 		len = sizeof(u8);
 		break;
 	case PT_FLAGS16:
+	case PT_ENUMFLAGS16:
 	case PT_UINT16:
 	case PT_SYSCALLID:
 		*((u16 *)&data->buf[curoff_bounded]) = val;
@@ -872,6 +1041,7 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 	case PT_UID:
 	case PT_GID:
 	case PT_SIGSET:
+	case PT_ENUMFLAGS32:
 		*((u32 *)&data->buf[curoff_bounded]) = val;
 		len = sizeof(u32);
 		break;
@@ -921,8 +1091,45 @@ static __always_inline int __bpf_val_to_ring(struct filler_data *data,
 	return PPM_SUCCESS;
 }
 
-static __always_inline int bpf_val_to_ring(struct filler_data *data,
-					   unsigned long val)
+static __always_inline int bpf_push_empty_param(struct filler_data *data)
+{
+	/* We push 0 in the length array */
+	fixup_evt_arg_len(data->buf, data->state->tail_ctx.curarg, 0);
+	data->curarg_already_on_frame = false;
+
+	/* We increment the current argument - to make verifier happy, properly check it */
+	data->state->tail_ctx.curarg = SAFE_ARG_NUMBER(data->state->tail_ctx.curarg + 1);
+	return PPM_SUCCESS;
+}
+
+static __always_inline enum read_memory param_type_to_mem(enum ppm_param_type type)
+{
+	/* __bpf_val_to_ring() uses bpf_probe_read_* functions for particular types
+	 * only.  Instead of changing all places, let's keep it simple and try to
+	 * spot the correct address space by type.
+	 */
+
+	switch (type)
+	{
+	case PT_CHARBUF:
+	case PT_FSPATH:
+	case PT_FSRELPATH:
+	case PT_BYTEBUF:
+		/* Those types typically read memory from user space pointers.
+		 * If not, explicit use the respective helper with the _mem()
+		 * suffix to specify the memory to read from.
+		 *
+		 * See also the usage below in the helpers.
+		 */
+		return USER;
+	default:
+		return KERNEL;
+	}
+}
+
+static __always_inline int bpf_val_to_ring_mem(struct filler_data *data,
+					       unsigned long val,
+					       enum read_memory mem)
 {
 	const struct ppm_param_info *param_info;
 
@@ -933,7 +1140,163 @@ static __always_inline int bpf_val_to_ring(struct filler_data *data,
 
 	param_info = &data->evt->params[data->state->tail_ctx.curarg & (PPM_MAX_EVENT_PARAMS - 1)];
 
-	return __bpf_val_to_ring(data, val, 0, param_info->type, -1, false);
+	return __bpf_val_to_ring(data, val, 0, param_info->type, -1, false, mem);
+}
+
+/// TODO: @Andreagit97 these functions should return void
+static __always_inline int bpf_push_s64_to_ring(struct filler_data *data, s64 val)
+{
+	/// TODO: @Andreagit97 this could be removed in a second iteration.
+	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
+	{
+		return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
+	}
+	const unsigned int len = sizeof(s64);
+	*((s64 *)&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]) = val;
+	/// TODO: @Andreagit97 this could be simplified
+	fixup_evt_arg_len(data->buf, data->state->tail_ctx.curarg, len);
+	data->state->tail_ctx.curoff += len;
+	data->state->tail_ctx.len += len;
+	data->curarg_already_on_frame = false;
+	/* We increment the current argument - to make verifier happy, properly check it */
+	data->state->tail_ctx.curarg = SAFE_ARG_NUMBER(data->state->tail_ctx.curarg + 1);
+	return PPM_SUCCESS;
+}
+
+static __always_inline int bpf_push_u64_to_ring(struct filler_data *data, u64 val)
+{
+	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
+	{
+		return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
+	}
+	const unsigned int len = sizeof(u64);
+	*((u64 *)&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]) = val;
+	fixup_evt_arg_len(data->buf, data->state->tail_ctx.curarg, len);
+	data->state->tail_ctx.curoff += len;
+	data->state->tail_ctx.len += len;
+	data->curarg_already_on_frame = false;
+	/* We increment the current argument - to make verifier happy, properly check it */
+	data->state->tail_ctx.curarg = SAFE_ARG_NUMBER(data->state->tail_ctx.curarg + 1);
+	return PPM_SUCCESS;
+}
+
+static __always_inline int bpf_push_u32_to_ring(struct filler_data *data, u32 val)
+{
+	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
+	{
+		return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
+	}
+	const unsigned int len = sizeof(u32);
+	*((u32 *)&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]) = val;
+	fixup_evt_arg_len(data->buf, data->state->tail_ctx.curarg, len);
+	data->state->tail_ctx.curoff += len;
+	data->state->tail_ctx.len += len;
+	data->curarg_already_on_frame = false;
+	/* We increment the current argument - to make verifier happy, properly check it */
+	data->state->tail_ctx.curarg = SAFE_ARG_NUMBER(data->state->tail_ctx.curarg + 1);
+	return PPM_SUCCESS;
+}
+
+static __always_inline int bpf_push_s32_to_ring(struct filler_data *data, s32 val)
+{
+	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
+	{
+		return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
+	}
+	const unsigned int len = sizeof(s32);
+	*((s32 *)&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]) = val;
+	fixup_evt_arg_len(data->buf, data->state->tail_ctx.curarg, len);
+	data->state->tail_ctx.curoff += len;
+	data->state->tail_ctx.len += len;
+	data->curarg_already_on_frame = false;
+	/* We increment the current argument - to make verifier happy, properly check it */
+	data->state->tail_ctx.curarg = SAFE_ARG_NUMBER(data->state->tail_ctx.curarg + 1);
+	return PPM_SUCCESS;
+}
+
+static __always_inline int bpf_push_u16_to_ring(struct filler_data *data, u16 val)
+{
+	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
+	{
+		return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
+	}
+	const unsigned int len = sizeof(u16);
+	*((u16 *)&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]) = val;
+	fixup_evt_arg_len(data->buf, data->state->tail_ctx.curarg, len);
+	data->state->tail_ctx.curoff += len;
+	data->state->tail_ctx.len += len;
+	data->curarg_already_on_frame = false;
+	/* We increment the current argument - to make verifier happy, properly check it */
+	data->state->tail_ctx.curarg = SAFE_ARG_NUMBER(data->state->tail_ctx.curarg + 1);
+	return PPM_SUCCESS;
+}
+
+static __always_inline int bpf_push_s16_to_ring(struct filler_data *data, s16 val)
+{
+	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
+	{
+		return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
+	}
+	const unsigned int len = sizeof(s16);
+	*((s16 *)&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]) = val;
+	fixup_evt_arg_len(data->buf, data->state->tail_ctx.curarg, len);
+	data->state->tail_ctx.curoff += len;
+	data->state->tail_ctx.len += len;
+	data->curarg_already_on_frame = false;
+	/* We increment the current argument - to make verifier happy, properly check it */
+	data->state->tail_ctx.curarg = SAFE_ARG_NUMBER(data->state->tail_ctx.curarg + 1);
+	return PPM_SUCCESS;
+}
+
+static __always_inline int bpf_push_u8_to_ring(struct filler_data *data, u8 val)
+{
+	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
+	{
+		return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
+	}
+	const unsigned int len = sizeof(u8);
+	*((u8 *)&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]) = val;
+	fixup_evt_arg_len(data->buf, data->state->tail_ctx.curarg, len);
+	data->state->tail_ctx.curoff += len;
+	data->state->tail_ctx.len += len;
+	data->curarg_already_on_frame = false;
+	/* We increment the current argument - to make verifier happy, properly check it */
+	data->state->tail_ctx.curarg = SAFE_ARG_NUMBER(data->state->tail_ctx.curarg + 1);
+	return PPM_SUCCESS;
+}
+
+static __always_inline int bpf_push_s8_to_ring(struct filler_data *data, s16 val)
+{
+	if (data->state->tail_ctx.curoff > SCRATCH_SIZE_HALF)
+	{
+		return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
+	}
+	const unsigned int len = sizeof(s8);
+	*((s8 *)&data->buf[data->state->tail_ctx.curoff & SCRATCH_SIZE_HALF]) = val;
+	fixup_evt_arg_len(data->buf, data->state->tail_ctx.curarg, len);
+	data->state->tail_ctx.curoff += len;
+	data->state->tail_ctx.len += len;
+	data->curarg_already_on_frame = false;
+	/* We increment the current argument - to make verifier happy, properly check it */
+	data->state->tail_ctx.curarg = SAFE_ARG_NUMBER(data->state->tail_ctx.curarg + 1);
+	return PPM_SUCCESS;
+}
+
+static __always_inline int bpf_val_to_ring(struct filler_data *data,
+					   unsigned long val)
+{
+	const struct ppm_param_info *param_info;
+
+	/// TODO this is something we want to enforce at test time, not runtime
+	if (data->state->tail_ctx.curarg >= PPM_MAX_EVENT_PARAMS) {
+		bpf_printk("invalid curarg: %d\n", data->state->tail_ctx.curarg);
+		return PPM_FAILURE_BUG;
+	}
+
+	param_info = &data->evt->params[data->state->tail_ctx.curarg & (PPM_MAX_EVENT_PARAMS - 1)];
+
+	return __bpf_val_to_ring(data, val, 0, param_info->type, -1, false,
+				 param_type_to_mem(param_info->type));
 }
 
 static __always_inline int bpf_val_to_ring_len(struct filler_data *data,
@@ -949,7 +1312,8 @@ static __always_inline int bpf_val_to_ring_len(struct filler_data *data,
 
 	param_info = &data->evt->params[data->state->tail_ctx.curarg & (PPM_MAX_EVENT_PARAMS - 1)];
 
-	return __bpf_val_to_ring(data, val, val_len, param_info->type, -1, false);
+	return __bpf_val_to_ring(data, val, val_len, param_info->type, -1, false,
+				 param_type_to_mem(param_info->type));
 }
 
 static __always_inline int bpf_val_to_ring_dyn(struct filler_data *data,
@@ -957,23 +1321,30 @@ static __always_inline int bpf_val_to_ring_dyn(struct filler_data *data,
 					       enum ppm_param_type type,
 					       u8 dyn_idx)
 {
-	return __bpf_val_to_ring(data, val, 0, type, dyn_idx, false);
+	return __bpf_val_to_ring(data, val, 0, type, dyn_idx, false, param_type_to_mem(type));
+}
+
+static __always_inline int bpf_val_to_ring_type_mem(struct filler_data *data,
+						unsigned long val,
+						enum ppm_param_type type,
+						enum read_memory mem)
+{
+	return __bpf_val_to_ring(data, val, 0, type, -1, false, mem);
 }
 
 static __always_inline int bpf_val_to_ring_type(struct filler_data *data,
 						unsigned long val,
 						enum ppm_param_type type)
 {
-	return __bpf_val_to_ring(data, val, 0, type, -1, false);
+	return __bpf_val_to_ring(data, val, 0, type, -1, false, param_type_to_mem(type));
 }
 
 static __always_inline bool bpf_in_ia32_syscall()
 {
-#if (defined(__i386__) || defined(__x86_64__)  || defined(_M_IX86))
-	struct task_struct *task;
-	u32 status;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	u32 status = 0;
 
-	task = (struct task_struct *)bpf_get_current_task();
+#ifdef CONFIG_X86_64
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 18)
 	status = _READ(task->thread.status);
@@ -983,12 +1354,35 @@ static __always_inline bool bpf_in_ia32_syscall()
 	status = _READ(task->thread.status);
 #else
 	status = _READ(task->thread_info.status);
-#endif
+#endif /* LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 18) */
 
+	/* See here for the definition:
+	 * https://github.com/torvalds/linux/blob/69cb6c6556ad89620547318439d6be8bb1629a5a/arch/x86/include/asm/thread_info.h#L212
+	 */
 	return status & TS_COMPAT;
-#else /* X86 */
-	return 0;
-#endif /* X86 */
+
+#elif defined(CONFIG_ARM64)
+
+	/* See here for the definition:
+	 * https://github.com/torvalds/linux/blob/69cb6c6556ad89620547318439d6be8bb1629a5a/arch/arm64/include/asm/thread_info.h#L99
+	 */
+	status = _READ(task->thread_info.flags);
+	return status & _TIF_32BIT;
+
+#elif defined(CONFIG_S390)
+
+	/* See here for the definition: 
+	 * https://github.com/torvalds/linux/blob/69cb6c6556ad89620547318439d6be8bb1629a5a/arch/s390/include/asm/thread_info.h#L101
+	 */
+	status = _READ(task->thread_info.flags);
+	return status & _TIF_31BIT;
+
+#else
+
+	/* Unknown architecture. */
+	return false;
+
+#endif /* CONFIG_X86_64 */
 }
 
 #endif

@@ -1,6 +1,7 @@
 #!/usr/bin/dh-exec
 
 /usr/lib/*/*.so
+/usr/lib/*/pkgconfig/*
 /usr/include
 
 ../../userspace/libscap/examples  => usr/share/doc/libfalcosecurity0-dev/examples-libscap
