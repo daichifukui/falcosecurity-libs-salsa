@@ -3,3 +3,4 @@ use-shared-libelf.patch
 fix-library-install-path.patch
 properties-for-driver-event-schema.patch
 removed-CI-to-not-confuse-salsa.patch
+fix-build-32bit.patch
