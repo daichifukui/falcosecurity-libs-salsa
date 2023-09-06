@@ -76,7 +76,7 @@ TEST(SyscallExit, inotify_init1X_failure)
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
 	/* Parameter 1: fd (type: PT_FD) */
-	evt_test->assert_numeric_param(1, errno_value);
+	evt_test->assert_numeric_param(1, (int64_t)errno_value);
 
 	/* Parameter 2: flags (type: PT_FLAGS16) */
 	/* if the driver is not able to recognize any known flag it returns `0` */

@@ -39,7 +39,7 @@ TEST(SyscallEnter, spliceE)
 	evt_test->assert_numeric_param(2, (int64_t)fd_out);
 
 	/* Parameter 3: size (type: PT_UINT64) */
-	evt_test->assert_numeric_param(3, size);
+	evt_test->assert_numeric_param(3, (uint64_t)size);
 
 	/* Parameter 4: flags (type: PT_FLAGS32) */
 	evt_test->assert_numeric_param(4, (uint32_t)PPM_SPLICE_F_MOVE);

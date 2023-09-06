@@ -1150,7 +1150,6 @@ static __always_inline u8 sockopt_optname_to_scap(int level, int optname)
 #endif
                        0 )
                         return PPM_SOCKOPT_SO_RCVTIMEO;
-#endif
                     if(
 #if defined(SO_SNDTIMEO_OLD)
                        optname == SO_SNDTIMEO_OLD ||
@@ -1160,7 +1159,6 @@ static __always_inline u8 sockopt_optname_to_scap(int level, int optname)
 #endif
                        0 )
                         return PPM_SOCKOPT_SO_SNDTIMEO;
-#endif
 
 			ASSERT(false);
 			return PPM_SOCKOPT_UNKNOWN;

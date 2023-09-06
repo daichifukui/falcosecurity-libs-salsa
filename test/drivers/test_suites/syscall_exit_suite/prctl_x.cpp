@@ -103,7 +103,7 @@ TEST(SyscallExit, prctlX_get_child_subreaper)
 	evt_test->assert_numeric_param(1, (uint64_t)0);
 
 	/* Parameter 2: option (type: PT_ENUMFLAGS32) */
-	evt_test->assert_numeric_param(2, PPM_PR_GET_CHILD_SUBREAPER);
+	evt_test->assert_numeric_param(2, (uint32_t)PPM_PR_GET_CHILD_SUBREAPER);
 
 	/* Parameter 3: arg2_str (type: PT_CHARBUF) */
 	evt_test->assert_empty_param(3);
@@ -179,7 +179,7 @@ TEST(SyscallExit, prctlX_set_child_subreaper)
 	evt_test->assert_numeric_param(1, (uint64_t)0);
 
 	/* Parameter 2: option (type: PT_ENUMFLAGS32) */
-	evt_test->assert_numeric_param(2, PPM_PR_SET_CHILD_SUBREAPER);
+	evt_test->assert_numeric_param(2, (uint32_t)PPM_PR_SET_CHILD_SUBREAPER);
 
 	/* Parameter 3: arg2_str (type: PT_CHARBUF) */
 	evt_test->assert_empty_param(3);
@@ -256,7 +256,7 @@ TEST(SyscallExit, prctlX_set_name)
 	evt_test->assert_numeric_param(1, (uint64_t)0);
 
 	/* Parameter 2: option (type: PT_ENUMFLAGS32) */
-	evt_test->assert_numeric_param(2, PPM_PR_SET_NAME);
+	evt_test->assert_numeric_param(2, (uint32_t)PPM_PR_SET_NAME);
 
 	/* Parameter 3: arg2_str (type: PT_CHARBUF) */
 	evt_test->assert_charbuf_param(3, arg2);

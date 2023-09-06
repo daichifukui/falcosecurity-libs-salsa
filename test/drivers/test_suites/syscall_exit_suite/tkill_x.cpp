@@ -13,7 +13,7 @@ TEST(SyscallExit, tkillX)
 	int32_t mock_tid = 0;
 	int32_t signal = 0;
 	assert_syscall_state(SYSCALL_FAILURE, "tkill", syscall(__NR_tkill, mock_tid, signal));
-    int64_t errno_value = -errno;
+	int64_t errno_value = -errno;
 
 	/*=============================== TRIGGER SYSCALL ===========================*/
 
@@ -33,7 +33,7 @@ TEST(SyscallExit, tkillX)
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
 	/* Parameter 1: res (type: PT_ERRNO) */
-	evt_test->assert_numeric_param(1, errno_value);
+	evt_test->assert_numeric_param(1, (int64_t)errno_value);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 

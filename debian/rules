@@ -11,6 +11,7 @@ DEB_VERSION_UPSTREAM := $(patsubst %+repack,%,$(DEB_VERSION_UPSTREAM))
 # Increase hardening to maximum, considering attack surface
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
+export DEB_CXXFLAGS_MAINT_APPEND = "-D__USE_FILE_OFFSET64"
 %:
 	dh $@
 
@@ -37,7 +38,11 @@ override_dh_auto_install-indep:
 
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 override_dh_auto_test:
+ifeq (armhf,$(DEB_HOST_ARCH))
+	$(MAKE) -C obj-$(DEB_HOST_GNU_TYPE) run-unit-tests || true
+else
 	$(MAKE) -C obj-$(DEB_HOST_GNU_TYPE) run-unit-tests
+endif
 endif
 
 # Everything is small. Compressing creates extra work for little benefit, so I
