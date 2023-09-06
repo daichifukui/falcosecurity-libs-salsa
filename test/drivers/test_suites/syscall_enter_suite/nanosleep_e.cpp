@@ -30,7 +30,7 @@ TEST(SyscallEnter, nanosleepE)
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
 	/* Parameter 1: interval (type: PT_RELTIME) */
-	evt_test->assert_numeric_param(1, ((unsigned long)req.tv_sec) * 1000000000 + req.tv_nsec);
+	evt_test->assert_numeric_param(1, (uint64_t)((unsigned long)req.tv_sec) * 1000000000 + req.tv_nsec);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 

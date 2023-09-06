@@ -47,7 +47,7 @@ TEST(SyscallExit, fsconfigX_FSCONFIG_SET_STRING)
 	evt_test->assert_numeric_param(2, (int64_t)fd);
 
 	/* Parameter 3: cmd (type: PT_ENUMFLAGS32) */
-	evt_test->assert_numeric_param(3, PPM_FSCONFIG_SET_STRING);
+	evt_test->assert_numeric_param(3, (uint32_t)PPM_FSCONFIG_SET_STRING);
 
 	/* Parameter 4: key (type: PT_CHARBUF) */
 	evt_test->assert_charbuf_param(4, key);
@@ -106,7 +106,7 @@ TEST(SyscallExit, fsconfigX_failure)
 	evt_test->assert_numeric_param(2, (int64_t)fd);
 
 	/* Parameter 3: cmd (type: PT_ENUMFLAGS32) */
-	evt_test->assert_numeric_param(3, PPM_FSCONFIG_SET_FLAG);
+	evt_test->assert_numeric_param(3, (uint32_t)PPM_FSCONFIG_SET_FLAG);
 
 	/* Parameter 4: key (type: PT_CHARBUF) */
 	evt_test->assert_charbuf_param(4, key);

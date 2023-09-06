@@ -31,7 +31,7 @@ TEST(SyscallExit, fchdirX)
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
 	/* Parameter 1: res (type: PT_ERRNO)*/
-	evt_test->assert_numeric_param(1, errno_value);
+	evt_test->assert_numeric_param(1, (int64_t)errno_value);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 

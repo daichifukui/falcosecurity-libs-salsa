@@ -32,7 +32,7 @@ TEST(SyscallEnter, epoll_createE)
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
 	/* Parameter 1: size (type: PT_INT32) */
-	evt_test->assert_numeric_param(1, size);
+	evt_test->assert_numeric_param(1, (int32_t)size);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 

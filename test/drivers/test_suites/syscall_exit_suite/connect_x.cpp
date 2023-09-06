@@ -224,7 +224,7 @@ TEST(SyscallExit, connectX_failure)
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
 	/* Parameter 1: res (type: PT_ERRNO) */
-	evt_test->assert_numeric_param(1, errno_value);
+	evt_test->assert_numeric_param(1, (int64_t)errno_value);
 
 	/* Parameter 2: tuple (type: PT_SOCKTUPLE) */
 	evt_test->assert_empty_param(2);

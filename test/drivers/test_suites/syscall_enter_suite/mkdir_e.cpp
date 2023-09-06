@@ -34,7 +34,7 @@ TEST(SyscallEnter, mkdirE)
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
 	/* Parameter 1: mode (type: PT_UINT32) */
-	evt_test->assert_numeric_param(1, mode);
+	evt_test->assert_numeric_param(1, (uint32_t)mode);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 

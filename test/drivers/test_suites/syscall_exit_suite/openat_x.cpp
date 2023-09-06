@@ -65,7 +65,7 @@ TEST(SyscallExit, openatX_success)
 	evt_test->assert_numeric_param(6, (uint32_t)dev);
 
 	/* Parameter 7: ino (type: PT_UINT64) */
-	evt_test->assert_numeric_param(7, inode);
+	evt_test->assert_numeric_param(7, (uint64_t)inode);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 

@@ -33,7 +33,7 @@ TEST(SyscallEnter, epoll_create1E)
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
 	/* Parameter 1: flags (type: PT_FLAGS32) */
-	evt_test->assert_numeric_param(1, PPM_EPOLL_CLOEXEC);
+	evt_test->assert_numeric_param(1, (uint32_t)PPM_EPOLL_CLOEXEC);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
