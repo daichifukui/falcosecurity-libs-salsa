@@ -4,3 +4,5 @@ fix-library-install-path.patch
 properties-for-driver-event-schema.patch
 removed-CI-to-not-confuse-salsa.patch
 fix-build-32bit.patch
+bug-fix-added-missing-semicolon.patch
+fixed-mips-build.patch
