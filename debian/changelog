@@ -1,3 +1,9 @@
+falcosecurity-libs (0.11.3+repack-2) unstable; urgency=medium
+
+  * Patch to fix build on less-popular architectures
+
+ -- Dima Kogan <dkogan@debian.org>  Tue, 05 Sep 2023 20:44:52 -0700
+
 falcosecurity-libs (0.11.3+repack-1) unstable; urgency=medium
 
   * New upstream release (Closes: #1034881, #1037646)
