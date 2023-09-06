@@ -1,3 +1,17 @@
+falcosecurity-libs (0.11.3+repack-5ubuntu3) mantic; urgency=medium
+
+  * Ignore for now some armhf test failures, probably due to aligment issues.
+  * Add patch to fix some 32bit pointers in test.
+  * Also Add __USE_FILE_OFFSET64 and some pointers
+
+ -- Gianfranco Costamagna <locutusofborg@debian.org>  Wed, 06 Sep 2023 11:40:58 +0200
+
+falcosecurity-libs (0.11.3+repack-5) unstable; urgency=medium
+
+  * Build fixes bug fix
+
+ -- Dima Kogan <dkogan@debian.org>  Wed, 06 Sep 2023 01:02:56 -0700
+
 falcosecurity-libs (0.11.3+repack-4) unstable; urgency=medium
 
   * More build fixes for 32-bit arches

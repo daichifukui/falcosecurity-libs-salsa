@@ -48,7 +48,7 @@ index 000ca57..61771a2 100644
  #endif
  #ifdef SO_SECURITY_ENCRYPTION_TRANSPORT
  		case SO_SECURITY_ENCRYPTION_TRANSPORT:
-@@ -1146,12 +1121,50 @@ static __always_inline u8 sockopt_optname_to_scap(int level, int optname)
+@@ -1146,12 +1121,48 @@ static __always_inline u8 sockopt_optname_to_scap(int level, int optname)
  			// DO NOT merge with below default case
  			// otherwise this label will be skipped by compiler.
  			ASSERT(false);
@@ -81,7 +81,6 @@ index 000ca57..61771a2 100644
 +#endif
 +                       0 )
 +                        return PPM_SOCKOPT_SO_RCVTIMEO;
-+#endif
 +                    if(
 +#if defined(SO_SNDTIMEO_OLD)
 +                       optname == SO_SNDTIMEO_OLD ||
@@ -91,7 +90,6 @@ index 000ca57..61771a2 100644
 +#endif
 +                       0 )
 +                        return PPM_SOCKOPT_SO_SNDTIMEO;
-+#endif
 +
  			ASSERT(false);
  			return PPM_SOCKOPT_UNKNOWN;
