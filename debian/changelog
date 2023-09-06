@@ -1,3 +1,9 @@
+falcosecurity-libs (0.11.3+repack-6) unstable; urgency=medium
+
+  * Test suite link succeeds on 32bit platforms
+
+ -- Dima Kogan <dkogan@debian.org>  Wed, 06 Sep 2023 09:44:06 -0700
+
 falcosecurity-libs (0.11.3+repack-5) unstable; urgency=medium
 
   * Build fixes bug fix
