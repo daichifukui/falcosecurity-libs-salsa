@@ -1,3 +1,11 @@
+falcosecurity-libs (0.11.3+repack-6ubuntu1) mantic; urgency=medium
+
+  * debian/patches/1147.patch:
+    - cherry-pick upstream fix for arm64
+  * Ignore failures on armhf
+
+ -- Gianfranco Costamagna <locutusofborg@debian.org>  Fri, 08 Sep 2023 11:17:53 +0200
+
 falcosecurity-libs (0.11.3+repack-6) unstable; urgency=medium
 
   * Test suite link succeeds on 32bit platforms

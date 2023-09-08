@@ -1,0 +1,113 @@
+From 5c264d2588320ee33a087e8ead59383440c4331b Mon Sep 17 00:00:00 2001
+From: Federico Di Pierro <nierro92@gmail.com>
+Date: Mon, 12 Jun 2023 13:40:05 +0200
+Subject: [PATCH 1/3] fix(driver): fixed kmod build om 6.3 kernels arm64.
+
+Signed-off-by: Federico Di Pierro <nierro92@gmail.com>
+---
+ driver/ppm_fillers.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/driver/ppm_fillers.c b/driver/ppm_fillers.c
+index d8bef504de..5d38f06e8b 100644
+--- a/driver/ppm_fillers.c
++++ b/driver/ppm_fillers.c
+@@ -1412,7 +1412,6 @@ int f_proc_startupdate(struct event_filler_arguments *args)
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)
+ 			if (file_inode(exe_file) != NULL)
+ 			{
+-
+ 				/* Support exe_writable */
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+ 				exe_writable |= (file_permission(exe_file, MAY_WRITE) == 0);
+@@ -7459,7 +7458,10 @@ int f_sched_prog_exec(struct event_filler_arguments *args)
+ 		if(file_inode(exe_file) != NULL)
+ 		{
+ 			/* Support exe_writable */
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
++			exe_writable |= (file_permission(exe_file, MAY_WRITE) == 0);
++			exe_writable |= inode_owner_or_capable(file_mnt_idmap(exe_file), file_inode(exe_file));
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+ 			exe_writable |= (inode_permission(current_user_ns(), file_inode(exe_file), MAY_WRITE) == 0);
+ 			exe_writable |= inode_owner_or_capable(current_user_ns(), file_inode(exe_file));
+ #else
+@@ -7513,9 +7515,15 @@ int f_sched_prog_exec(struct event_filler_arguments *args)
+ 	 */
+ 
+ 	cred = get_current_cred();
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
+ 	cap_inheritable = ((uint64_t)cred->cap_inheritable.cap[1] << 32) | cred->cap_inheritable.cap[0];
+ 	cap_permitted = ((uint64_t)cred->cap_permitted.cap[1] << 32) | cred->cap_permitted.cap[0];
+ 	cap_effective = ((uint64_t)cred->cap_effective.cap[1] << 32) | cred->cap_effective.cap[0];
++#else
++	cap_inheritable = (uint64_t)cred->cap_inheritable.val;
++	cap_permitted = (uint64_t)cred->cap_permitted.val;
++	cap_effective = (uint64_t)cred->cap_effective.val;
++#endif	
+ 	put_cred(cred);
+ 
+ 	/* Parameter 21: cap_inheritable (type: PT_UINT64) */
+
+From 5b1c14be04c752b8e2d7b20e6e132019fef693c2 Mon Sep 17 00:00:00 2001
+From: Federico Di Pierro <nierro92@gmail.com>
+Date: Mon, 12 Jun 2023 13:49:51 +0200
+Subject: [PATCH 2/3] update(driver): bumped API_VERSION patch.
+
+Signed-off-by: Federico Di Pierro <nierro92@gmail.com>
+---
+ driver/API_VERSION | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/driver/API_VERSION b/driver/API_VERSION
+index 1454f6ed4b..4d54daddb6 100644
+--- a/driver/API_VERSION
++++ b/driver/API_VERSION
+@@ -1 +1 @@
+-4.0.1
++4.0.2
+
+From b232eed42d1af9ef1b03776fef893da9a145a48e Mon Sep 17 00:00:00 2001
+From: Federico Di Pierro <nierro92@gmail.com>
+Date: Mon, 12 Jun 2023 14:06:57 +0200
+Subject: [PATCH 3/3] fix(bpf): fixed bpf probe on arm64 linux >= 6.3.
+
+Signed-off-by: Federico Di Pierro <nierro92@gmail.com>
+---
+ driver/bpf/fillers.h | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/driver/bpf/fillers.h b/driver/bpf/fillers.h
+index d02c9ef122..ccff056892 100644
+--- a/driver/bpf/fillers.h
++++ b/driver/bpf/fillers.h
+@@ -6340,17 +6340,29 @@ FILLER(sched_prog_exec_4, false)
+ 
+ 	/* Parameter 21: cap_inheritable (type: PT_UINT64) */
+ 	kernel_cap_t cap = _READ(cred->cap_inheritable);
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
+ 	res = bpf_push_u64_to_ring(data, capabilities_to_scap(((unsigned long)cap.cap[1] << 32) | cap.cap[0]));
++#else
++	res = bpf_push_u64_to_ring(data, capabilities_to_scap((unsigned long)cap.val));
++#endif
+ 	CHECK_RES(res);
+ 
+ 	/* Parameter 22: cap_permitted (type: PT_UINT64) */
+ 	cap = _READ(cred->cap_permitted);
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
+ 	res = bpf_push_u64_to_ring(data, capabilities_to_scap(((unsigned long)cap.cap[1] << 32) | cap.cap[0]));
++#else
++	res = bpf_push_u64_to_ring(data, capabilities_to_scap((unsigned long)cap.val));
++#endif
+ 	CHECK_RES(res);
+ 
+ 	/* Parameter 23: cap_effective (type: PT_UINT64) */
+ 	cap = _READ(cred->cap_effective);
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
+ 	res = bpf_push_u64_to_ring(data, capabilities_to_scap(((unsigned long)cap.cap[1] << 32) | cap.cap[0]));
++#else
++	res = bpf_push_u64_to_ring(data, capabilities_to_scap((unsigned long)cap.val));
++#endif
+ 	CHECK_RES(res);
+ 
+ 	/* Parameter 24: exe_file ino (type: PT_UINT64) */
