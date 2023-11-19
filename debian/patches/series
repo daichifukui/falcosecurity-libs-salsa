@@ -9,3 +9,4 @@ fixed-mips-build.patch
 fix-build-duplicate-socket-definitions.patch
 test-suite-uses-32bit-friendly-types.patch
 1147.patch
+sinsp-pkgconfig-has-usable-grpc.patch

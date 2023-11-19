@@ -1,0 +1,26 @@
+Bug-Debian: https://bugs.debian.org/1056157
+diff --git a/userspace/libsinsp/CMakeLists.txt b/userspace/libsinsp/CMakeLists.txt
+index 18e59b1..a077dd8 100644
+--- a/userspace/libsinsp/CMakeLists.txt
++++ b/userspace/libsinsp/CMakeLists.txt
+@@ -334,8 +334,19 @@
+ 		string(REGEX REPLACE "^lib" "" sinsp_lib_base ${sinsp_lib_base})
+ 		list(APPEND SINSP_PKG_CONFIG_LIBS -l${sinsp_lib_base})
+ 	elseif(${sinsp_lib} STREQUAL "scap")
+ 		# We require libscap.pc, so skip it.
+ 	else()
+ 		# Assume we have a plain library name. Prefix it with "-l".
+-		list(APPEND SINSP_PKG_CONFIG_LIBS -l${sinsp_lib})
++
++		# cmake/modules/grpc.cmake has
++		#
++		#   set(GPR_LIB gRPC::gpr)
++		#   set(GRPC_LIB gRPC::grpc)
++		#   set(GRPCPP_LIB gRPC::grpc++)
++		#
++		# I need to strip out the "gRPC::"
++		set(sinsp_lib_replaced "${sinsp_lib}")
++		string(REPLACE "gRPC::" " " sinsp_lib_replaced "${sinsp_lib_replaced}")
++
++		list(APPEND SINSP_PKG_CONFIG_LIBS -l${sinsp_lib_replaced})
+ 	endif()
