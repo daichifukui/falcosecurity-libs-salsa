@@ -197,7 +197,7 @@ set_sinsp_target_properties(sinsp)
 
 set(SINSP_LIBRARIES
 	scap
-	"${CURL_LIBRARIES}"
+	-lcurl
 	"${JSONCPP_LIB}"
 	"${CARES_LIB}"
 	"${RE2_LIB}"
