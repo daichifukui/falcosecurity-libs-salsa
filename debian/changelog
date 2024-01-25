@@ -1,3 +1,9 @@
+falcosecurity-libs (0.14.1-1) unstable; urgency=medium
+
+  * New upstream release
+
+ -- Dima Kogan <dkogan@debian.org>  Wed, 24 Jan 2024 22:25:38 -0800
+
 falcosecurity-libs (0.11.3+repack-6) unstable; urgency=medium
 
   * Test suite link succeeds on 32bit platforms
