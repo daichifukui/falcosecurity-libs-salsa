@@ -29,12 +29,12 @@ Copyright:
  2008-2011 Red Hat, Inc., Ingo Molnar, Peter Zijlstra
 License: GPL-2
 
-Files: userspace/libscap/uthash.h
-Copyright: 2003-2013 Troy D. Hanson
-License: BSD-1
-
-Files: userspace/libsinsp/cri.proto
+Files: userspace/libsinsp/cri-v1alpha2.proto
 Copyright: 2018 The Kubernetes Authors
+License: Apache-2.0
+
+Files: userspace/libsinsp/cri-v1.proto
+Copyright: 2020 The Kubernetes Authors
 License: Apache-2.0
 
 Files:
@@ -44,14 +44,6 @@ Files:
  userspace/libsinsp/uri_parser.h
 Copyright: Nginx, Joyent, and other Node contributors
 License: MIT
-
-Files: userspace/libsinsp/third-party/tinydir.h
-Copyright:
- 2013-2019 Cong Xu
- 2013-2019 Lautis Sun
- 2013-2019 Baudouin Feildel
- 2013-2019 Andargor <andargor@yahoo.com>
-License: BSD-2
 
 Files: cmake/modules/GetGitRevisionDescription.cmake
 Copyright: 2009-2010 Iowa State University
