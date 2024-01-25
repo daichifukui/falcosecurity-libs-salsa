@@ -1,12 +1,7 @@
 specify-curl-library-correctly.patch
-use-shared-libelf.patch
-fix-library-install-path.patch
-properties-for-driver-event-schema.patch
 removed-CI-to-not-confuse-salsa.patch
 fix-build-32bit.patch
-bug-fix-added-missing-semicolon.patch
 fixed-mips-build.patch
 fix-build-duplicate-socket-definitions.patch
 test-suite-uses-32bit-friendly-types.patch
-1147.patch
 sinsp-pkgconfig-has-usable-grpc.patch
