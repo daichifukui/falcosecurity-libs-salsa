@@ -1,0 +1,18 @@
+diff --git a/userspace/libsinsp/test/CMakeLists.txt b/userspace/libsinsp/test/CMakeLists.txt
+index 53fef27..e0a9bf9 100644
+--- a/userspace/libsinsp/test/CMakeLists.txt
++++ b/userspace/libsinsp/test/CMakeLists.txt
+@@ -182,12 +182,13 @@ endif()
+ 
+ target_link_libraries(unit-test-libsinsp
+ 	sinsp
+ 	"${GTEST_LIB}"
+ 	"${GTEST_MAIN_LIB}"
+ 	"${TBB_LIB}"
++	"${JSONCPP_LIB}"
+ )
+ 
+ if (CMAKE_BUILD_TYPE STREQUAL "Coverage")
+ 	target_link_libraries(unit-test-libsinsp
+ 		gcov
+ 	)
