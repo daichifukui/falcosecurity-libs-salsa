@@ -1,6 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
 #
-# LuaJIT
+# Copyright (C) 2023 The Falco Authors.
 #
+# Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+# the License. You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations under the License.
+#
+
 option(USE_BUNDLED_LUAJIT "Enable building of the bundled LuaJIT" ${USE_BUNDLED_DEPS})
 
 if(LUAJIT_INCLUDE)
@@ -39,7 +50,7 @@ else()
 					GIT_REPOSITORY "https://github.com/moonjit/moonjit"
 					GIT_TAG "2.1.2"
 					CONFIGURE_COMMAND ""
-					BUILD_COMMAND ${CMD_MAKE}
+					BUILD_COMMAND make
 					BUILD_IN_SOURCE 1
 					BUILD_BYPRODUCTS ${LUAJIT_LIB}
 					UPDATE_COMMAND ""
@@ -50,7 +61,7 @@ else()
 					GIT_REPOSITORY "https://github.com/linux-on-ibm-z/LuaJIT.git"
 					GIT_TAG "v2.1"
 					CONFIGURE_COMMAND ""
-					BUILD_COMMAND ${CMD_MAKE}
+					BUILD_COMMAND make
 					BUILD_IN_SOURCE 1
 					BUILD_BYPRODUCTS ${LUAJIT_LIB}
 					UPDATE_COMMAND ""
@@ -58,8 +69,8 @@ else()
 			elseif(APPLE)
 				ExternalProject_Add(luajit
 					PREFIX "${PROJECT_BINARY_DIR}/luajit-prefix"
-					URL "https://github.com/LuaJIT/LuaJIT/archive/v2.1.0-beta3.tar.gz"
-					URL_HASH "SHA256=409f7fe570d3c16558e594421c47bdd130238323c9d6fd6c83dedd2aaeb082a8"
+					URL "https://github.com/LuaJIT/LuaJIT/archive/8635cbabf3094c4d8bd00578c7d812bea87bb2d3.tar.gz"
+					URL_HASH "SHA256=835035b244c3dc3d3d19bdd5ac623af90b84207e6330fb78f9fa51d6e200d760"
 					CONFIGURE_COMMAND ""
 					BUILD_COMMAND make MACOSX_DEPLOYMENT_TARGET=10.14
 					BUILD_IN_SOURCE 1
@@ -71,7 +82,7 @@ else()
 					GIT_REPOSITORY "https://github.com/LuaJIT/LuaJIT"
 					GIT_TAG "f3c856915b4ce7ccd24341e8ac73e8a9fd934171"
 					CONFIGURE_COMMAND ""
-					BUILD_COMMAND ${CMD_MAKE}
+					BUILD_COMMAND make
 					BUILD_IN_SOURCE 1
 					BUILD_BYPRODUCTS ${LUAJIT_LIB}
 					UPDATE_COMMAND ""

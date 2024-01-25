@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2022 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -77,8 +78,8 @@ enum evt_src
 class gen_event
 {
 public:
-	gen_event();
-	virtual ~gen_event();
+	gen_event() = default;
+	virtual ~gen_event() = default;
 
 	// Every event must expose a timestamp
 	virtual uint64_t get_ts() const = 0;
@@ -103,8 +104,8 @@ typedef struct extract_value {
 class gen_event_filter_check
 {
 public:
-	gen_event_filter_check();
-	virtual ~gen_event_filter_check();
+	gen_event_filter_check() = default;
+	virtual ~gen_event_filter_check() = default;
 
 	boolop m_boolop;
 	cmpop m_cmpop;
@@ -135,21 +136,20 @@ public:
 	// The following methods are part of the filter check interface but are irrelevant
 	// for this class, because they are used only for the leaves of the filtering tree.
 	//
-	int32_t parse_field_name(const char* str, bool alloc_state, bool needed_for_filtering)
+	int32_t parse_field_name(const char* str, bool alloc_state, bool needed_for_filtering) override
 	{
 		return 0;
 	}
 
-	void add_filter_value(const char* str, uint32_t len, uint32_t i = 0 )
+	void add_filter_value(const char* str, uint32_t len, uint32_t i = 0) override
 	{
 		return;
 	}
 
+	bool compare(gen_event*) override;
+	bool extract(gen_event*, std::vector<extract_value_t>& values, bool sanitize_strings = true) override;
+
 	void add_check(gen_event_filter_check* chk);
-
-	bool compare(gen_event *evt);
-
-	bool extract(gen_event *evt, std::vector<extract_value_t>& values, bool sanitize_strings = true);
 
 	//
 	// An expression is consistent if all its checks are of the same type (or/and).
@@ -275,8 +275,8 @@ public:
 		OF_JSON   = 1
 	};
 
-	gen_event_formatter();
-	virtual ~gen_event_formatter();
+	gen_event_formatter() = default;
+	virtual ~gen_event_formatter() = default;
 
 	virtual void set_format(output_format of, const std::string &format) = 0;
 
@@ -300,8 +300,8 @@ public:
 class gen_event_formatter_factory
 {
 public:
-	gen_event_formatter_factory();
-	virtual ~gen_event_formatter_factory();
+	gen_event_formatter_factory() = default;
+	virtual ~gen_event_formatter_factory() = default;
 
 	// This should be called before any calls to
 	// create_formatter(), and changes the output format of new

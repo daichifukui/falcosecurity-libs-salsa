@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -18,8 +19,7 @@ limitations under the License.
 #include "sinsp.h"
 #include "sinsp_int.h"
 
-sinsp_network_interfaces::sinsp_network_interfaces(sinsp* inspector)
-	: m_inspector(inspector)
+sinsp_network_interfaces::sinsp_network_interfaces()
 {
 	if(inet_pton(AF_INET6, "::1", m_ipv6_loopback_addr.m_b) != 1)
 	{
@@ -37,14 +37,15 @@ sinsp_ipv4_ifinfo::sinsp_ipv4_ifinfo(uint32_t addr, uint32_t netmask, uint32_t b
 
 void sinsp_ipv4_ifinfo::convert_to_string(char * dest, size_t len, const uint32_t addr)
 {
+	uint32_t addr_network_byte_order = htonl(addr);
 	snprintf(
 		dest,
 		len,
 		"%d.%d.%d.%d",
-		(addr & 0xFF),
-		((addr & 0xFF00) >> 8),
-		((addr & 0xFF0000) >> 16),
-		((addr & 0xFF000000) >> 24));
+		((addr_network_byte_order & 0xFF000000) >> 24),
+		((addr_network_byte_order & 0xFF0000) >> 16),
+		((addr_network_byte_order & 0xFF00) >> 8),
+		(addr_network_byte_order & 0xFF));
 }
 
 std::string sinsp_ipv4_ifinfo::address() const
@@ -93,7 +94,7 @@ uint32_t sinsp_network_interfaces::infer_ipv4_address(uint32_t destination_addre
 	// otherwise take the first non loopback interface
 	for(it = m_ipv4_interfaces.begin(); it != m_ipv4_interfaces.end(); it++)
 	{
-		if(it->m_addr != LOOPBACK_ADDR)
+		if(it->m_addr != ntohl(INADDR_LOOPBACK))
 		{
 			return it->m_addr;
 		}
@@ -199,11 +200,15 @@ bool sinsp_network_interfaces::is_ipv4addr_in_subnet(uint32_t addr)
 	std::vector<sinsp_ipv4_ifinfo>::iterator it;
 
 	//
-	// Accept everything that comes from 192.168.0.0/16 or 10.0.0.0/8
+	// Accept everything that comes from private internets:
+	// - 10.0.0.0/8
+	// - 192.168.0.0/16
+	// - 172.16.0.0/12
 	//
-	if((addr & 0x000000ff) == 0x0000000a ||
-		(addr & 0x0000ffff) == 0x0000a8c0 ||
-		(addr & 0x00003fff) == 0x000010ac)
+	uint32_t addr_network_byte_order = htonl(addr);
+	if((addr_network_byte_order & 0xff000000) == 0x0a000000 ||
+	   (addr_network_byte_order & 0xffff0000) == 0xc0a80000 ||
+	   (addr_network_byte_order & 0xff3f0000) == 0xac100000)
 	{
 		return true;
 	}
@@ -220,12 +225,12 @@ bool sinsp_network_interfaces::is_ipv4addr_in_subnet(uint32_t addr)
 	return false;
 }
 
-bool sinsp_network_interfaces::is_ipv4addr_in_local_machine(uint32_t addr, sinsp_threadinfo* tinfo)
+bool sinsp_network_interfaces::is_ipv4addr_in_local_machine(uint32_t addr, sinsp_threadinfo* tinfo) const
 {
 	if(!tinfo->m_container_id.empty())
 	{
 		const sinsp_container_info::ptr_t container_info =
-			m_inspector->m_container_manager.get_container(tinfo->m_container_id);
+			tinfo->m_inspector->m_container_manager.get_container(tinfo->m_container_id);
 
 		//
 		// Note: if we don't have container info, any pick we make is arbitrary.
@@ -259,7 +264,7 @@ bool sinsp_network_interfaces::is_ipv4addr_in_local_machine(uint32_t addr, sinsp
 						tinfo->m_container_id.c_str(), container_info->get_lookup_status());
 				}
 
-				const sinsp_container_manager::map_ptr_t clist = m_inspector->m_container_manager.get_containers();
+				const sinsp_container_manager::map_ptr_t clist = tinfo->m_inspector->m_container_manager.get_containers();
 
 				for(const auto& it : *clist)
 				{
@@ -280,12 +285,10 @@ bool sinsp_network_interfaces::is_ipv4addr_in_local_machine(uint32_t addr, sinsp
 		}
 	}
 
-	std::vector<sinsp_ipv4_ifinfo>::iterator it;
-
 	// try to find an interface that has the given IP as address
-	for(it = m_ipv4_interfaces.begin(); it != m_ipv4_interfaces.end(); it++)
+	for(const auto& ipv4interface : m_ipv4_interfaces)
 	{
-		if(it->m_addr == addr)
+		if(ipv4interface.m_addr == addr)
 		{
 			return true;
 		}
@@ -346,7 +349,7 @@ ipv6addr sinsp_network_interfaces::infer_ipv6_address(ipv6addr &destination_addr
 	return ipv6addr::empty_address;
 }
 
-bool sinsp_network_interfaces::is_ipv6addr_in_local_machine(ipv6addr &addr, sinsp_threadinfo* tinfo)
+bool sinsp_network_interfaces::is_ipv6addr_in_local_machine(ipv6addr &addr, sinsp_threadinfo* tinfo) const
 {
 	if(!tinfo->m_container_id.empty())
 	{
@@ -354,12 +357,10 @@ bool sinsp_network_interfaces::is_ipv6addr_in_local_machine(ipv6addr &addr, sins
 		return false;
 	}
 
-	std::vector<sinsp_ipv6_ifinfo>::iterator it;
-
 	// try to find an interface that has the given IP as address
-	for(it = m_ipv6_interfaces.begin(); it != m_ipv6_interfaces.end(); it++)
+	for(const auto& ipv6interface : m_ipv6_interfaces)
 	{
-		if(addr.in_subnet(it->m_net))
+		if(addr.in_subnet(ipv6interface.m_net))
 		{
 			return true;
 		}

@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
 /*
- * Copyright (C) 2022 The Falco Authors.
+ * Copyright (C) 2023 The Falco Authors.
  *
  * This file is dual licensed under either the MIT or GPL 2. See MIT.txt
  * or GPL2.txt for full copies of the license.
@@ -25,7 +26,7 @@ int BPF_PROG(setrlimit_e,
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	/* Parameter 1: resource (type: PT_ENUMFLAGS8) */
-	unsigned long resource = extract__syscall_argument(regs, 0);
+	uint32_t resource = extract__syscall_argument(regs, 0);
 	ringbuf__store_u8(&ringbuf, rlimit_resource_to_scap(resource));
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
@@ -66,6 +67,10 @@ int BPF_PROG(setrlimit_x,
 
 	/* Parameter 3: max (type: PT_INT64)*/
 	ringbuf__store_s64(&ringbuf, rl.rlim_max);
+
+	/* Parameter 4: resource (type: PT_ENUMFLAGS8) */
+	uint32_t resource = extract__syscall_argument(regs, 0);
+	ringbuf__store_u8(&ringbuf, rlimit_resource_to_scap(resource));
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 

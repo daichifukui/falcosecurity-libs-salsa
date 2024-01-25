@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -30,7 +31,6 @@ template<> sinsp_fdinfo_t::sinsp_fdinfo()
 {
 	m_type = SCAP_FD_UNINITIALIZED;
 	m_flags = FLAGS_NONE;
-	m_callbacks = NULL;
 	m_usrstate = NULL;
 	m_name = "";
 	m_name_raw = "";
@@ -39,14 +39,13 @@ template<> sinsp_fdinfo_t::sinsp_fdinfo()
 	m_mount_id = 0;
 	m_ino = 0;
 	m_openflags = 0;
+	m_pid = 0;
 }
 
 template<> void sinsp_fdinfo_t::reset()
 {
 	m_type = SCAP_FD_UNINITIALIZED;
 	m_flags = FLAGS_NONE;
-	delete(m_callbacks);
-	m_callbacks = NULL;
 	m_usrstate = NULL;
 	m_name = "";
 	m_name_raw = "";
@@ -55,6 +54,7 @@ template<> void sinsp_fdinfo_t::reset()
 	m_mount_id = 0;
 	m_ino = 0;
 	m_openflags = 0;
+	m_pid = 0;
 }
 
 template<> std::string* sinsp_fdinfo_t::tostring()
@@ -105,13 +105,17 @@ template<> char sinsp_fdinfo_t::get_typechar()
 		return CHAR_FD_USERFAULTFD;
 	case SCAP_FD_IOURING:
 		return CHAR_FD_IO_URING;
+	case SCAP_FD_MEMFD:
+		return CHAR_FD_MEMFD;
+	case SCAP_FD_PIDFD:
+		return CHAR_FD_PIDFD;
 	default:
 //		ASSERT(false);
 		return '?';
 	}
 }
 
-template<> char* sinsp_fdinfo_t::get_typestring()
+template<> char* sinsp_fdinfo_t::get_typestring() const
 {
 	switch(m_type)
 	{
@@ -148,6 +152,10 @@ template<> char* sinsp_fdinfo_t::get_typestring()
 		return (char*)"userfaultfd";
 	case SCAP_FD_IOURING:
 		return (char*)"io_uring";
+	case SCAP_FD_MEMFD:
+		return (char*)"memfd";	
+	case SCAP_FD_PIDFD:
+		return (char*)"pidfd";
 	default:
 		return (char*)"<NA>";
 	}
@@ -260,71 +268,6 @@ template<> scap_l4_proto sinsp_fdinfo_t::get_l4proto()
 	}
 }
 
-template<> void sinsp_fdinfo_t::register_event_callback(sinsp_pd_callback_type etype, sinsp_protodecoder* dec)
-{
-	if(this->m_callbacks == NULL)
-	{
-		m_callbacks = new fd_callbacks_info();
-	}
-
-	switch(etype)
-	{
-	case CT_READ:
-		m_callbacks->m_read_callbacks.push_back(dec);
-		break;
-	case CT_WRITE:
-		m_callbacks->m_write_callbacks.push_back(dec);
-		break;
-	default:
-		ASSERT(false);
-		break;
-	}
-
-	return;
-}
-
-template<> void sinsp_fdinfo_t::unregister_event_callback(sinsp_pd_callback_type etype, sinsp_protodecoder* dec)
-{
-	std::vector<sinsp_protodecoder*>::iterator it;
-
-	if(m_callbacks == NULL)
-	{
-		ASSERT(false);
-		return;
-	}
-
-	switch(etype)
-	{
-	case CT_READ:
-		for(it = m_callbacks->m_read_callbacks.begin(); it != m_callbacks->m_read_callbacks.end(); ++it)
-		{
-			if(*it == dec)
-			{
-				m_callbacks->m_read_callbacks.erase(it);
-				return;
-			}
-		}
-
-		break;
-	case CT_WRITE:
-		for(it = m_callbacks->m_write_callbacks.begin(); it != m_callbacks->m_write_callbacks.end(); ++it)
-		{
-			if(*it == dec)
-			{
-				m_callbacks->m_write_callbacks.erase(it);
-				return;
-			}
-		}
-
-		break;
-	default:
-		ASSERT(false);
-		break;
-	}
-
-	return;
-}
-
 ///////////////////////////////////////////////////////////////////////////////
 // sinsp_fdtable implementation
 ///////////////////////////////////////////////////////////////////////////////
@@ -332,6 +275,49 @@ sinsp_fdtable::sinsp_fdtable(sinsp* inspector)
 {
 	m_inspector = inspector;
 	reset_cache();
+}
+
+sinsp_fdinfo_t* sinsp_fdtable::find(int64_t fd)
+{
+	std::unordered_map<int64_t, sinsp_fdinfo_t>::iterator fdit;
+
+		//
+		// Try looking up in our simple cache
+		//
+		if(m_last_accessed_fd != -1 && fd == m_last_accessed_fd)
+		{
+			if (m_inspector != nullptr && m_inspector->m_sinsp_stats_v2)
+			{
+				m_inspector->m_sinsp_stats_v2->m_n_cached_fd_lookups++;
+			}
+			return m_last_accessed_fdinfo;
+		}
+
+		//
+		// Caching failed, do a real lookup
+		//
+		fdit = m_table.find(fd);
+
+		if(fdit == m_table.end())
+		{
+			if (m_inspector != nullptr && m_inspector->m_sinsp_stats_v2)
+			{
+				m_inspector->m_sinsp_stats_v2->m_n_failed_fd_lookups++;
+			}
+			return NULL;
+		}
+		else
+		{
+			if (m_inspector != nullptr && m_inspector->m_sinsp_stats_v2)
+			{
+				m_inspector->m_sinsp_stats_v2->m_n_noncached_fd_lookups++;
+			}
+
+			m_last_accessed_fd = fd;
+			m_last_accessed_fdinfo = &(fdit->second);
+			lookup_device(&(fdit->second), fd);
+			return &(fdit->second);
+		}
 }
 
 sinsp_fdinfo_t* sinsp_fdtable::add(int64_t fd, sinsp_fdinfo_t* fdinfo)
@@ -354,9 +340,11 @@ sinsp_fdinfo_t* sinsp_fdtable::add(int64_t fd, sinsp_fdinfo_t* fdinfo)
 			// No entry in the table, this is the normal case
 			//
 			m_last_accessed_fd = -1;
-#ifdef GATHER_INTERNAL_STATS
-			m_inspector->m_stats.m_n_added_fds++;
-#endif
+			if (m_inspector != nullptr && m_inspector->m_sinsp_stats_v2)
+			{
+				m_inspector->m_sinsp_stats_v2->m_n_added_fds++;
+			}
+
 			std::pair<std::unordered_map<int64_t, sinsp_fdinfo_t>::iterator, bool> insert_res = m_table.emplace(fd, *fdinfo);
 			return &(insert_res.first->second);
 		}
@@ -424,17 +412,19 @@ void sinsp_fdtable::erase(int64_t fd)
 		// keep going.
 		//
 		ASSERT(false);
-#ifdef GATHER_INTERNAL_STATS
-		m_inspector->m_stats.m_n_failed_fd_lookups++;
-#endif
+		if (m_inspector != nullptr && m_inspector->m_sinsp_stats_v2)
+		{
+			m_inspector->m_sinsp_stats_v2->m_n_failed_fd_lookups++;
+		}
 	}
 	else
 	{
 		m_table.erase(fdit);
-#ifdef GATHER_INTERNAL_STATS
-		m_inspector->m_stats.m_n_noncached_fd_lookups++;
-		m_inspector->m_stats.m_n_removed_fds++;
-#endif
+		if (m_inspector != nullptr && m_inspector->m_sinsp_stats_v2)
+		{
+			m_inspector->m_sinsp_stats_v2->m_n_noncached_fd_lookups++;
+			m_inspector->m_sinsp_stats_v2->m_n_removed_fds++;
+		}
 	}
 }
 
@@ -457,7 +447,8 @@ void sinsp_fdtable::lookup_device(sinsp_fdinfo_t* fdi, uint64_t fd)
 {
 #ifdef HAS_CAPTURE
 #ifndef _WIN32
-	if(m_inspector->is_offline() || (m_inspector->is_plugin() && !m_inspector->is_syscall_plugin()))
+	if(m_inspector == nullptr || m_inspector->is_offline() ||
+	   (m_inspector->is_plugin() && !m_inspector->is_syscall_plugin()))
 	{
 		return;
 	}
@@ -466,7 +457,7 @@ void sinsp_fdtable::lookup_device(sinsp_fdinfo_t* fdi, uint64_t fd)
 	{
 		char procdir[SCAP_MAX_PATH_SIZE];
 		snprintf(procdir, sizeof(procdir), "%s/proc/%ld/", scap_get_host_root(), m_tid);
-		fdi->m_dev = scap_get_device_by_mount_id(m_inspector->m_h, procdir, fdi->m_mount_id);
+		fdi->m_dev = scap_get_device_by_mount_id(m_inspector->get_scap_platform(), procdir, fdi->m_mount_id);
 		fdi->m_mount_id = 0; // don't try again
 	}
 #endif // _WIN32

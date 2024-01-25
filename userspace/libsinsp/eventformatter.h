@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -47,13 +48,13 @@ public:
 	   as the one of the output in Falco rules, so refer to the Falco
 	   documentation for details.
 	*/
-	sinsp_evt_formatter(sinsp* inspector, filter_check_list &available_checks = g_filterlist);
+	sinsp_evt_formatter(sinsp* inspector, filter_check_list &available_checks);
 
-	sinsp_evt_formatter(sinsp* inspector, const std::string& fmt, filter_check_list &available_checks = g_filterlist);
+	sinsp_evt_formatter(sinsp* inspector, const std::string& fmt, filter_check_list &available_checks);
 
 	void set_format(gen_event_formatter::output_format of, const std::string& fmt) override;
 
-	~sinsp_evt_formatter();
+	virtual ~sinsp_evt_formatter();
 
 	/*!
 	  \brief Resolve all the formatted tokens and return them in a key/value
@@ -116,43 +117,11 @@ private:
 	Json::FastWriter m_writer;
 };
 
-/*!
-  \brief Caching version of sinsp_evt_formatter
-  This class is a wrapper around sinsp_evt_formatter, maintaining a
-  cache of previously seen formatters. It avoids the overhead of
-  recreating sinsp_evt_formatter objects for each event.
-*/
-class SINSP_PUBLIC sinsp_evt_formatter_cache
-{
-public:
-	sinsp_evt_formatter_cache(sinsp *inspector);
-	virtual ~sinsp_evt_formatter_cache();
-
-	// Resolve the tokens inside format and return them as a key/value map.
-	// Creates a new sinsp_evt_formatter object if necessary.
-	bool resolve_tokens(sinsp_evt *evt, std::string &format, std::map<std::string,std::string>& values);
-
-	// Fills in res with the event formatted according to
-	// format. Creates a new sinsp_evt_formatter object if
-	// necessary.
-	bool tostring(sinsp_evt *evt, std::string &format, OUT std::string *res);
-
-private:
-
-	// Get the formatter for this format string. Creates a new
-	// sinsp_evt_formatter object if necessary.
-	std::shared_ptr<sinsp_evt_formatter>& get_cached_formatter(std::string &format);
-
-	std::map<std::string,std::shared_ptr<sinsp_evt_formatter>> m_formatter_cache;
-	sinsp *m_inspector;
-};
-/*@}*/
-
 class sinsp_evt_formatter_factory : public gen_event_formatter_factory
 {
 public:
-	sinsp_evt_formatter_factory(sinsp *inspector, filter_check_list &available_checks=g_filterlist);
-	virtual ~sinsp_evt_formatter_factory();
+	sinsp_evt_formatter_factory(sinsp *inspector, filter_check_list &available_checks);
+	virtual ~sinsp_evt_formatter_factory() = default;
 
 	void set_output_format(gen_event_formatter::output_format of) override;
 

@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
 /*
 
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 This file is dual licensed under either the MIT or GPL 2. See MIT.txt
 or GPL2.txt for full copies of the license.
@@ -9,7 +10,6 @@ or GPL2.txt for full copies of the license.
 
 #define pr_fmt(fmt)	KBUILD_MODNAME ": " fmt
 
-#ifndef UDIG
 #include <linux/compat.h>
 #include <linux/kobject.h>
 #include <linux/cdev.h>
@@ -29,52 +29,7 @@ or GPL2.txt for full copies of the license.
 #include <linux/kernel.h>
 #include <asm/mman.h>
 #include <linux/in.h>
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(2, 6, 20)
-#include <linux/mount.h>
-#include "ppm_syscall.h"
-#else
 #include <asm/syscall.h>
-#endif
-#else // UDIG
-#define _GNU_SOURCE
-#include <inttypes.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdbool.h>
-#include <stdarg.h>
-#include <limits.h>
-#include <unistd.h>
-#include <sys/mman.h>
-#include <signal.h>
-#include <sys/stat.h>
-#include <fcntl.h>
-#include <sys/syscall.h>
-#include <time.h>
-#include <netinet/in.h>
-#include <sys/param.h>
-#include <sched.h>
-#include <sys/mman.h>
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <poll.h>
-#include <sys/sem.h>
-#include <sys/file.h>
-#include <sys/quota.h>
-#include <sys/ptrace.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <errno.h>
-
-#include "udig_capture.h"
-#include "ppm_ringbuffer.h"
-#include "ppm_events_public.h"
-#include "ppm_events.h"
-#include "ppm.h"
-
-#include "udig_inf.h"
-#endif /* UDIG */
-
 #include "ppm_ringbuffer.h"
 #include "ppm_events_public.h"
 #include "ppm_events.h"
@@ -86,7 +41,6 @@ or GPL2.txt for full copies of the license.
  * The kernel patched with grsecurity makes the default access_ok trigger a
  * might_sleep(), so if present we use the one defined by them
  */
-#ifndef UDIG
 #ifdef access_ok_noprefault
 #define ppm_access_ok access_ok_noprefault
 #else
@@ -97,8 +51,6 @@ or GPL2.txt for full copies of the license.
 #endif
 #endif
 
-extern bool g_tracers_enabled;
-
 static void memory_dump(char *p, size_t size)
 {
 	unsigned int j;
@@ -106,7 +58,6 @@ static void memory_dump(char *p, size_t size)
 	for (j = 0; j < size; j += 8)
 		pr_info("%*ph\n", 8, &p[j]);
 }
-#endif // UDIG
 
 static inline bool in_port_range(uint16_t port, uint16_t min, uint16_t max)
 {
@@ -116,17 +67,16 @@ static inline bool in_port_range(uint16_t port, uint16_t min, uint16_t max)
 /*
  * Globals
  */
-u32 g_http_options_intval;
-u32 g_http_get_intval;
-u32 g_http_head_intval;
-u32 g_http_post_intval;
-u32 g_http_put_intval;
-u32 g_http_delete_intval;
-u32 g_http_trace_intval;
-u32 g_http_connect_intval;
-u32 g_http_resp_intval;
+uint32_t g_http_options_intval;
+uint32_t g_http_get_intval;
+uint32_t g_http_head_intval;
+uint32_t g_http_post_intval;
+uint32_t g_http_put_intval;
+uint32_t g_http_delete_intval;
+uint32_t g_http_trace_intval;
+uint32_t g_http_connect_intval;
+uint32_t g_http_resp_intval;
 
-#ifndef UDIG
 /*
  * What this function does is basically a special memcpy
  * so that, if the page fault handler detects the address is invalid,
@@ -211,24 +161,22 @@ strncpy_end:
 	pagefault_enable();
 	return res;
 }
-#endif
 
 int32_t dpi_lookahead_init(void)
 {
-	g_http_options_intval = (*(u32 *)HTTP_OPTIONS_STR);
-	g_http_get_intval = (*(u32 *)HTTP_GET_STR);
-	g_http_head_intval = (*(u32 *)HTTP_HEAD_STR);
-	g_http_post_intval = (*(u32 *)HTTP_POST_STR);
-	g_http_put_intval = (*(u32 *)HTTP_PUT_STR);
-	g_http_delete_intval = (*(u32 *)HTTP_DELETE_STR);
-	g_http_trace_intval = (*(u32 *)HTTP_TRACE_STR);
-	g_http_connect_intval = (*(u32 *)HTTP_CONNECT_STR);
-	g_http_resp_intval = (*(u32 *)HTTP_RESP_STR);
+	g_http_options_intval = (*(uint32_t *)HTTP_OPTIONS_STR);
+	g_http_get_intval = (*(uint32_t *)HTTP_GET_STR);
+	g_http_head_intval = (*(uint32_t *)HTTP_HEAD_STR);
+	g_http_post_intval = (*(uint32_t *)HTTP_POST_STR);
+	g_http_put_intval = (*(uint32_t *)HTTP_PUT_STR);
+	g_http_delete_intval = (*(uint32_t *)HTTP_DELETE_STR);
+	g_http_trace_intval = (*(uint32_t *)HTTP_TRACE_STR);
+	g_http_connect_intval = (*(uint32_t *)HTTP_CONNECT_STR);
+	g_http_resp_intval = (*(uint32_t *)HTTP_RESP_STR);
 
 	return PPM_SUCCESS;
 }
 
-#ifndef UDIG
 inline int sock_getname(struct socket* sock, struct sockaddr* sock_address, int peer)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
@@ -263,7 +211,7 @@ inline int sock_getname(struct socket* sock, struct sockaddr* sock_address, int 
 			sin->sin_port = inet->inet_dport;
 			sin->sin_addr.s_addr = inet->inet_daddr;
 		} else {
-			u32 addr = inet->inet_rcv_saddr;
+			uint32_t addr = inet->inet_rcv_saddr;
 			if (!addr) {
 				addr = inet->inet_saddr;
 			}
@@ -362,17 +310,17 @@ inline int sock_getname(struct socket* sock, struct sockaddr* sock_address, int 
  *    HTTP, mongodb, and statsd.
  * 5. If none of the above apply, return args->consumer->snaplen.
  */
-inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 lookahead_size)
+inline uint32_t compute_snaplen(struct event_filler_arguments *args, char *buf, uint32_t lookahead_size)
 {
-	u32 res = args->consumer->snaplen;
+	uint32_t res = args->consumer->snaplen;
 	int err;
 	struct socket *sock;
 	sa_family_t family;
 	struct sockaddr_storage sock_address;
 	struct sockaddr_storage peer_address;
-	u16 sport, dport;
-	u16 min_port = 0, max_port = 0;
-	u32 dynamic_snaplen = SNAPLEN_EXTENDED;
+	uint16_t sport, dport;
+	uint16_t min_port = 0, max_port = 0;
+	uint32_t dynamic_snaplen = SNAPLEN_EXTENDED;
 
 	if (args->consumer->snaplen > dynamic_snaplen) {
 		/*
@@ -380,46 +328,6 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 		 * snaplen given to certain applications, just use the greater value.
 		 */
 		dynamic_snaplen = args->consumer->snaplen;
-	}
-
-	/* Increase snaplen on writes to /dev/null */
-	if (g_tracers_enabled && args->event_type == PPME_SYSCALL_WRITE_X) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
-		struct fd f = fdget(args->fd);
-
-		if (f.file && f.file->f_inode) {
-			if (f.file->f_inode->i_rdev == PPM_NULL_RDEV) {
-				res = SNAPLEN_TRACERS_ENABLED;
-				fdput(f);
-				return res;
-			}
-
-			fdput(f);
-		}
-#else
-		struct file* file = fget(args->fd);
-		/* Use cached f_inode only on kernel versions that have it
-		 * https://github.com/torvalds/linux/commit/dd37978c50bc8b354e5c4633f69387f16572fdac
-		 */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 9, 0)
-		if (file && file->f_inode) {
-			if (file->f_inode->i_rdev == PPM_NULL_RDEV) {
-		// Use f_dentry for older kernel versions
-#elif LINUX_VERSION_CODE <= KERNEL_VERSION(2,6,20)
-		if (file && file->f_dentry && file->f_dentry->d_inode) {
-			if (file->f_dentry->d_inode->i_rdev == PPM_NULL_RDEV) {
-#else
-		if (file && file->f_path.dentry && file->f_path.dentry->d_inode) {
-			if (file->f_path.dentry->d_inode->i_rdev == PPM_NULL_RDEV) {
-#endif
-				res = SNAPLEN_TRACERS_ENABLED;
-				fput(file);
-				return res;
-			}
-
-			fput(file);
-		}
-#endif
 	}
 
 	if (!args->consumer->do_dynamic_snaplen)
@@ -602,14 +510,14 @@ inline u32 compute_snaplen(struct event_filler_arguments *args, char *buf, u32 l
 		goto done;
 	} else {
 		if (lookahead_size >= 5) {
-			if (*(u32 *)buf == g_http_get_intval ||
-			    *(u32 *)buf == g_http_post_intval ||
-			    *(u32 *)buf == g_http_put_intval ||
-			    *(u32 *)buf == g_http_delete_intval ||
-			    *(u32 *)buf == g_http_trace_intval ||
-			    *(u32 *)buf == g_http_connect_intval ||
-			    *(u32 *)buf == g_http_options_intval ||
-			    ((*(u32 *)buf == g_http_resp_intval) && (buf[4] == '/'))
+			if (*(uint32_t *)buf == g_http_get_intval ||
+			    *(uint32_t *)buf == g_http_post_intval ||
+			    *(uint32_t *)buf == g_http_put_intval ||
+			    *(uint32_t *)buf == g_http_delete_intval ||
+			    *(uint32_t *)buf == g_http_trace_intval ||
+			    *(uint32_t *)buf == g_http_connect_intval ||
+			    *(uint32_t *)buf == g_http_options_intval ||
+			    ((*(uint32_t *)buf == g_http_resp_intval) && (buf[4] == '/'))
 			) {
 				res = dynamic_snaplen;
 				goto done;
@@ -621,24 +529,21 @@ done:
 	sockfd_put(sock);
 	return res;
 }
-#endif // UDIG
 
 int push_empty_param(struct event_filler_arguments *args)
 {
-	u16 *psize = (u16 *)(args->buffer + args->curarg * sizeof(u16));
+	uint16_t *psize = (uint16_t *)(args->buffer + args->curarg * sizeof(uint16_t));
 
 	if (unlikely(args->curarg >= args->nargs))
 	{
-#ifndef UDIG
 		pr_err("(%u)val_to_ring: too many arguments for event #%u, type=%u, curarg=%u, nargs=%u tid:%u\n",
 			smp_processor_id(),
 			args->nevents,
-			(u32)args->event_type,
+			(uint32_t)args->event_type,
 			args->curarg,
 			args->nargs,
 			current->pid);
 		memory_dump(args->buffer - sizeof(struct ppm_evt_hdr), 32);
-#endif
 		ASSERT(0);
 		return PPM_FAILURE_BUG;
 	}
@@ -657,24 +562,22 @@ int push_empty_param(struct event_filler_arguments *args)
  * - fromuser is ignored for numeric types
  * - dyn_idx is ignored for everything other than PT_DYN
  */
-int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, bool fromuser, u8 dyn_idx)
+int val_to_ring(struct event_filler_arguments *args, uint64_t val, uint32_t val_len, bool fromuser, uint8_t dyn_idx)
 {
 	const struct ppm_param_info *param_info;
 	int len = -1;
-	u16 *psize = (u16 *)(args->buffer + args->curarg * sizeof(u16));
-	u32 max_arg_size = args->arg_data_size;
+	uint16_t *psize = (uint16_t *)(args->buffer + args->curarg * sizeof(uint16_t));
+	uint32_t max_arg_size = args->arg_data_size;
 
 	if (unlikely(args->curarg >= args->nargs)) {
-#ifndef UDIG
 		pr_err("(%u)val_to_ring: too many arguments for event #%u, type=%u, curarg=%u, nargs=%u tid:%u\n",
 			smp_processor_id(),
 			args->nevents,
-			(u32)args->event_type,
+			(uint32_t)args->event_type,
 			args->curarg,
 			args->nargs,
 			current->pid);
 		memory_dump(args->buffer - sizeof(struct ppm_evt_hdr), 32);
-#endif		
 		ASSERT(0);
 		return PPM_FAILURE_BUG;
 	}
@@ -694,23 +597,19 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 			return PPM_FAILURE_BUG;
 		}
 
-#if defined(UDIG)
-		dyn_params = (const struct ppm_param_info *)patch_pointer((uint8_t*)param_info->info);
-#else
 		dyn_params = (const struct ppm_param_info *)param_info->info;
-#endif
 
 		param_info = &dyn_params[dyn_idx];
-		if (likely(max_arg_size >= sizeof(u8)))	{
-			*(u8 *)(args->buffer + args->arg_data_offset) = dyn_idx;
-			len = sizeof(u8);
+		if (likely(max_arg_size >= sizeof(uint8_t)))	{
+			*(uint8_t *)(args->buffer + args->arg_data_offset) = dyn_idx;
+			len = sizeof(uint8_t);
 		} else {
 			return PPM_FAILURE_BUFFER_FULL;
 		}
 		args->arg_data_offset += len;
 		args->arg_data_size -= len;
 		max_arg_size -= len;
-		*psize = (u16)len;
+		*psize = (uint16_t)len;
 	} else {
 		*psize = 0;
 	}
@@ -730,7 +629,7 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 		if(fromuser)
 		{
 			len = ppm_strncpy_from_user(args->buffer + args->arg_data_offset,
-				(const char __user *)(syscall_arg_t)val, max_arg_size);
+				(const char __user *)(unsigned long)val, max_arg_size);
 
 			if(unlikely(len < 0))
 			{
@@ -751,7 +650,7 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 		else
 		{
 			len = (int)strlcpy(args->buffer + args->arg_data_offset,
-							(const char *)(syscall_arg_t)val,
+							(const char *)(unsigned long)val,
 							max_arg_size);
 			/* WARNING: `strlcpy` returns the length of the string it tries to create
 			 * so `len` could also be greater than `max_arg_size`, but please note that the copied
@@ -784,7 +683,7 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 				 * Copy the lookahead portion of the buffer that we will use DPI-based
 				 * snaplen calculation
 				 */
-				u32 dpi_lookahead_size = DPI_LOOKAHEAD_SIZE;
+				uint32_t dpi_lookahead_size = DPI_LOOKAHEAD_SIZE;
 
 				if (dpi_lookahead_size > val_len)
 					dpi_lookahead_size = val_len;
@@ -794,7 +693,7 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 
 				/* Returns the number of bytes NOT read. */
 				len = (int)ppm_copy_from_user(args->buffer + args->arg_data_offset,
-						(const void __user *)(syscall_arg_t)val,
+						(const void __user *)(unsigned long)val,
 						dpi_lookahead_size);
 
 				if(unlikely(len != 0))
@@ -810,11 +709,9 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 					 * Calculate the snaplen
 					 */
 					if (likely(args->enforce_snaplen)) {
-						u32 sl = args->consumer->snaplen;
+						uint32_t sl = args->consumer->snaplen;
 
-#ifndef UDIG
 						sl = compute_snaplen(args, args->buffer + args->arg_data_offset, dpi_lookahead_size);
-#endif
 						if (val_len > sl)
 							val_len = sl;
 					}
@@ -824,7 +721,7 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 
 					if (val_len > dpi_lookahead_size) {
 						len = (int)ppm_copy_from_user(args->buffer + args->arg_data_offset + dpi_lookahead_size,
-								(const uint8_t __user *)(syscall_arg_t)val + dpi_lookahead_size,
+								(const uint8_t __user *)(unsigned long)val + dpi_lookahead_size,
 								val_len - dpi_lookahead_size);
 
 						if (unlikely(len != 0))
@@ -839,11 +736,7 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 			else
 			{
 				if (likely(args->enforce_snaplen)) {
-#ifdef UDIG
-					u32 sl = args->consumer->snaplen;
-#else
-					u32 sl = compute_snaplen(args, (char *)(syscall_arg_t)val, val_len);
-#endif
+					uint32_t sl = compute_snaplen(args, (char *)(unsigned long)val, val_len);
 					if (val_len > sl)
 						val_len = sl;
 				}
@@ -852,7 +745,7 @@ int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, 
 					return PPM_FAILURE_BUFFER_FULL;
 
 				memcpy(args->buffer + args->arg_data_offset,
-					(void *)(syscall_arg_t)val, val_len);
+					(void *)(unsigned long)val, val_len);
 
 				len = val_len;
 			}
@@ -879,7 +772,7 @@ send_empty_bytebuf_param:
 			if(fromuser)
 			{
 				len = (int)ppm_copy_from_user(args->buffer + args->arg_data_offset,
-						(const void __user *)(syscall_arg_t)val,
+						(const void __user *)(unsigned long)val,
 						val_len);
 
 				if(unlikely(len != 0))
@@ -892,7 +785,7 @@ send_empty_bytebuf_param:
 			else
 			{
 				memcpy(args->buffer + args->arg_data_offset,
-					(void *)(syscall_arg_t)val, val_len);
+					(void *)(unsigned long)val, val_len);
 
 				len = val_len;
 			}
@@ -908,9 +801,9 @@ send_empty_sock_param:
 	case PT_ENUMFLAGS8:
 	case PT_UINT8:
 	case PT_SIGTYPE:
-		if (likely(max_arg_size >= sizeof(u8)))	{
-			*(u8 *)(args->buffer + args->arg_data_offset) = (u8)val;
-			len = sizeof(u8);
+		if (likely(max_arg_size >= sizeof(uint8_t)))	{
+			*(uint8_t *)(args->buffer + args->arg_data_offset) = (uint8_t)val;
+			len = sizeof(uint8_t);
 		} else {
 			return PPM_FAILURE_BUFFER_FULL;
 		}
@@ -920,9 +813,9 @@ send_empty_sock_param:
 	case PT_ENUMFLAGS16:
 	case PT_UINT16:
 	case PT_SYSCALLID:
-		if (likely(max_arg_size >= sizeof(u16))) {
-			*(u16 *)(args->buffer + args->arg_data_offset) = (u16)val;
-			len = sizeof(u16);
+		if (likely(max_arg_size >= sizeof(uint16_t))) {
+			*(uint16_t *)(args->buffer + args->arg_data_offset) = (uint16_t)val;
+			len = sizeof(uint16_t);
 		} else {
 			return PPM_FAILURE_BUFFER_FULL;
 		}
@@ -935,9 +828,9 @@ send_empty_sock_param:
 	case PT_GID:
 	case PT_SIGSET:
 	case PT_ENUMFLAGS32:
-		if (likely(max_arg_size >= sizeof(u32))) {
-			*(u32 *)(args->buffer + args->arg_data_offset) = (u32)val;
-			len = sizeof(u32);
+		if (likely(max_arg_size >= sizeof(uint32_t))) {
+			*(uint32_t *)(args->buffer + args->arg_data_offset) = (uint32_t)val;
+			len = sizeof(uint32_t);
 		} else {
 			return PPM_FAILURE_BUFFER_FULL;
 		}
@@ -946,36 +839,36 @@ send_empty_sock_param:
 	case PT_RELTIME:
 	case PT_ABSTIME:
 	case PT_UINT64:
-		if (likely(max_arg_size >= sizeof(u64))) {
-			*(u64 *)(args->buffer + args->arg_data_offset) = (u64)val;
-			len = sizeof(u64);
+		if (likely(max_arg_size >= sizeof(uint64_t))) {
+			*(uint64_t *)(args->buffer + args->arg_data_offset) = (uint64_t)val;
+			len = sizeof(uint64_t);
 		} else {
 			return PPM_FAILURE_BUFFER_FULL;
 		}
 
 		break;
 	case PT_INT8:
-		if (likely(max_arg_size >= sizeof(s8))) {
-			*(s8 *)(args->buffer + args->arg_data_offset) = (s8)(long)val;
-			len = sizeof(s8);
+		if (likely(max_arg_size >= sizeof(int8_t))) {
+			*(int8_t *)(args->buffer + args->arg_data_offset) = (int8_t)(long)val;
+			len = sizeof(int8_t);
 		} else {
 			return PPM_FAILURE_BUFFER_FULL;
 		}
 
 		break;
 	case PT_INT16:
-		if (likely(max_arg_size >= sizeof(s16))) {
-			*(s16 *)(args->buffer + args->arg_data_offset) = (s16)(long)val;
-			len = sizeof(s16);
+		if (likely(max_arg_size >= sizeof(int16_t))) {
+			*(int16_t *)(args->buffer + args->arg_data_offset) = (int16_t)(long)val;
+			len = sizeof(int16_t);
 		} else {
 			return PPM_FAILURE_BUFFER_FULL;
 		}
 
 		break;
 	case PT_INT32:
-		if (likely(max_arg_size >= sizeof(s32))) {
-			*(s32 *)(args->buffer + args->arg_data_offset) = (s32)(long)val;
-			len = sizeof(s32);
+		if (likely(max_arg_size >= sizeof(int32_t))) {
+			*(int32_t *)(args->buffer + args->arg_data_offset) = (int32_t)(long)val;
+			len = sizeof(int32_t);
 		} else {
 			return PPM_FAILURE_BUFFER_FULL;
 		}
@@ -985,9 +878,9 @@ send_empty_sock_param:
 	case PT_ERRNO:
 	case PT_FD:
 	case PT_PID:
-		if (likely(max_arg_size >= sizeof(s64))) {
-			*(s64 *)(args->buffer + args->arg_data_offset) = (s64)(long)val;
-			len = sizeof(s64);
+		if (likely(max_arg_size >= sizeof(int64_t))) {
+			*(int64_t *)(args->buffer + args->arg_data_offset) = (int64_t)(long)val;
+			len = sizeof(int64_t);
 		} else {
 			return PPM_FAILURE_BUFFER_FULL;
 		}
@@ -995,19 +888,17 @@ send_empty_sock_param:
 		break;
 	default:
 		ASSERT(0);
-#ifndef UDIG
 		pr_err("val_to_ring: invalid argument type %d. Event %u (%s) might have less parameters than what has been declared in nparams\n",
 			(int)g_event_info[args->event_type].params[args->curarg].type,
-			(u32)args->event_type,
+			(uint32_t)args->event_type,
 			g_event_info[args->event_type].name);
-#endif			
 		return PPM_FAILURE_BUG;
 	}
 
 	ASSERT(len <= PPM_MAX_ARG_SIZE);
 	ASSERT(len <= (int)max_arg_size);
 
-	*psize += (u16)len;
+	*psize += (uint16_t)len;
 	args->curarg++;
 	args->arg_data_offset += len;
 	args->arg_data_size -= len;
@@ -1060,18 +951,18 @@ static void unix_socket_path(char *dest, const char *path, size_t size)
  * Convert a sockaddr into our address representation and copy it to
  * targetbuf
  */
-u16 pack_addr(struct sockaddr *usrsockaddr,
+uint16_t pack_addr(struct sockaddr *usrsockaddr,
 	int ulen,
 	char *targetbuf,
-	u16 targetbufsize)
+	uint16_t targetbufsize)
 {
-	u32 ip;
-	u16 port;
+	uint32_t ip;
+	uint16_t port;
 	sa_family_t family = usrsockaddr->sa_family;
 	struct sockaddr_in *usrsockaddr_in;
 	struct sockaddr_in6 *usrsockaddr_in6;
 	struct sockaddr_un *usrsockaddr_un;
-	u16 size;
+	uint16_t size;
 	char *dest;
 
 	switch (family) {
@@ -1092,9 +983,9 @@ u16 pack_addr(struct sockaddr *usrsockaddr,
 		 */
 		size = 1 + 4 + 2; /* family + ip + port */
 
-		*targetbuf = socket_family_to_scap((u8)family);
-		*(u32 *)(targetbuf + 1) = ip;
-		*(u16 *)(targetbuf + 5) = port;
+		*targetbuf = socket_family_to_scap((uint8_t)family);
+		*(uint32_t *)(targetbuf + 1) = ip;
+		*(uint16_t *)(targetbuf + 5) = port;
 
 		break;
 	case AF_INET6:
@@ -1113,11 +1004,11 @@ u16 pack_addr(struct sockaddr *usrsockaddr,
 		 */
 		size = 1 + 16 + 2; /* family + ip + port */
 
-		*targetbuf = socket_family_to_scap((u8)family);
+		*targetbuf = socket_family_to_scap((uint8_t)family);
 		memcpy(targetbuf + 1,
 			usrsockaddr_in6->sin6_addr.s6_addr,
 			16);
-		*(u16 *)(targetbuf + 17) = port;
+		*(uint16_t *)(targetbuf + 17) = port;
 
 		break;
 	case AF_UNIX:
@@ -1140,12 +1031,12 @@ u16 pack_addr(struct sockaddr *usrsockaddr,
 		 */
 		size = 1;
 
-		*targetbuf = socket_family_to_scap((u8)family);
+		*targetbuf = socket_family_to_scap((uint8_t)family);
 
 		dest = targetbuf + 1;
 		unix_socket_path(dest, usrsockaddr_un->sun_path, UNIX_PATH_MAX);
 
-		size += (u16)strlen(dest) + 1;
+		size += (uint16_t)strlen(dest) + 1;
 
 		break;
 	default:
@@ -1160,28 +1051,27 @@ u16 pack_addr(struct sockaddr *usrsockaddr,
  * Convert a connection tuple into our tuple representation and copy it to
  * targetbuf
  */
-u16 fd_to_socktuple(int fd,
+uint16_t fd_to_socktuple(int fd,
 	struct sockaddr *usrsockaddr,
 	int ulen,
 	bool use_userdata,
 	bool is_inbound,
 	char *targetbuf,
-	u16 targetbufsize)
+	uint16_t targetbufsize)
 {
 	int err = 0;
 	sa_family_t family;
-	u32 sip;
-	u32 dip;
-	u8 *sip6;
-	u8 *dip6;
-	u16 sport;
-	u16 dport;
+	uint32_t sip;
+	uint32_t dip;
+	uint8_t *sip6;
+	uint8_t *dip6;
+	uint16_t sport;
+	uint16_t dport;
 	struct sockaddr_in *usrsockaddr_in;
 	struct sockaddr_in6 *usrsockaddr_in6;
-	u16 size;
+	uint16_t size;
 	struct sockaddr_storage sock_address;
 	struct sockaddr_storage peer_address;
-#ifndef UDIG
 	struct socket *sock;
 	char *dest;
 	struct unix_sock *us;
@@ -1204,23 +1094,10 @@ u16 fd_to_socktuple(int fd,
 			sockfd_put(sock);
 		return 0;
 	}
-#endif
-
-#ifdef UDIG
-	socklen_t alen = sizeof(struct sockaddr_storage);
-	err = udig_getsockname(fd, (struct sockaddr *)&sock_address, &alen);
-	if(err < 0)
-	{
-		return 0;
-	}
-
-	family = sock_address.ss_family;
-#else
 	err = sock_getname(sock, (struct sockaddr *)&sock_address, 0);
 	ASSERT(err == 0);
 
 	family = sock->sk->sk_family;
-#endif
 
 	/*
 	 * Extract and pack the info, based on the family
@@ -1228,12 +1105,7 @@ u16 fd_to_socktuple(int fd,
 	switch (family) {
 	case AF_INET:
 		if (!use_userdata) {
-#ifdef UDIG
-			socklen_t palen = sizeof(struct sockaddr_storage);
-			err = udig_getpeername(fd, (struct sockaddr *)&peer_address, &palen);
-#else
 			err = sock_getname(sock, (struct sockaddr *)&peer_address, 1);
-#endif
 			if (err == 0) {
 				if (is_inbound) {
 					sip = ((struct sockaddr_in *) &peer_address)->sin_addr.s_addr;
@@ -1295,21 +1167,16 @@ u16 fd_to_socktuple(int fd,
 		 */
 		size = 1 + 4 + 4 + 2 + 2; /* family + sip + dip + sport + dport */
 
-		*targetbuf = socket_family_to_scap((u8)family);
-		*(u32 *)(targetbuf + 1) = sip;
-		*(u16 *)(targetbuf + 5) = sport;
-		*(u32 *)(targetbuf + 7) = dip;
-		*(u16 *)(targetbuf + 11) = dport;
+		*targetbuf = socket_family_to_scap((uint8_t)family);
+		*(uint32_t *)(targetbuf + 1) = sip;
+		*(uint16_t *)(targetbuf + 5) = sport;
+		*(uint32_t *)(targetbuf + 7) = dip;
+		*(uint16_t *)(targetbuf + 11) = dport;
 
 		break;
 	case AF_INET6:
 		if (!use_userdata) {
-#ifdef UDIG
-			socklen_t palen = sizeof(struct sockaddr_storage);
-			err = udig_getpeername(fd, (struct sockaddr *)&peer_address, &palen);
-#else
 			err = sock_getname(sock, (struct sockaddr *)&peer_address, 1);
-#endif
 			ASSERT(err == 0);
 
 			if (is_inbound) {
@@ -1360,21 +1227,18 @@ u16 fd_to_socktuple(int fd,
 		 */
 		size = 1 + 16 + 16 + 2 + 2; /* family + sip + dip + sport + dport */
 
-		*targetbuf = socket_family_to_scap((u8)family);
+		*targetbuf = socket_family_to_scap((uint8_t)family);
 		memcpy(targetbuf + 1,
 			sip6,
 			16);
-		*(u16 *)(targetbuf + 17) = sport;
+		*(uint16_t *)(targetbuf + 17) = sport;
 		memcpy(targetbuf + 19,
 			dip6,
 			16);
-		*(u16 *)(targetbuf + 35) = dport;
+		*(uint16_t *)(targetbuf + 35) = dport;
 
 		break;
 	case AF_UNIX:
-#ifdef UDIG
-		size = 0;
-#else
 		/*
 		 * Retrieve the addresses
 		 */
@@ -1432,19 +1296,16 @@ u16 fd_to_socktuple(int fd,
 		unix_socket_path(dest, us_name, UNIX_PATH_MAX);
 
 		size += strlen(dest) + 1;
-	#endif /* UDIG */
 		break;
 	default:
 		size = 0;
 		break;
 	}
 
-#ifndef UDIG
 	/*
 	 * Digging finished. We can release the fd.
 	 */
 	sockfd_put(sock);
-#endif
 
 	return size;
 }
@@ -1471,14 +1332,14 @@ int32_t parse_readv_writev_bufs(struct event_filler_arguments *args, const struc
 {
 	int32_t res;
 	const struct iovec *iov;
-	u64 copylen;
-	u32 j;
-	u64 size = 0;
+	uint64_t copylen;
+	uint32_t j;
+	uint64_t size = 0;
 	unsigned long bufsize;
 	char *targetbuf = args->str_storage;
-	u32 targetbuflen = STR_STORAGE_SIZE;
+	uint32_t targetbuflen = STR_STORAGE_SIZE;
 	unsigned long val;
-	u32 notcopied_len;
+	uint32_t notcopied_len;
 	size_t tocopy_len;
 
 	copylen = iovcnt * sizeof(struct iovec);
@@ -1513,8 +1374,7 @@ int32_t parse_readv_writev_bufs(struct event_filler_arguments *args, const struc
 				size = retval;
 
 		res = val_to_ring(args, size, 0, false, 0);
-		if (unlikely(res != PPM_SUCCESS))
-			return res;
+		CHECK_RES(res);
 	}
 
 	/*
@@ -1525,15 +1385,7 @@ int32_t parse_readv_writev_bufs(struct event_filler_arguments *args, const struc
 			/*
 			 * Retrieve the FD. It will be used for dynamic snaplen calculation.
 			 */
-#ifdef UDIG
-		{
-			unsigned long syscall_args[6] = {};
-			ppm_syscall_get_arguments(current, args->regs, syscall_args);
-			val = syscall_args[0];
-		}
-#else
 			val = args->args[0];
-#endif			
 			args->fd = (int)val;
 
 			/*
@@ -1589,19 +1441,16 @@ int32_t parse_readv_writev_bufs(struct event_filler_arguments *args, const struc
 				bufsize,
 				false,
 				0);
-			if (unlikely(res != PPM_SUCCESS))
-				return res;
+			CHECK_RES(res);
 		} else {
 			res = val_to_ring(args, 0, 0, false, 0);
-			if (unlikely(res != PPM_SUCCESS))
-				return res;
+			CHECK_RES(res);
 		}
 	}
 
 	return PPM_SUCCESS;
 }
 
-#ifndef UDIG
 
 #ifdef CONFIG_COMPAT
 /*
@@ -1612,14 +1461,14 @@ int32_t compat_parse_readv_writev_bufs(struct event_filler_arguments *args, cons
 {
 	int32_t res;
 	const struct compat_iovec *iov;
-	u64 copylen;
-	u32 j;
-	u64 size = 0;
+	uint64_t copylen;
+	uint32_t j;
+	uint64_t size = 0;
 	unsigned long bufsize;
 	char *targetbuf = args->str_storage;
-	u32 targetbuflen = STR_STORAGE_SIZE;
+	uint32_t targetbuflen = STR_STORAGE_SIZE;
 	unsigned long val;
-	u32 notcopied_len;
+	uint32_t notcopied_len;
 	compat_size_t tocopy_len;
 
 	copylen = iovcnt * sizeof(struct compat_iovec);
@@ -1654,8 +1503,7 @@ int32_t compat_parse_readv_writev_bufs(struct event_filler_arguments *args, cons
 				size = retval;
 
 		res = val_to_ring(args, size, 0, false, 0);
-		if (unlikely(res != PPM_SUCCESS))
-			return res;
+		CHECK_RES(res);
 	}
 
 	/*
@@ -1722,19 +1570,16 @@ int32_t compat_parse_readv_writev_bufs(struct event_filler_arguments *args, cons
 				bufsize,
 				false,
 				0);
-			if (unlikely(res != PPM_SUCCESS))
-				return res;
+			CHECK_RES(res);
 		} else {
 			res = val_to_ring(args, 0, 0, false, 0);
-			if (unlikely(res != PPM_SUCCESS))
-				return res;
+			CHECK_RES(res);
 		}
 	}
 
 	return PPM_SUCCESS;
 }
 #endif /* CONFIG_COMPAT */
-#endif /* UDIG */
 
 /*
  * STANDARD FILLERS
@@ -1750,8 +1595,8 @@ int32_t compat_parse_readv_writev_bufs(struct event_filler_arguments *args, cons
 int f_sys_autofill(struct event_filler_arguments *args)
 {
 	int res;
-	syscall_arg_t val;
-	u32 j;
+	unsigned long val;
+	uint32_t j;
 	int64_t retval;
 
 	const struct ppm_event_entry *evinfo = &g_ppm_events[args->event_type];
@@ -1759,33 +1604,22 @@ int f_sys_autofill(struct event_filler_arguments *args)
 
 	for (j = 0; j < evinfo->n_autofill_args; j++) {
 		if (evinfo->autofill_args[j].id >= 0) {
-#ifdef UDIG
-		{
-			syscall_arg_t syscall_args[6] = {0};
-			ppm_syscall_get_arguments(current, args->regs, syscall_args);
-			val = syscall_args[evinfo->autofill_args[j].id];
-		}
-#else
 			val = args->args[evinfo->autofill_args[j].id];
-#endif
 			res = val_to_ring(args, val, 0, true, 0);
-			if (unlikely(res != PPM_SUCCESS))
-				return res;
+			CHECK_RES(res);
 		} else if (evinfo->autofill_args[j].id == AF_ID_RETVAL) {
 			/*
 			 * Return value
 			 */
 			retval = (int64_t)(long)syscall_get_return_value(current, args->regs);
 			res = val_to_ring(args, retval, 0, false, 0);
-			if (unlikely(res != PPM_SUCCESS))
-				return res;
+			CHECK_RES(res);
 		} else if (evinfo->autofill_args[j].id == AF_ID_USEDEFAULT) {
 			/*
 			 * Default Value
 			 */
 			res = val_to_ring(args, evinfo->autofill_args[j].default_val, 0, false, 0);
-			if (unlikely(res != PPM_SUCCESS))
-				return res;
+			CHECK_RES(res);
 		} else {
 			ASSERT(false);
 		}

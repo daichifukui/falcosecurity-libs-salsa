@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -17,12 +18,6 @@ limitations under the License.
 
 #pragma once
 //
-// This flag can be used to include unsupported or unrecognized sockets
-// in the fd tables. It's useful to debug close() leaks
-//
-#define INCLUDE_UNKNOWN_SOCKET_FDS
-
-//
 // Memory storage size for an entry in the event storage LIFO.
 // Events bigger than SP_EVT_BUF_SIZE won't be be stored in the LIFO.
 //
@@ -33,11 +28,6 @@ limitations under the License.
 // log
 //
 #define ASSERT_TO_LOG
-
-//
-// Controls if the library collects internal performance stats.
-//
-#undef GATHER_INTERNAL_STATS
 
 //
 // Max size that the FD table of a process can reach
@@ -65,16 +55,6 @@ limitations under the License.
 #define MAX_USER_EVT_BUFFER 65536
 
 //
-// Size the user event buffer is brought back once in a while 
-//
-#define MIN_USER_EVT_BUFFER 256
-
-//
-// Name of the device used for tracer injection
-//
-#define USER_EVT_DEVICE_NAME "/dev/null"
-
-//
 // The time after which a clone should be considered stale
 //
 #define CLONE_STALE_TIME_NS 2 * SECOND_TO_NS
@@ -93,15 +73,3 @@ limitations under the License.
 template<class T> class sinsp_fdinfo;
 typedef sinsp_fdinfo<int> sinsp_fdinfo_t;
 #endif // HAS_ANALYZER
-
-// Max JSON we can parse from docker API or others
-// Added because older docker versions have a bug that causes
-// very big JSONs returned by container inspect call
-static const unsigned MAX_JSON_SIZE_B = 500 * 1024; // 500 kiB
-
-//
-// Default metadata download settings
-//
-#define K8S_DATA_MAX_B 100 * 1024 * 1024
-#define K8S_DATA_CHUNK_WAIT_US 1000
-#define METADATA_DATA_WATCH_FREQ_SEC 1

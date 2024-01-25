@@ -1,9 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/*
+ * Copyright (C) 2023 The Falco Authors.
+ *
+ * This file is dual licensed under either the MIT or GPL 2. See MIT.txt
+ * or GPL2.txt for full copies of the license.
+ */
+
 #ifndef PPM_VERSION_H_
 #define PPM_VERSION_H_
 
-#ifndef UDIG
 #include <linux/version.h>
-#endif
 
 /**
  * for RHEL kernels, export the release code (which is equal to e.g.

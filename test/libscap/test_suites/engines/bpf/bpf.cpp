@@ -1,4 +1,6 @@
 #include <scap.h>
+#include <scap_engines.h>
+#include <scap_engine_util.h>
 #include <gtest/gtest.h>
 #include <unordered_set>
 #include <helpers/engines.h>
@@ -6,10 +8,7 @@
 
 scap_t* open_bpf_engine(char* error_buf, int32_t* rc, unsigned long buffer_dim, const char* name, std::unordered_set<uint32_t> ppm_sc_set = {})
 {
-	struct scap_open_args oargs = {
-		.engine_name = BPF_ENGINE,
-		.mode = SCAP_MODE_LIVE,
-	};
+	struct scap_open_args oargs {};
 
 	/* If empty we fill with all syscalls */
 	if(ppm_sc_set.empty())
@@ -33,7 +32,7 @@ scap_t* open_bpf_engine(char* error_buf, int32_t* rc, unsigned long buffer_dim, 
 	};
 	oargs.engine_params = &bpf_params;
 
-	return scap_open(&oargs, error_buf, rc);
+	return scap_open(&oargs, &scap_bpf_engine, error_buf, rc);
 }
 
 TEST(bpf, open_engine)
@@ -145,8 +144,12 @@ TEST(bpf, scap_stats_v2_check_results)
 	ASSERT_GT(nstats, 0);
 
 	/* These names should always be available */
-	std::unordered_set<std::string> minimal_stats_name = {"n_evts", "sys_enter.run_cnt", "sys_enter.run_time_ns", "sys_exit.run_cnt", "sys_exit.run_time_ns", "signal_deliver.run_cnt", "signal_deliver.run_time_ns"};
-
+	std::unordered_set<std::string> minimal_stats_name = {"n_evts"};
+	if (scap_get_bpf_stats_enabled())
+	{
+		minimal_stats_name.insert({"sys_enter.run_cnt", "sys_enter.run_time_ns", "sys_exit.run_cnt", "sys_exit.run_time_ns", "signal_deliver.run_cnt", "signal_deliver.run_time_ns"});
+	}
+	
 	uint32_t i = 0;
 	for(const auto& stat_name : minimal_stats_name)
 	{

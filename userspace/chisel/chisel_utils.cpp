@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -49,8 +50,6 @@ limitations under the License.
 #include "utils.h"
 #include "chisel.h"
 #include "chisel_utils.h"
-#include "protodecoder.h"
-#include "uri.h"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096

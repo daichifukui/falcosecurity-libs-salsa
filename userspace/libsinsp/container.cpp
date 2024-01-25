@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -17,7 +18,7 @@ limitations under the License.
 
 #include <algorithm>
 
-#ifndef MINIMAL_BUILD
+#if !defined(MINIMAL_BUILD) && !defined(__EMSCRIPTEN__)
 #ifdef HAS_CAPTURE
 #include "container_engine/cri.h"
 #endif // HAS_CAPTURE
@@ -37,21 +38,18 @@ limitations under the License.
 #include "sinsp_int.h"
 #include "container.h"
 #include "utils.h"
+#include "sinsp_observer.h"
 
 using namespace libsinsp;
 
 sinsp_container_manager::sinsp_container_manager(sinsp* inspector, bool static_container, const std::string static_id, const std::string static_name, const std::string static_image) :
-	m_inspector(inspector),
 	m_last_flush_time_ns(0),
+	m_inspector(inspector),
 	m_static_container(static_container),
 	m_static_id(static_id),
 	m_static_name(static_name),
 	m_static_image(static_image),
 	m_container_engine_mask(~0ULL)
-{
-}
-
-sinsp_container_manager::~sinsp_container_manager()
 {
 }
 
@@ -86,11 +84,26 @@ bool sinsp_container_manager::remove_inactive_containers()
 		});
 
 		auto containers = m_containers.lock();
+		if (m_inspector != nullptr && m_inspector->m_sinsp_stats_v2)
+		{
+			m_inspector->m_sinsp_stats_v2->m_n_missing_container_images = 0;
+			// Will include pod sanboxes, but that's ok
+			m_inspector->m_sinsp_stats_v2->m_n_containers = containers->size();
+		}
 		for(auto it = containers->begin(); it != containers->end();)
 		{
+			sinsp_container_info::ptr_t container = it->second;
+			if (m_inspector != nullptr && m_inspector->m_sinsp_stats_v2)
+			{
+				auto container_info = container.get();
+				if (!container_info || (container_info && !container_info->m_is_pod_sandbox && container_info->m_image.empty()))
+				{
+					// Only count missing container images and exclude sandboxes
+					m_inspector->m_sinsp_stats_v2->m_n_missing_container_images++;
+				}
+			}
 			if(containers_in_use.find(it->first) == containers_in_use.end())
 			{
-				sinsp_container_info::ptr_t container = it->second;
 				for(const auto &remove_cb : m_remove_callbacks)
 				{
 					remove_cb(*container);
@@ -125,9 +138,9 @@ bool sinsp_container_manager::resolve_container(sinsp_threadinfo* tinfo, bool qu
 	bool matches = false;
 
 	tinfo->m_container_id = "";
-	if (m_inspector->m_parser->m_fd_listener)
+	if(m_inspector->get_observer())
 	{
-		matches = m_inspector->m_parser->m_fd_listener->on_resolve_container(this, tinfo, query_os_for_missing_info);
+		matches = m_inspector->get_observer()->on_resolve_container(this, tinfo, query_os_for_missing_info);
 	}
 
 	// Delayed so there's a chance to set alternate socket paths,
@@ -263,18 +276,7 @@ bool sinsp_container_manager::container_to_sinsp_event(const std::string& json, 
 	evt->m_inspector = m_inspector;
 
 	scap_evt* scapevt = evt->m_pevt;
-
-	if(m_inspector->m_lastevent_ts == 0)
-	{
-		// This can happen at startup when containers are
-		// being created as a part of the initial process
-		// scan.
-		scapevt->ts = sinsp_utils::get_current_time_ns();
-	}
-	else
-	{
-		scapevt->ts = m_inspector->m_lastevent_ts;
-	}
+	scapevt->ts = (uint64_t) - 1;
 	scapevt->tid = -1;
 	scapevt->len = (uint32_t)totlen;
 	scapevt->type = PPME_CONTAINER_JSON_2_E;
@@ -362,25 +364,22 @@ void sinsp_container_manager::notify_new_container(const sinsp_container_info& c
 	// In all other cases, containers will be stored after the proper
 	// PPME_CONTAINER_JSON_2_E event is received by the engine and processed.
 
-	sinsp_evt *evt = new sinsp_evt();
+	std::unique_ptr<sinsp_evt> evt(new sinsp_evt());
 
-	if(container_to_sinsp_event(container_to_json(container_info), evt, container_info.get_tinfo(m_inspector)))
+	if(container_to_sinsp_event(container_to_json(container_info), evt.get(), container_info.get_tinfo(m_inspector)))
 	{
 		g_logger.format(sinsp_logger::SEV_DEBUG,
 				"notify_new_container (%s): created CONTAINER_JSON event, queuing to inspector",
 				container_info.m_id.c_str());
 
-		std::shared_ptr<sinsp_evt> cevt(evt);
-
 		// Enqueue it onto the queue of pending container events for the inspector
-		m_inspector->m_pending_state_evts.push(cevt);
+		m_inspector->handle_async_event(std::move(evt));
 	}
 	else
 	{
 		g_logger.format(sinsp_logger::SEV_ERROR,
 				"notify_new_container (%s): could not create CONTAINER_JSON event, dropping",
 				container_info.m_id.c_str());
-		delete evt;
 	}
 }
 
@@ -397,6 +396,7 @@ void sinsp_container_manager::dump_containers(sinsp_dumper& dumper)
 		sinsp_evt evt;
 		if(container_to_sinsp_event(container_to_json(*it.second), &evt, it.second->get_tinfo(m_inspector)))
 		{
+			evt.m_pevt->ts = m_inspector->get_new_ts();
 			dumper.dump(&evt);
 		}
 	}
@@ -569,7 +569,7 @@ void sinsp_container_manager::create_engines()
 		m_container_engine_by_type[CT_STATIC] = engine;
 		return;
 	}
-#ifndef MINIMAL_BUILD
+#if !defined(MINIMAL_BUILD) && !defined(__EMSCRIPTEN__)
 #ifndef _WIN32
 	if (m_container_engine_mask & (1 << CT_PODMAN))
 	{
@@ -660,49 +660,49 @@ void sinsp_container_manager::cleanup()
 
 void sinsp_container_manager::set_docker_socket_path(std::string socket_path)
 {
-#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE) && !defined(_WIN32)
+#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 	libsinsp::container_engine::docker_linux::set_docker_sock(std::move(socket_path));
 #endif
 }
 
 void sinsp_container_manager::set_query_docker_image_info(bool query_image_info)
 {
-#if !defined(MINIMAL_BUILD) && !defined(_WIN32)
+#if !defined(MINIMAL_BUILD) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 	libsinsp::container_engine::docker_async_source::set_query_image_info(query_image_info);
 #endif
 }
 
 void sinsp_container_manager::set_cri_extra_queries(bool extra_queries)
 {
-#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE)
+#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE) && !defined(__EMSCRIPTEN__)
 	libsinsp::container_engine::cri::set_extra_queries(extra_queries);
 #endif
 }
 
 void sinsp_container_manager::set_cri_socket_path(const std::string &path)
 {
-#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE)
+#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE) && !defined(__EMSCRIPTEN__)
 	libsinsp::container_engine::cri::set_cri_socket_path(path);
 #endif
 }
 
 void sinsp_container_manager::add_cri_socket_path(const std::string &path)
 {
-#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE)
+#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE) && !defined(__EMSCRIPTEN__)
 	libsinsp::container_engine::cri::add_cri_socket_path(path);
 #endif
 }
 
 void sinsp_container_manager::set_cri_timeout(int64_t timeout_ms)
 {
-#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE)
+#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE) && !defined(__EMSCRIPTEN__)
 	libsinsp::container_engine::cri::set_cri_timeout(timeout_ms);
 #endif
 }
 
 void sinsp_container_manager::set_cri_async(bool async)
 {
-#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE)
+#if !defined(MINIMAL_BUILD) && defined(HAS_CAPTURE) && !defined(__EMSCRIPTEN__)
 	libsinsp::container_engine::cri::set_async(async);
 #endif
 }

@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2022 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -23,7 +24,7 @@ limitations under the License.
 #include "sinsp_int.h"
 #include "version.h"
 #include "filter.h"
-#include "filterchecks.h"
+#include "sinsp_filtercheck.h"
 
 /**
 	\brief This class implements a dynamic filter check that acts as a
@@ -57,6 +58,9 @@ private:
 	char* m_arg_key;
 	uint64_t m_arg_index;
 	bool m_arg_present;
+
+	// This vector is an optimization to avoid a linear search
+	// in the plugin source set.
 	std::vector<bool> m_compatible_plugin_sources_bitmap;
 	std::shared_ptr<sinsp_plugin> m_eplugin;
 

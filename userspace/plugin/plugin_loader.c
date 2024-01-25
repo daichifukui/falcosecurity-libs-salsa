@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
 Copyright (C) 2023 The Falco Authors.
 
@@ -23,7 +24,7 @@ limitations under the License.
     typedef void* library_handle_t;
 #endif
 
-#include "strlcpy.h"
+#include "strl.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,9 +47,9 @@ static inline void err_append(char* s, const char* suffix, const char* sep)
 {
     if (*s != '\0')
     {
-        strncat(s, sep, PLUGIN_MAX_ERRLEN - strlen(s) - 1);
+        strlcat(s, sep, PLUGIN_MAX_ERRLEN);
     }
-    strncat(s, suffix, PLUGIN_MAX_ERRLEN - strlen(s) - 1);
+    strlcat(s, suffix, PLUGIN_MAX_ERRLEN);
 }
 
 static void* getsym(library_handle_t handle, const char* name)
@@ -215,6 +216,7 @@ bool plugin_check_required_api_version(const plugin_handle_t* h, char* err)
     }
 
     failmsg = NULL;
+	/* The plugin requires a minimum framework version */
     if(PLUGIN_API_VERSION_MAJOR != major)
     {
         failmsg = "major versions disagree";

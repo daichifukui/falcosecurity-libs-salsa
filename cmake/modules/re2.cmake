@@ -1,6 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
 #
-# RE2
+# Copyright (C) 2023 The Falco Authors.
 #
+# Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+# the License. You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations under the License.
+#
+
 option(USE_BUNDLED_RE2 "Enable building of the bundled RE2" ${USE_BUNDLED_DEPS})
 
 if(RE2_INCLUDE)
@@ -29,6 +40,7 @@ else()
 
 	if(NOT WIN32)
 		set(RE2_LIB "${RE2_SRC}/lib/libre2${RE2_LIB_SUFFIX}")
+		set(RE2_LIB_PATTERN "libre2*")
 		ExternalProject_Add(re2
 			PREFIX "${PROJECT_BINARY_DIR}/re2-prefix"
 			URL "${RE2_URL}"
@@ -42,6 +54,7 @@ else()
 				-DCMAKE_INSTALL_PREFIX=${RE2_SRC})
 	else()
 		set(RE2_LIB "${RE2_SRC}/lib/re2.lib")
+		set(RE2_LIB_PATTERN "re2.lib")
 		# see: https://cmake.org/cmake/help/latest/policy/CMP0091.html
 		if(CMAKE_VERSION VERSION_LESS 3.15.0)
 			ExternalProject_Add(re2
@@ -76,7 +89,7 @@ else()
 
 	install(DIRECTORY ${RE2_SRC}/lib/ DESTINATION "${CMAKE_INSTALL_LIBDIR}/${LIBS_PACKAGE_NAME}"
 			COMPONENT "libs-deps"
-			FILES_MATCHING PATTERN "libre2*")
+			FILES_MATCHING PATTERN ${RE2_LIB_PATTERN})
 	install(DIRECTORY "${RE2_INCLUDE}" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/${LIBS_PACKAGE_NAME}"
 			COMPONENT "libs-deps")
 endif()
