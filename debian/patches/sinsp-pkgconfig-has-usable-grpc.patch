@@ -1,9 +1,9 @@
 Bug-Debian: https://bugs.debian.org/1056157
 diff --git a/userspace/libsinsp/CMakeLists.txt b/userspace/libsinsp/CMakeLists.txt
-index 18e59b1..a077dd8 100644
+index 518cb71..796f113 100644
 --- a/userspace/libsinsp/CMakeLists.txt
 +++ b/userspace/libsinsp/CMakeLists.txt
-@@ -334,8 +334,19 @@
+@@ -359,13 +359,24 @@ foreach(sinsp_lib ${SINSP_PKGCONFIG_LIBRARIES})
  		string(REGEX REPLACE "^lib" "" sinsp_lib_base ${sinsp_lib_base})
  		list(APPEND SINSP_PKG_CONFIG_LIBS -l${sinsp_lib_base})
  	elseif(${sinsp_lib} STREQUAL "scap")
@@ -24,3 +24,8 @@ index 18e59b1..a077dd8 100644
 +
 +		list(APPEND SINSP_PKG_CONFIG_LIBS -l${sinsp_lib_replaced})
  	endif()
+ endforeach()
+ 
+ # Build our pkg-config "Cflags:" flags.
+ set(SINSP_PKG_CONFIG_INCLUDES "")
+ foreach(sinsp_include_directory ${LIBSINSP_INCLUDE_DIRS})

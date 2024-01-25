@@ -2,7 +2,7 @@ diff --git a/driver/syscall_table.c b/driver/syscall_table.c
 index 8f4e9de..3832655 100644
 --- a/driver/syscall_table.c
 +++ b/driver/syscall_table.c
-@@ -6,13 +6,13 @@ This file is dual licensed under either the MIT or GPL 2. See MIT.txt
+@@ -7,13 +7,13 @@ This file is dual licensed under either the MIT or GPL 2. See MIT.txt
  or GPL2.txt for full copies of the license.
  
  */

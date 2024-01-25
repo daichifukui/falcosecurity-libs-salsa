@@ -1,24 +1,21 @@
 Author: Gianfranco Costamagna
 Origin: https://github.com/falcosecurity/libs/issues/1203#issuecomment-1706496083
---- falcosecurity-libs-0.11.3+repack.orig/driver/syscall_table64.c
-+++ falcosecurity-libs-0.11.3+repack/driver/syscall_table64.c
-@@ -23,6 +23,8 @@ or GPL2.txt for full copies of the licen
- #include "syscall_compat_aarch64.h"
+diff --git a/driver/syscall_table64.c b/driver/syscall_table64.c
+index b8b6a1b..4c4c941 100644
+--- a/driver/syscall_table64.c
++++ b/driver/syscall_table64.c
+@@ -25,12 +25,14 @@ or GPL2.txt for full copies of the license.
  #elif defined(__s390x__)
  #include "syscall_compat_s390x.h"
+ #elif defined(__powerpc__)
+ #include "syscall_compat_ppc64le.h"
+ #elif defined(__riscv)
+ #include "syscall_compat_riscv64.h"
 +#else
 +#include <asm/unistd.h>
  #endif /* __x86_64__ */
- #elif defined(_MSC_VER)
+ #elif defined(_MSC_VER) || defined(__EMSCRIPTEN__)
  // these are Linux syscall numbers and obviously meaningless for Windows/macOS
-
---- falcosecurity-libs-0.11.3+repack.orig/test/drivers/test_suites/syscall_exit_suite/socketcall_x.cpp
-+++ falcosecurity-libs-0.11.3+repack/test/drivers/test_suites/syscall_exit_suite/socketcall_x.cpp
-@@ -3135,6 +3135,7 @@ TEST(SyscallExit, socketcall_sendX)
- 	args[2] = data_len;
- 	args[3] = (unsigned long)flags;
- 	assert_syscall_state(SYSCALL_FAILURE, "send", syscall(__NR_socketcall, SYS_SEND, args));
-+	int64_t errno_value = -errno;
- 
- 	/*=============================== TRIGGER SYSCALL ===========================*/
- 
+ // but we need *some* definition so that we have a mapping for scap_ppm_sc.c
+ #include "syscall_compat_x86_64.h"
+ #endif /* __GNUC__ */
