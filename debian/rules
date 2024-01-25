@@ -29,7 +29,8 @@ override_dh_auto_configure:
 		-DENABLE_DRIVERS_TESTS=ON \
 		-DENABLE_LIBSCAP_TESTS=ON \
 		-DWITH_CHISEL=ON \
-		-DDRIVER_VERSION=$(DEB_VERSION_UPSTREAM)
+		-DDRIVER_VERSION=$(DEB_VERSION_UPSTREAM) \
+		-DSCAP_FILES_SUITE_ENABLE=OFF
 
 override_dh_auto_install-indep:
 	dh_auto_install -i
