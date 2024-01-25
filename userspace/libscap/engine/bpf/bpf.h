@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2022 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -59,4 +60,5 @@ struct bpf_engine
 	bool capturing;
 	scap_stats_v2* m_stats;
 	uint32_t m_nstats;
+	uint64_t m_flags;
 };

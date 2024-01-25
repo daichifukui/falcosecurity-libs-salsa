@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -15,32 +16,6 @@ limitations under the License.
 
 */
 
-#ifndef _WIN32
-#include <unistd.h>
-#include <limits.h>
-#include <stdlib.h>
-#include <sys/time.h>
-#ifdef __GLIBC__
-#include <execinfo.h>
-#endif
-#include <unistd.h>
-#include <sys/time.h>
-#include <netdb.h>
-#include <strings.h>
-#include <sys/ioctl.h>
-#include <fnmatch.h>
-#include <string>
-#else
-#pragma comment(lib, "Ws2_32.lib")
-#include <WinSock2.h>
-#include "Shlwapi.h"
-#pragma comment(lib,"shlwapi.lib")
-#endif
-#include <algorithm>
-#include <functional>
-#include <errno.h>
-#include <sys/stat.h>
-
 #include "sinsp.h"
 #include "sinsp_int.h"
 #include "sinsp_errno.h"
@@ -48,12 +23,37 @@ limitations under the License.
 #include "filter.h"
 #include "filter_check_list.h"
 #include "filterchecks.h"
-#include "protodecoder.h"
-#include "uri.h"
-#include "strlcpy.h"
-#if !defined(_WIN32) && !defined(MINIMAL_BUILD)
-#include "curl/curl.h"
+#include "strl.h"
+
+#if !defined(_WIN32) && !defined(MINIMAL_BUILD) && !defined(__EMSCRIPTEN__)
+#include <curl/curl.h>
 #endif
+
+#ifndef _WIN32
+	#include <climits>
+	#include <cstdlib>
+	#include <cstring>
+	#ifdef __GLIBC__
+	#include <execinfo.h>
+	#endif
+	#include <fnmatch.h>
+	#include <netdb.h>
+	#include <string>
+	#include <sys/ioctl.h>
+	#include <sys/time.h>
+	#include <unistd.h>
+#else
+	#pragma comment(lib, "Ws2_32.lib")
+	#include <WinSock2.h>
+	#include "Shlwapi.h"
+	#pragma comment(lib,"shlwapi.lib")
+#endif
+
+#include <algorithm>
+#include <cerrno>
+#include <functional>
+#include <sys/stat.h>
+#include <filesystem>
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -69,8 +69,6 @@ limitations under the License.
 sinsp_evttables g_infotables;
 sinsp_logger g_logger;
 sinsp_initializer g_initializer;
-sinsp_filter_check_list g_filterlist;
-sinsp_protodecoder_list g_decoderlist;
 
 //
 // loading time initializations
@@ -95,10 +93,6 @@ sinsp_initializer::sinsp_initializer()
 	WORD version = MAKEWORD( 2, 0 );
 	WSAStartup( version, &wsaData );
 #endif
-}
-
-sinsp_initializer::~sinsp_initializer()
-{
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -480,9 +474,9 @@ bool sinsp_utils::sockinfo_to_str(sinsp_sockinfo* sinfo, scap_fd_type stype, cha
 			sinfo->m_ipv4info.m_fields.m_l4proto == SCAP_L4_UDP)
 		{
 			ipv4tuple addr;
-			addr.m_fields.m_sip = *(uint32_t*)sb;
+			addr.m_fields.m_sip = sinfo->m_ipv4info.m_fields.m_sip;
 			addr.m_fields.m_sport = sinfo->m_ipv4info.m_fields.m_sport;
-			addr.m_fields.m_dip = *(uint32_t*)db;
+			addr.m_fields.m_dip = sinfo->m_ipv4info.m_fields.m_dip;
 			addr.m_fields.m_dport = sinfo->m_ipv4info.m_fields.m_dport;
 			addr.m_fields.m_l4proto = sinfo->m_ipv4info.m_fields.m_l4proto;
 			std::string straddr = ipv4tuple_to_string(&addr, resolve);
@@ -526,9 +520,9 @@ bool sinsp_utils::sockinfo_to_str(sinsp_sockinfo* sinfo, scap_fd_type stype, cha
 			if(sinsp_utils::is_ipv4_mapped_ipv6(sip6) && sinsp_utils::is_ipv4_mapped_ipv6(dip6))
 			{
 				ipv4tuple addr;
-				addr.m_fields.m_sip = *(uint32_t*)sip;
+				memcpy(&addr.m_fields.m_sip, sip, sizeof(uint32_t));
 				addr.m_fields.m_sport = sinfo->m_ipv4info.m_fields.m_sport;
-				addr.m_fields.m_dip = *(uint32_t*)dip;
+				memcpy(&addr.m_fields.m_dip, dip, sizeof(uint32_t));
 				addr.m_fields.m_dport = sinfo->m_ipv4info.m_fields.m_dport;
 				addr.m_fields.m_l4proto = sinfo->m_ipv4info.m_fields.m_l4proto;
 				std::string straddr = ipv4tuple_to_string(&addr, resolve);
@@ -602,171 +596,55 @@ bool sinsp_utils::sockinfo_to_str(sinsp_sockinfo* sinfo, scap_fd_type stype, cha
 	return true;
 }
 
-//
-// Helper function to move a directory up in a path string
-//
-void rewind_to_parent_path(char* targetbase, char** tc, const char** pc, uint32_t delta)
+std::filesystem::path workaround_win_root_name(std::filesystem::path p)
 {
-	if(*tc <= targetbase + 1)
+	if (!p.has_root_name())
 	{
-		(*pc) += delta;
-		return;
+		return p;
 	}
 
-	(*tc)--;
-
-	while(*((*tc) - 1) != '/' && (*tc) >= targetbase + 1)
+	if (p.root_name().string().rfind("//", 0) == 0)
 	{
-		(*tc)--;
+		// this is something like //dir/hello. Add a leading slash to identify an absolute path rooted at /
+		return std::filesystem::path("/" + p.string());
 	}
 
-	(*pc) += delta;
+	// last case: this is a relative path, like c:/dir/hello. Add a leading ./ to identify a relative path
+	return std::filesystem::path("./" + p.string());
 }
 
-//
-// Args:
-//  - target: the string where we are supposed to start copying
-//  - targetbase: the base of the path, i.e. the furthest we can go back when
-//                following parent directories
-//  - path: the path to copy
-//
-void copy_and_sanitize_path(char* target, char* targetbase, const char* path, char separator)
+std::string sinsp_utils::concatenate_paths(std::string_view path1, std::string_view path2, size_t max_len)
 {
-	char* tc = target;
-	const char* pc = path;
-	g_invalidchar ic;
+    auto p1 = std::filesystem::path(path1, std::filesystem::path::format::generic_format);
+    auto p2 = std::filesystem::path(path2, std::filesystem::path::format::generic_format);
 
-	while(true)
+#ifdef _WIN32
+	// This is an ugly workaround to make sure we will not try to interpret root names (e.g. "c:/", "//?/") on Windows
+	// since this function only deals with unix-like paths
+	p1 = workaround_win_root_name(p1);
+	p2 = workaround_win_root_name(p2);
+#endif // _WIN32
+
+	// note: if p2 happens to be an absolute path, p1 / p2 == p2
+	auto path_concat = (p1 / p2).lexically_normal();
+	std::string result = path_concat.generic_string();
+
+	//
+	// If the path ends with a separator, remove it, as the OS does.
+	//
+	if (result.length() > 1 && result.back() == '/')
 	{
-		if(*pc == 0)
-		{
-			*tc = 0;
-
-			//
-			// If the path ends with a separator, remove it, as the OS does.
-			//
-			if((tc > (targetbase + 1)) && (*(tc - 1) == separator))
-			{
-				*(tc - 1) = 0;
-			}
-
-			return;
-		}
-
-		if(ic(*pc))
-		{
-			//
-			// Invalid char, substitute with a '.'
-			//
-			*tc = '.';
-			tc++;
-			pc++;
-		}
-		else
-		{
-			//
-			// If path begins with '.' or '.' is the first char after a '/'
-			//
-			if(*pc == '.' && (tc == targetbase || *(tc - 1) == separator))
-			{
-				//
-				// '../', rewind to the previous separator
-				//
-				if(*(pc + 1) == '.' && *(pc + 2) == separator)
-				{
-					rewind_to_parent_path(targetbase, &tc, &pc, 3);
-				}
-				//
-				// '..', with no separator.
-				// This is valid if we are at the end of the string, and in that case we rewind.
-				//
-				else if(*(pc + 1) == '.' && *(pc + 2) == 0)
-				{
-					rewind_to_parent_path(targetbase, &tc, &pc, 2);
-				}
-				//
-				// './', just skip it
-				//
-				else if(*(pc + 1) == separator)
-				{
-					pc += 2;
-				}
-				//
-				// '.', with no separator.
-				// This is valid if we are at the end of the string, and in that case we rewind.
-				//
-				else if(*(pc + 1) == 0)
-				{
-					pc++;
-				}
-				//
-				// Otherwise, we leave the string intact.
-				//
-				else
-				{
-					*tc = *pc;
-					pc++;
-					tc++;
-				}
-			}
-			else if(*pc == separator)
-			{
-				//
-				// separator, if the last char is already a separator, skip it
-				//
-				if(tc > targetbase && *(tc - 1) == separator)
-				{
-					pc++;
-				}
-				else
-				{
-					*tc = *pc;
-					tc++;
-					pc++;
-				}
-			}
-			else
-			{
-				//
-				// Normal char, copy it
-				//
-				*tc = *pc;
-				tc++;
-				pc++;
-			}
-		}
+		result.pop_back();
 	}
+
+	if (result.length() > max_len)
+	{
+		return "/PATH_TOO_LONG";
+	}
+
+	return result;
 }
 
-//
-// Return false if path2 is an absolute path
-//
-bool sinsp_utils::concatenate_paths(char* target,
-									uint32_t targetlen,
-									const char* path1,
-									uint32_t len1,
-									const char* path2,
-									uint32_t len2)
-{
-	if(targetlen < (len1 + len2 + 1))
-	{
-		strlcpy(target, "/PATH_TOO_LONG", targetlen);
-		return false;
-	}
-
-	if(len2 != 0 && path2[0] != '/')
-	{
-		memcpy(target, path1, len1);
-		copy_and_sanitize_path(target + len1, target, path2, '/');
-		return true;
-	}
-	else
-	{
-		target[0] = 0;
-		copy_and_sanitize_path(target, target, path2, '/');
-		return false;
-	}
-}
 
 bool sinsp_utils::is_ipv4_mapped_ipv6(uint8_t* paddr)
 {
@@ -816,11 +694,6 @@ const struct ppm_param_info* sinsp_utils::find_longest_matching_evt_param(std::s
 	}
 
 	return res;
-}
-
-void sinsp_utils::get_filtercheck_fields_info(OUT std::vector<const filter_check_info*>& list)
-{
-	g_filterlist.get_all_fields(list);
 }
 
 uint64_t sinsp_utils::get_current_time_ns()
@@ -955,8 +828,8 @@ void sinsp_utils::split_container_image(const std::string &image,
 	}
 }
 
-void sinsp_utils::parse_suppressed_types(const std::vector<std::string> &supp_strs,
-					 std::vector<uint16_t> *supp_ids)
+void sinsp_utils::parse_suppressed_types(const std::vector<std::string>& supp_strs,
+					 std::vector<ppm_event_code>* supp_ids)
 {
 	for (auto ii = 0; ii < PPM_EVENT_MAX; ii++)
 	{
@@ -964,7 +837,7 @@ void sinsp_utils::parse_suppressed_types(const std::vector<std::string> &supp_st
 				      event_name_by_id(ii));
 		if (iter != supp_strs.end())
 		{
-			supp_ids->push_back(ii);
+			supp_ids->push_back(static_cast<ppm_event_code>(ii));
 		}
 	}
 }
@@ -977,6 +850,43 @@ const char* sinsp_utils::event_name_by_id(uint16_t id)
 		return "NA";
 	}
 	return g_infotables.m_event_info[id].name;
+}
+
+static int32_t gmt2local(time_t t)
+{
+	int dt, dir;
+	struct tm *gmt, *tmp_gmt, *loc;
+	struct tm sgmt;
+
+	if(t == 0)
+	{
+		t = time(NULL);
+	}
+
+	gmt = &sgmt;
+	tmp_gmt = gmtime(&t);
+	if (tmp_gmt == NULL)
+	{
+		throw sinsp_exception("cannot get gmtime");
+	}
+	*gmt = *tmp_gmt;
+	loc = localtime(&t);
+	if(loc == NULL)
+	{
+		throw sinsp_exception("cannot get localtime");
+	}
+
+	dt = (loc->tm_hour - gmt->tm_hour) * 60 * 60 + (loc->tm_min - gmt->tm_min) * 60;
+
+	dir = loc->tm_year - gmt->tm_year;
+	if(dir == 0)
+	{
+		dir = loc->tm_yday - gmt->tm_yday;
+	}
+
+	dt += dir * 24 * 60 * 60;
+
+	return dt;
 }
 
 void sinsp_utils::ts_to_string(uint64_t ts, OUT std::string* res, bool date, bool ns)
@@ -1055,10 +965,8 @@ void sinsp_utils::ts_to_iso_8601(uint64_t ts, OUT std::string* res)
 bool sinsp_utils::parse_iso_8601_utc_string(const std::string& time_str, uint64_t &ns)
 {
 #ifndef _WIN32
-	char *rem;
-
-	struct tm tm_time = {0};
-	rem = strptime(time_str.c_str(), "%Y-%m-%dT%H:%M:", &tm_time);
+	tm tm_time{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	char* rem = strptime(time_str.c_str(), "%Y-%m-%dT%H:%M:", &tm_time);
 	if(rem == NULL || *rem == '\0')
 	{
 		return false;
@@ -1089,7 +997,7 @@ time_t get_epoch_utc_seconds(const std::string& time_str, const std::string& fmt
 	{
 		throw sinsp_exception("get_epoch_utc_seconds(): empty time or format string.");
 	}
-	struct tm tm_time = {0};
+	tm tm_time{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 	strptime(time_str.c_str(), fmt.c_str(), &tm_time);
 	tm_time.tm_isdst = -1; // strptime does not set this, signal timegm to determine DST
 	return timegm(&tm_time);
@@ -1266,21 +1174,20 @@ std::string ipv6serveraddr_to_string(ipv6serverinfo* addr, bool resolve)
 
 std::string ipv6tuple_to_string(_ipv6tuple* tuple, bool resolve)
 {
-	char source_address[100];
-	char destination_address[100];
-	char buf[200];
-
+	char source_address[INET6_ADDRSTRLEN];
 	if(NULL == inet_ntop(AF_INET6, tuple->m_fields.m_sip.m_b, source_address, 100))
 	{
 		return std::string();
 	}
 
+	char destination_address[INET6_ADDRSTRLEN];
 	if(NULL == inet_ntop(AF_INET6, tuple->m_fields.m_dip.m_b, destination_address, 100))
 	{
 		return std::string();
 	}
 
-	snprintf(buf,200,"%s:%s->%s:%s",
+	char buf[200];
+	snprintf(buf, sizeof(buf), "%s:%s->%s:%s",
 		source_address,
 		port_to_string(tuple->m_fields.m_sport, tuple->m_fields.m_l4proto, resolve).c_str(),
 		destination_address,
@@ -1518,7 +1425,7 @@ bool sinsp_utils::startswith(const std::string& s, const std::string& prefix)
 
 bool sinsp_utils::unhex(const std::vector<char> &hex_chars, std::vector<char> &hex_bytes)
 {
-	if(hex_chars.size() % 2 != 0 || 
+	if(hex_chars.size() % 2 != 0 ||
 		!std::all_of(hex_chars.begin(), hex_chars.end(), [](unsigned char c){ return std::isxdigit(c); }))
 	{
 		return false;
@@ -1534,7 +1441,7 @@ bool sinsp_utils::unhex(const std::vector<char> &hex_chars, std::vector<char> &h
 		ss.str(std::string());
 		ss.clear();
 	}
-	
+
 	return true;
 }
 
@@ -1588,7 +1495,7 @@ std::string sinsp_utils::caps_to_string(const uint64_t caps)
 
 	for(size_t i = 0; i < capabilities.size(); ++i)
 	{
-		uint64_t current_cap = (uint64_t)1 << i; 
+		uint64_t current_cap = (uint64_t)1 << i;
 		if(caps & current_cap)
 		{
 			res += capabilities[i];
@@ -1873,9 +1780,10 @@ unsigned int read_num_possible_cpus(void)
 ///////////////////////////////////////////////////////////////////////////////
 // Log helper
 ///////////////////////////////////////////////////////////////////////////////
-void sinsp_scap_debug_log_fn(const char* msg)
+void sinsp_scap_log_fn(const char* component, const char* msg, const enum falcosecurity_log_severity sev)
 {
-	g_logger.log(msg, sinsp_logger::SEV_DEBUG);
+	std::string prefix = (component == NULL) ? "" : std::string(component) + ": ";
+	g_logger.log(prefix + msg, (sinsp_logger::severity)sev);
 }
 
 ///////////////////////////////////////////////////////////////////////////////

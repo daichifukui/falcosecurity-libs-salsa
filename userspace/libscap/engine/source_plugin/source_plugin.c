@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2022 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -26,7 +27,7 @@ limitations under the License.
 
 #include "scap.h"
 #include "scap-int.h"
-#include "strlcpy.h"
+#include "strl.h"
 #include "gettimeofday.h"
 
 static const char * const source_plugin_counters_stats_names[] = {
@@ -145,16 +146,21 @@ static int close_engine(struct scap_engine_handle engine)
 {
 	struct source_plugin_engine *handle = engine.m_handle;
 
-	handle->m_input_plugin->close(handle->m_input_plugin->state, handle->m_input_plugin->handle);
-	handle->m_input_plugin->handle = NULL;
+	// We could arrive here without having initialized 'm_input_plugin'.
+	if(handle->m_input_plugin != NULL)
+	{
+		handle->m_input_plugin->close(handle->m_input_plugin->state, handle->m_input_plugin->handle);
+		handle->m_input_plugin->handle = NULL;
+	}
 	return SCAP_SUCCESS;
 }
 
-static int32_t next(struct scap_engine_handle engine, OUT scap_evt** pevent, OUT uint16_t* pcpuid)
+static int32_t next(struct scap_engine_handle engine, OUT scap_evt** pevent, OUT uint16_t* pdevid, OUT uint32_t* pflags)
 {
 	struct source_plugin_engine *handle = engine.m_handle;
 	char *lasterr = engine.m_handle->m_lasterr;
 
+	/* we have to read a new batch */
 	if(handle->m_input_plugin_batch_idx >= handle->m_input_plugin_batch_nevts)
 	{
 		if(handle->m_input_plugin_last_batch_res != SS_PLUGIN_SUCCESS)
@@ -249,6 +255,8 @@ static int32_t next(struct scap_engine_handle engine, OUT scap_evt** pevent, OUT
 	}
 
 	*pevent = evt;
+	*pdevid = 0;
+	*pflags = 0;
 	handle->m_nevts++;
 	handle->m_input_plugin_batch_idx++;
 	return SCAP_SUCCESS;
@@ -288,7 +296,6 @@ const struct scap_stats_v2* get_source_plugin_stats_v2(struct scap_engine_handle
 
 const struct scap_vtable scap_source_plugin_engine = {
 	.name = SOURCE_PLUGIN_ENGINE,
-	.mode = SCAP_MODE_PLUGIN,
 	.savefile_ops = NULL,
 
 	.alloc_handle = alloc_handle,
@@ -304,10 +311,6 @@ const struct scap_vtable scap_source_plugin_engine = {
 	.get_n_tracepoint_hit = noop_get_n_tracepoint_hit,
 	.get_n_devs = noop_get_n_devs,
 	.get_max_buf_used = noop_get_max_buf_used,
-	.get_threadlist = noop_get_threadlist,
-	.get_vpid = noop_get_vxid,
-	.get_vtid = noop_get_vxid,
-	.getpid_global = noop_getpid_global,
 	.get_api_version = NULL,
 	.get_schema_version = NULL,
 };

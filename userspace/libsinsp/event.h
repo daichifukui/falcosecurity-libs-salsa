@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -16,6 +17,11 @@ limitations under the License.
 */
 
 #pragma once
+
+#include <optional>
+#include <unordered_map>
+#include <string_view>
+
 #include <json/json.h>
 
 #ifndef VISIBILITY_PRIVATE
@@ -28,10 +34,11 @@ limitations under the License.
 #include "scap.h"
 #include "gen_filter.h"
 #include "settings.h"
+#include "sinsp_exception.h"
 
 typedef class sinsp sinsp;
 typedef class sinsp_threadinfo sinsp_threadinfo;
-
+class sinsp_evt;
 
 namespace test_helpers {
 	class event_builder;
@@ -85,24 +92,85 @@ public:
 	const struct ppm_event_info* m_event_info; ///< List of events supported by the capture and analysis subsystems. Each entry fully documents an event and its parameters.
 };
 
+template<class T> inline T get_event_param_as(const class sinsp_evt_param& param);
+
 /*!
   \brief Event parameter wrapper.
-  This class describes a raw event coming from the driver.
+  This class describes an event parameter coming from the driver.
 */
 class SINSP_PUBLIC sinsp_evt_param
 {
 public:
-	char* m_val;	///< Pointer to the event parameter data.
+	const sinsp_evt *m_evt; ///< Pointer to the event that contains this param
+	uint32_t m_idx; ///< Index of the parameter within the event
+
+	const char* m_val;	///< Pointer to the event parameter data.
 	uint32_t m_len; ///< Length of the parameter pointed by m_val.
-private:
-	inline void init(char* valptr, uint32_t len)
+
+	sinsp_evt_param(const sinsp_evt *evt, uint32_t idx, const char *val, uint32_t len):
+		m_evt(evt), m_idx(idx), m_val(val), m_len(len) {}
+
+	/*!
+	  \brief Interpret the parameter as a specific type, like:
+	  	- Fixed size values (uint32_t, int8_t ..., e.g. param->as<uint32_t>())
+		- String-like types (NUL-terminated strings) with std::string_view (e.g. param->as<std::string_view>())
+		  that can be used to instantiate an std::string and can also be accessed with .data() to get a pointer to a NUL-terminated string
+	*/
+	template<class T>
+	inline T as() const
 	{
-		m_val = valptr;
-		m_len = len;
+		return get_event_param_as<T>(*this);
 	}
 
-	friend class sinsp_evt;
+	const struct ppm_param_info* get_info() const;
+
+	// Throws a sinsp_exception detailing why the requested_len is incorrect.
+	// This is only meant to be called by get_event_param_as. This way, this function will not be inlined
+	// while get_event_param_as will be inlined.
+	[[gnu::cold]]
+	void throw_invalid_len_error(size_t requested_len) const;
 };
+
+/*!
+  \brief Get the value of a parameter, interpreted with the type specified in the template argument.
+  \param param The parameter.
+*/
+template<class T>
+inline T get_event_param_as(const sinsp_evt_param& param)
+{
+	T ret;
+
+	if (param.m_len != sizeof(T))
+	{
+		// By moving this error string building operation to a separate function
+		// the compiler is more likely to inline this entire function.
+		param.throw_invalid_len_error(sizeof(T));
+	}
+
+	memcpy(&ret, param.m_val, sizeof(T));
+
+	return ret;
+}
+
+template<>
+inline std::string_view get_event_param_as<std::string_view>(const sinsp_evt_param& param)
+{
+	if (param.m_len == 0)
+	{
+		return {};
+	}
+
+	size_t string_len = strnlen(param.m_val, param.m_len);
+	// We expect the parameter to be exactly one null-terminated string
+	if (param.m_len != string_len + 1)
+	{
+		// By moving this error string building operation to a separate function
+		// the compiler is more likely to inline this entire function.
+		param.throw_invalid_len_error(string_len + 1);
+	}
+
+	return {param.m_val, string_len};
+}
 
 /*!
   \brief Event class.
@@ -162,7 +230,7 @@ public:
 
 	sinsp_evt();
 	sinsp_evt(sinsp* inspector);
-	~sinsp_evt();
+	virtual ~sinsp_evt();
 
 	/*!
 	  \brief Set the inspector.
@@ -178,6 +246,14 @@ public:
 	inline uint64_t get_num() const
 	{
 		return m_evtnum;
+	}
+
+	/*!
+	  \brief Set the number of this event.
+	*/
+	inline void set_num(uint64_t evtnum)
+	{
+		m_evtnum = evtnum;
 	}
 
 	/*!
@@ -216,6 +292,14 @@ public:
 	inline const char* get_source_name() const
 	{
 		return m_source_name;
+	}
+
+	/*!
+	  \brief Get the event info
+	*/
+	inline const ppm_event_info* get_info() const
+	{
+		return m_info;
 	}
 
 	/*!
@@ -332,18 +416,18 @@ public:
 	const struct ppm_param_info* get_param_info(uint32_t id);
 
 	/*!
-	  \brief Get a parameter in raw format.
+	  \brief Get a parameter in raw format by position.
 
 	  \param id The parameter number.
 	*/
-	sinsp_evt_param* get_param(uint32_t id);
+	const sinsp_evt_param* get_param(uint32_t id);
 
 	/*!
-	  \brief Get a parameter in raw format.
+	  \brief Get a parameter in raw format by name.
 
 	  \param name The parameter name.
 	*/
-	const sinsp_evt_param* get_param_value_raw(const char* name);
+	const sinsp_evt_param* get_param_by_name(const char* name);
 
 	/*!
 	  \brief Get a parameter as a C++ string.
@@ -416,7 +500,6 @@ private:
 	std::string get_base_dir(uint32_t id, sinsp_threadinfo *tinfo);
 
 	const char* get_param_as_str(uint32_t id, OUT const char** resolved_str, param_fmt fmt = PF_NORMAL);
-	Json::Value get_param_as_json(uint32_t id, OUT const char** resolved_str, param_fmt fmt = PF_NORMAL);
 
 	const char* get_param_value_str(const char* name, OUT const char** resolved_str, param_fmt fmt = PF_NORMAL);
 
@@ -475,10 +558,20 @@ private:
 		m_info = ppm_event;
 		m_errorcode = errorcode;
 	}
+
+	static std::unique_ptr<sinsp_evt> from_scap_evt(
+		std::unique_ptr<uint8_t, std::default_delete<uint8_t[]>> scap_event)
+	{
+		auto ret = std::make_unique<sinsp_evt>();
+		auto evdata = scap_event.release();
+		ret->init(evdata, 0);
+		ret->m_pevt_storage = (char*)evdata;
+		return ret;
+	}
+
 	inline void load_params()
 	{
 		uint32_t j;
-		sinsp_evt_param par;
 		struct scap_sized_buffer params[PPM_MAX_EVENT_PARAMS];
 
 		m_params.clear();
@@ -549,23 +642,28 @@ private:
 				params[j].size = 5;
 			}
 
-			par.init((char*)params[j].buf, (int)params[j].size);
-			m_params.push_back(par);
+			m_params.emplace_back(this, j, static_cast<const char*>(params[j].buf), params[j].size);
 		}
 	}
 	std::string get_param_value_str(uint32_t id, bool resolved);
 	std::string get_param_value_str(const char* name, bool resolved = true);
 	char* render_fd(int64_t fd, const char** resolved_str, sinsp_evt::param_fmt fmt);
 	int render_fd_json(Json::Value *ret, int64_t fd, const char** resolved_str, sinsp_evt::param_fmt fmt);
-	uint32_t get_dump_flags();
+	inline uint32_t get_dump_flags() const { return m_dump_flags; }
 	static bool clone_event(sinsp_evt& dest, const sinsp_evt& src);
+	int32_t get_errorcode() { return m_errorcode; }
+
+	// Save important values from the provided enter event. They
+	// are accessible from get_enter_evt_param().
+	void save_enter_event_params(sinsp_evt* enter_evt);
+	std::optional<std::reference_wrapper<std::string>> get_enter_evt_param(const std::string& param);
 
 VISIBILITY_PRIVATE
 	enum flags
 	{
 		SINSP_EF_NONE = 0,
 		SINSP_EF_PARAMS_LOADED = 1,
-		SINSP_EF_IS_TRACER = (1 << 1),
+		// SINSP_EF_IS_TRACER = (1 << 1), // note: deprecated
 	};
 
 	sinsp* m_inspector;
@@ -575,6 +673,7 @@ VISIBILITY_PRIVATE
 	uint16_t m_cpuid;
 	uint64_t m_evtnum;
 	uint32_t m_flags;
+	uint32_t m_dump_flags;
 	bool m_params_loaded;
 	const struct ppm_event_info* m_info;
 	std::vector<sinsp_evt_param> m_params;
@@ -599,6 +698,9 @@ VISIBILITY_PRIVATE
 	const struct ppm_event_info* m_event_info_table;
 
 	std::shared_ptr<sinsp_fdinfo_t> m_fdinfo_ref;
+	// For some exit events, the "path" argument from the
+	// corresponding enter event is stored here.
+	std::unordered_map<std::string, std::string> m_enter_path_param;
 
 	size_t m_source_idx;
 	const char* m_source_name;
@@ -611,7 +713,6 @@ VISIBILITY_PRIVATE
 	friend class sinsp_filter_check_event;
 	friend class sinsp_filter_check_thread;
 	friend class sinsp_dumper;
-	friend class sinsp_analyzer_fd_listener;
 	friend class sinsp_analyzer_parsers;
 	friend class lua_cbacks;
 	friend class sinsp_container_manager;

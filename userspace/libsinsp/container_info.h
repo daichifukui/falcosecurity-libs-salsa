@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -37,8 +38,6 @@ template<> struct hash<sinsp_container_type> {
 	}
 };
 }
-
-class sinsp_threadinfo;
 
 // Docker and CRI-compatible runtimes are very similar
 static inline bool is_docker_compatible(sinsp_container_type t)
@@ -352,7 +351,7 @@ public:
 	int64_t m_created_time;
 
 	/**
-	 * The max container label length value. This is static because it is 
+	 * The max container label length value. This is static because it is
 	 * universal across all instances and needs to be set once only.
 	 */
 	static uint32_t m_container_label_max_length;

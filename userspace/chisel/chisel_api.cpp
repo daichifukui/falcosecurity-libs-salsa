@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -29,7 +30,7 @@ limitations under the License.
 #endif
 #include <json/json.h>
 
-#include "strlcpy.h"
+#include "strl.h"
 #include "sinsp.h"
 #include "sinsp_int.h"
 #include "chisel.h"
@@ -44,6 +45,7 @@ limitations under the License.
 
 #ifdef HAS_LUA_CHISELS
 extern "C" {
+#define LUA_COMPAT_ALL
 #include "lua.h"
 #include "lualib.h"
 #include "lauxlib.h"
@@ -53,9 +55,13 @@ extern "C" {
 using namespace std;
 
 extern vector<chiseldir_info>* g_chisel_dirs;
-extern sinsp_filter_check_list g_filterlist;
 extern sinsp_evttables g_infotables;
 void lua_stackdump(lua_State *L);
+
+// todo(jasondellaluce): this list is static and prevents chisels from using
+// plugin-defined extraction fields. The right way would be to have a filtercheck
+// list owned by each chisel itself and populate depending on the loaded plugins.
+static sinsp_filter_check_list s_filterlist;
 
 ///////////////////////////////////////////////////////////////////////////////
 // Lua callbacks
@@ -266,9 +272,7 @@ int lua_cbacks::get_type(lua_State *ls)
 		 * we get the ppm_sc from the event (first param) and we consider
 		 * the syscall name as the event name.
 		 */
-		sinsp_evt_param *parinfo = evt->get_param(0);
-		ASSERT(parinfo->m_len == sizeof(uint16_t));
-		uint16_t ppm_sc = *(uint16_t *)parinfo->m_val;
+		uint16_t ppm_sc = evt->get_param(0)->as<uint16_t>();
 
 		evname = scap_get_ppm_sc_name((ppm_sc_code)ppm_sc);
 	}
@@ -319,7 +323,7 @@ int lua_cbacks::request_field(lua_State *ls)
 		throw sinsp_exception("chisel error");
 	}
 
-	sinsp_filter_check* chk = g_filterlist.new_filter_check_from_fldname(fld,
+	sinsp_filter_check* chk = s_filterlist.new_filter_check_from_fldname(fld,
 		inspector,
 		false);
 
@@ -843,7 +847,7 @@ int lua_cbacks::get_thread_table_int(lua_State *ls, bool include_fds, bool bareb
 			lua_pushnumber(ls, (uint32_t)tinfo.m_group.gid);
 			lua_settable(ls, -3);
 			lua_pushliteral(ls, "nchilds");
-			lua_pushnumber(ls, (uint32_t)tinfo.m_nchilds);
+			lua_pushnumber(ls, (uint32_t)tinfo.get_num_not_leader_threads());
 			lua_settable(ls, -3);
 			lua_pushliteral(ls, "vmsize_kb");
 			lua_pushnumber(ls, (uint32_t)tinfo.m_vmsize_kb);

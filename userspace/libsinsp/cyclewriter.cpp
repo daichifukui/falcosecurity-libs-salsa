@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -121,7 +122,7 @@ cycle_writer::conclusion cycle_writer::consider(sinsp_evt* evt, uint64_t written
 		}
 	}
 
-	if(m_rollover_mb > 0 && written_bytes > m_rollover_mb)
+	if(m_rollover_mb > 0 && written_bytes > (uint64_t)m_rollover_mb)
 	{
 		m_last_reason = "Maximum File Size Reached";
 		return next_file();

@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -22,16 +23,13 @@ limitations under the License.
 #include "filter_check_list.h"
 #include "filterchecks.h"
 
-#include "strlcpy.h"
+#include "strl.h"
 
 using namespace std;
 
 ///////////////////////////////////////////////////////////////////////////////
 // sinsp_filter_check_list implementation
 ///////////////////////////////////////////////////////////////////////////////
-filter_check_list::filter_check_list()
-{
-}
 
 filter_check_list::~filter_check_list()
 {
@@ -61,7 +59,7 @@ void filter_check_list::add_filter_check(sinsp_filter_check* filter_check)
 	m_check_list.push_back(filter_check);
 }
 
-void filter_check_list::get_all_fields(vector<const filter_check_info*>& list)
+void filter_check_list::get_all_fields(std::vector<const filter_check_info*>& list)
 {
 	for(auto *chk : m_check_list)
 	{
@@ -69,7 +67,8 @@ void filter_check_list::get_all_fields(vector<const filter_check_info*>& list)
 	}
 }
 
-sinsp_filter_check* filter_check_list::new_filter_check_from_fldname(const string& name,
+/* Craft a new filter check from the field name */
+sinsp_filter_check* filter_check_list::new_filter_check_from_fldname(const std::string& name,
 								     sinsp* inspector,
 								     bool do_exact_check)
 {
@@ -85,7 +84,7 @@ sinsp_filter_check* filter_check_list::new_filter_check_from_fldname(const strin
 			{
 				if((int32_t)name.size() != fldnamelen)
 				{
-					goto field_not_found;
+					break;
 				}
 			}
 
@@ -95,28 +94,12 @@ sinsp_filter_check* filter_check_list::new_filter_check_from_fldname(const strin
 		}
 	}
 
-field_not_found:
-
 	//
 	// If you are implementing a new filter check and this point is reached,
 	// it's very likely that you've forgotten to add your filter to the list in
 	// the constructor
 	//
 	return NULL;
-}
-
-sinsp_filter_check* filter_check_list::new_filter_check_from_another(sinsp_filter_check *chk)
-{
-	sinsp_filter_check *newchk = chk->allocate_new();
-
-	newchk->m_inspector = chk->m_inspector;
-	newchk->m_field_id = chk->m_field_id;
-	newchk->m_field = &chk->m_info.m_fields[chk->m_field_id];
-
-	newchk->m_boolop = chk->m_boolop;
-	newchk->m_cmpop = chk->m_cmpop;
-
-	return newchk;
 }
 
 sinsp_filter_check_list::sinsp_filter_check_list()
@@ -131,18 +114,13 @@ sinsp_filter_check_list::sinsp_filter_check_list()
 	add_filter_check(new sinsp_filter_check_group());
 	add_filter_check(new sinsp_filter_check_container());
 	add_filter_check(new sinsp_filter_check_fd());
+	add_filter_check(new sinsp_filter_check_fspath());
 	add_filter_check(new sinsp_filter_check_syslog());
 	add_filter_check(new sinsp_filter_check_utils());
 	add_filter_check(new sinsp_filter_check_fdlist());
-#if !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
 	add_filter_check(new sinsp_filter_check_k8s());
 	add_filter_check(new sinsp_filter_check_mesos());
-#endif // !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
 	add_filter_check(new sinsp_filter_check_tracer());
 	add_filter_check(new sinsp_filter_check_evtin());
-}
-
-sinsp_filter_check_list::~sinsp_filter_check_list()
-{
 }
 

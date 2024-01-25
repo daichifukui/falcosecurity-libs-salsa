@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2022 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -43,8 +44,6 @@ limitations under the License.
 
 #include "capture_stats_source.h"
 
-#include "tbb/concurrent_queue.h"
-
 #include "sinsp_inet.h"
 #include "sinsp_public.h"
 #include "sinsp_exception.h"
@@ -70,12 +69,11 @@ limitations under the License.
 #include "event.h"
 #include "filter.h"
 #include "dumper.h"
-#include "stats.h"
 #include "ifinfo.h"
 #include "container.h"
 #include "user.h"
 #include "utils.h"
-#include "sinsp_resource_utilization.h"
+#include "stats.h"
 
 #ifndef VISIBILITY_PRIVATE
 // Some code defines VISIBILITY_PRIVATE to nothing to get private access to sinsp
@@ -87,42 +85,26 @@ limitations under the License.
 
 #define ONE_SECOND_IN_NS 1000000000LL
 
-#ifdef _WIN32
-#define NOCURSESUI
-#endif
-
 #include "tuples.h"
 #include "fdinfo.h"
 #include "threadinfo.h"
 #include "ifinfo.h"
 #include "eventformatter.h"
-#include "sinsp_pd_callback_type.h"
 
 #include "include/sinsp_external_processor.h"
 #include "plugin.h"
 #include "gvisor_config.h"
+#include "sinsp_suppress.h"
+#include "mpsc_priority_queue.h"
+
 class sinsp_partial_transaction;
 class sinsp_parser;
 class sinsp_analyzer;
 class sinsp_filter;
 class cycle_writer;
-class sinsp_protodecoder;
-#if !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-class k8s;
-#endif // !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-class sinsp_partial_tracer;
-class mesos;
 class sinsp_plugin;
 class sinsp_plugin_manager;
-
-#if defined(HAS_CAPTURE) && !defined(_WIN32)
-class sinsp_ssl;
-class sinsp_bearer_token;
-template <class T> class socket_data_handler;
-template <class T> class socket_collector;
-class k8s_handler;
-class k8s_api_handler;
-#endif // HAS_CAPTURE
+class sinsp_observer;
 
 std::vector<std::string> sinsp_split(const std::string &s, char delim);
 
@@ -153,18 +135,6 @@ public:
 };
 
 /*!
-  \brief Parameters to configure the download behavior when connected to an
-  orchestrator like Kubernetes or mesos.
-*/
-class metadata_download_params
-{
-public:
-	uint32_t m_data_max_b = K8S_DATA_MAX_B;
-	uint32_t m_data_chunk_wait_us = K8S_DATA_CHUNK_WAIT_US;
-	uint32_t m_data_watch_freq_sec = METADATA_DATA_WATCH_FREQ_SEC;
-};
-
-/*!
   \brief The user agent string to use for any libsinsp connection, can be changed at compile time
 */
 
@@ -177,20 +147,39 @@ public:
 */
 #define DEFAULT_OUTPUT_STR "*%evt.num %evt.time %evt.cpu %proc.name (%thread.tid) %evt.dir %evt.type %evt.args"
 
-//
-// Internal stuff for meta event management
-//
-typedef void (*meta_event_callback)(sinsp*, void* data);
-class sinsp_proc_metainfo
+/*!
+  \brief Sinsp possible modes
+*/
+typedef enum
 {
-public:
-	sinsp_evt m_pievt;
-	scap_evt* m_piscapevt;
-	uint64_t* m_piscapevt_vals;
-	uint64_t m_n_procinfo_evts;
-	int64_t m_cur_procinfo_evt;
-	ppm_proclist_info* m_pli;
-};
+	/*!
+		 * Default value that mostly exists so that sinsp can have a valid value
+		 * before it is initialized.
+	 */
+	SINSP_MODE_NONE = 0,
+	/*!
+		 * Read system call data from a capture file.
+	 */
+	SINSP_MODE_CAPTURE,
+	/*!
+		 * Read system call data from the underlying operating system.
+	 */
+	SINSP_MODE_LIVE,
+	/*!
+		 * Do not read system call data. If next is called, a dummy event is
+		 * returned.
+	 */
+	SINSP_MODE_NODRIVER,
+	/*!
+		 * Do not read system call data. Events come from the configured input plugin.
+	 */
+	SINSP_MODE_PLUGIN,
+	/*!
+		 * Read system call and event data from the test event generator.
+		 * Do not attempt to query the underlying system.
+	 */
+	SINSP_MODE_TEST,
+} sinsp_mode_t;
 
 /** @defgroup inspector Main library
  @{
@@ -208,33 +197,34 @@ class SINSP_PUBLIC sinsp : public capture_stats_source
 {
 public:
 	typedef std::shared_ptr<sinsp> ptr;
-	typedef std::set<std::string> k8s_ext_list_t;
-	typedef std::shared_ptr<k8s_ext_list_t> k8s_ext_list_ptr_t;
 
 	sinsp(bool static_container = false,
 		  const std::string &static_id = "",
 		  const std::string &static_name = "",
 		  const std::string &static_image = "");
 
-	~sinsp() override;
+	virtual ~sinsp() override;
 
 
 	/* Wrappers to open a specific engine. */
 	virtual void open_kmod(unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest = {});
 	virtual void open_bpf(const std::string &bpf_path, unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest = {});
-	virtual void open_udig();
 	virtual void open_nodriver(bool full_proc_scan = false);
 	virtual void open_savefile(const std::string &filename, int fd = 0);
-	virtual void open_plugin(const std::string &plugin_name, const std::string &plugin_open_params);
-	virtual void open_gvisor(const std::string &config_path, const std::string &root_path, bool no_events = false);
+	virtual void open_plugin(const std::string& plugin_name, const std::string& plugin_open_params,
+				 sinsp_mode_t mode = SINSP_MODE_PLUGIN);
+	virtual void open_gvisor(const std::string &config_path, const std::string &root_path, bool no_events = false, int epoll_timeout = -1);
 	/*[EXPERIMENTAL] This API could change between releases, we are trying to find the right configuration to deploy the modern bpf probe:
 	 * `cpus_for_each_buffer` and `online_only` are the 2 experimental params. The first one allows associating more than one CPU to a single ring buffer.
 	 * The last one allows allocating ring buffers only for online CPUs and not for all system-available CPUs.
 	 */
 	virtual void open_modern_bpf(unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM, uint16_t cpus_for_each_buffer = DEFAULT_CPU_FOR_EACH_BUFFER, bool online_only = true, const libsinsp::events::set<ppm_sc_code> &ppm_sc_of_interest = {});
-	virtual void open_test_input(scap_test_input_data *data);
+	virtual void open_test_input(scap_test_input_data* data, sinsp_mode_t mode = SINSP_MODE_TEST);
 
-	scap_open_args factory_open_args(const char* engine_name, scap_mode_t scap_mode);
+	void fseek(uint64_t filepos)
+	{
+		scap_fseek(m_h, filepos);
+	}
 
 	std::string generate_gvisor_config(std::string socket_path);
 
@@ -429,6 +419,11 @@ public:
 	 */
 	void set_proc_scan_log_interval_ms(uint64_t val);
 
+	/*!
+	 * \brief enabling sinsp state counters on the hot path via initializing the respective smart pointer.
+	 */
+	void set_sinsp_stats_v2_enabled();
+
 
 	/*!
 	  \brief Start writing the captured events to file.
@@ -463,12 +458,6 @@ public:
 	void autodump_stop();
 
 	/*!
-	  \brief Populate the given vector with the full list of filter check fields
-	   that this version of the library supports.
-	*/
-	static void get_filtercheck_fields_info(std::vector<const filter_check_info*>& list);
-
-	/*!
 	  \brief Returns a new instance of a filtercheck supporting fields for
 	  a generic event source (e.g. evt.num, evt.time, evt.pluginname...)
 	*/
@@ -500,6 +489,13 @@ public:
 	scap_stats_v2* get_sinsp_stats_v2_buffer();
 
 	/*!
+	  \brief Return sinsp stats v2 containing continually updated counters around thread and fd state tables.
+
+	  \note sinsp stats may be refactored near-term.
+	*/
+	std::shared_ptr<sinsp_stats_v2> get_sinsp_stats_v2();
+
+	/*!
 	  \brief Look up a thread given its tid and return its information,
 	   and optionally go dig into proc if the thread is not in the thread table.
 
@@ -529,6 +525,12 @@ public:
 	void get_capture_stats(scap_stats* stats) const override;
 
 	/*!
+	  \brief Print a log with statistics about the currently
+	   open capture. Use the severity specified as the first parameter.
+	*/
+	void print_capture_stats(sinsp_logger::severity sev) const override;
+
+	/*!
 	  \brief Get engine statistics (including counters and `bpftool prog show` like stats).
 
 	  \note sinsp stats may be refactored near-term.
@@ -536,11 +538,6 @@ public:
 	  \return Pointer to a \ref scap_stats_v2 structure filled with the statistics.
 	*/
 	const struct scap_stats_v2* get_capture_stats_v2(uint32_t flags, uint32_t* nstats, int32_t* rc) const override;
-
-
-#ifdef GATHER_INTERNAL_STATS
-	sinsp_stats get_stats();
-#endif
 
 	libsinsp::event_processor* m_external_event_processor;
 
@@ -586,7 +583,7 @@ public:
 
 	  \return Pointer to the interface list manager.
 	*/
-	sinsp_network_interfaces* get_ifaddr_list();
+	const sinsp_network_interfaces& get_ifaddr_list();
 
 	/*!
 	  \brief Set the format used to render event data
@@ -605,7 +602,7 @@ public:
 	*/
 	inline bool is_capture()
 	{
-		return m_mode == SCAP_MODE_CAPTURE;
+		return m_mode == SINSP_MODE_CAPTURE;
 	}
 
 	/*!
@@ -613,7 +610,7 @@ public:
 	*/
 	inline bool is_offline()
 	{
-		return is_capture() || m_mode == SCAP_MODE_TEST;
+		return is_capture() || m_mode == SINSP_MODE_TEST;
 	}
 
 	/*!
@@ -621,7 +618,7 @@ public:
 	*/
 	inline bool is_live()
 	{
-		return m_mode == SCAP_MODE_LIVE;
+		return m_mode == SINSP_MODE_LIVE;
 	}
 
 	/*!
@@ -629,7 +626,7 @@ public:
 	*/
 	inline bool is_nodriver()
 	{
-		return m_mode == SCAP_MODE_NODRIVER;
+		return m_mode == SINSP_MODE_NODRIVER;
 	}
 
 	/*!
@@ -637,7 +634,7 @@ public:
 	*/
 	inline bool is_plugin()
 	{
-		return m_mode == SCAP_MODE_PLUGIN && m_input_plugin != nullptr;
+		return m_mode == SINSP_MODE_PLUGIN && m_input_plugin != nullptr;
 	}
 
 	/*!
@@ -791,20 +788,6 @@ public:
 	}
 
 	/*!
-	  \brief Lets a filter plugin request a protocol decoder.
-
-	  \param the name of the required decoder
-	*/
-	sinsp_protodecoder* require_protodecoder(std::string decoder_name);
-
-	/*!
-	  \brief Lets a filter plugin request a protocol decoder.
-
-	  \param the name of the required decoder
-	*/
-	void protodecoder_register_reset(sinsp_protodecoder* dec);
-
-	/*!
 	  \brief If this is an offline capture, return the name of the file that is
 	   being read, otherwise return an empty string.
 	*/
@@ -842,34 +825,6 @@ public:
 		}
 	}
 
-	/*!
-	  \brief Set the parameters that control metadata fetching from orchestrators
-	  like Kuberneted and mesos.
-	*/
-	void set_metadata_download_params(uint32_t data_max_b,
-		uint32_t data_chunk_wait_us,
-		uint32_t data_watch_freq_sec);
-
-
-#if !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-	void init_k8s_ssl(const std::string *ssl_cert);
-
-	/*!
-	  \brief Initialize the Kubernetes client.
-	  \param api_server Kubernetes API server URI
-	  \param ssl_cert use the provided file name to authenticate with the Kubernetes API server
-	  \param node_name the node name is used as a filter when requesting metadata of pods 
-	  to the API server; if empty, no filter is set
-	*/
-	void init_k8s_client(std::string* api_server, std::string* ssl_cert, std::string *node_name, bool verbose = false);
-	void make_k8s_client();
-	k8s* get_k8s_client() const { return m_k8s_client; }
-	void validate_k8s_node_name();
-
-	void init_mesos_client(std::string* api_server, bool verbose = false);
-	mesos* get_mesos_client() const { return m_mesos_client; }
-#endif // !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-
 	//
 	// Misc internal stuff
 	//
@@ -879,15 +834,6 @@ public:
 	void set_get_procs_cpu_from_driver(bool get_procs_cpu_from_driver)
 	{
 		m_get_procs_cpu_from_driver = get_procs_cpu_from_driver;
-	}
-
-	//
-	// Used by filters to enable app event state tracking, which is disabled
-	// by default for performance reasons
-	//
-	void request_tracer_state_tracking()
-	{
-		m_track_tracers_state = true;
 	}
 
 	sinsp_parser* get_parser();
@@ -922,17 +868,14 @@ public:
 
 	bool setup_cycle_writer(std::string base_file_name, int rollover_mb, int duration_seconds, int file_limit, unsigned long event_limit, bool compress);
 	void import_ipv4_interface(const sinsp_ipv4_ifinfo& ifinfo);
-	void add_meta_event(sinsp_evt *metaevt);
-	void add_meta_event_callback(meta_event_callback cback, void* data);
-	void remove_meta_event_callback();
-	void enable_tracers_capture();
+
 	uint64_t get_bytes_read()
 	{
 		return scap_ftell(m_h);
 	}
 	void refresh_ifaddr_list();
 	void refresh_proc_list() {
-		scap_refresh_proc_table(m_h);
+		scap_refresh_proc_table(get_scap_platform());
 	}
 
 	std::vector<long> get_n_tracepoint_hit();
@@ -944,13 +887,11 @@ public:
 		m_container_manager.set_container_engine_mask(mask);
 	}
 
-#if defined(HAS_CAPTURE) && !defined(_WIN32)
-	static std::shared_ptr<std::string> lookup_cgroup_dir(const std::string& subsys);
-#endif
-
 	// Add comm to the list of comms for which the inspector
 	// should not return events.
 	bool suppress_events_comm(const std::string &comm);
+
+	bool suppress_events_tid(int64_t tid);
 
 	bool check_suppressed(int64_t tid);
 
@@ -991,6 +932,7 @@ public:
 		return m_plugin_manager;
 	}
 
+	void handle_async_event(std::unique_ptr<sinsp_evt> evt);
 	void handle_plugin_async_event(const sinsp_plugin& p, std::unique_ptr<sinsp_evt> evt);
 
 	inline const std::vector<std::string>& event_sources() const
@@ -998,14 +940,36 @@ public:
 		return m_event_sources;
 	}
 
+	inline const std::shared_ptr<libsinsp::state::table_registry>& get_table_registry() const
+	{
+		return m_table_registry;
+	}
+
 	uint64_t get_lastevent_ts() const { return m_lastevent_ts; }
 
 	const std::string& get_host_root() const { return m_host_root; }
 	void set_host_root(const std::string& s) { m_host_root = s; }
 
+	const int32_t& get_quantization_interval() const { return m_quantization_interval; }
+	void set_quantization_interval(const int32_t& v) { m_quantization_interval = v; }
+
+	void set_observer(sinsp_observer* observer) { m_observer = observer; }
+	sinsp_observer* get_observer() const { return m_observer; }
+
+	bool get_track_connection_status();
+	void set_track_connection_status(bool enabled);
+
+	/**
+	 * \brief Get a new timestamp.
+	 * 
+	 * \return The current time in nanoseconds if the last event timestamp is 0,
+	 * otherwise, the last event timestamp.
+	 */
+	uint64_t get_new_ts();
+
 VISIBILITY_PROTECTED
 	bool add_thread(const sinsp_threadinfo *ptinfo);
-	void set_mode(scap_mode_t value)
+	void set_mode(sinsp_mode_t value)
 	{
 		m_mode = value;
 	}
@@ -1018,16 +982,16 @@ private:
 #endif
 
 	void set_input_plugin(const std::string& name, const std::string& params);
-	void open_common(scap_open_args* oargs);
+	void open_common(scap_open_args* oargs, const struct scap_vtable* vtable, struct scap_platform* platform,
+			 sinsp_mode_t mode);
 	void init();
 	void deinit_state();
 	void consume_initialstate_events();
 	bool is_initialstate_event(scap_evt* pevent);
-	void import_thread_table();
 	void import_ifaddr_list();
 	void import_user_list();
-	void add_protodecoders();
-	void remove_thread(int64_t tid, bool force);
+	void remove_thread(int64_t tid);
+	int32_t fetch_next_event(sinsp_evt*& evt);
 
 	//
 	// Note: lookup_only should be used when the query for the thread is made
@@ -1044,25 +1008,10 @@ private:
 	sinsp_threadinfo* find_thread_test(int64_t tid, bool lookup_only);
 	bool remove_inactive_threads();
 
-#if !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-	void k8s_discover_ext();
-	void collect_k8s();
-	void update_k8s_state();
-	void update_mesos_state();
-	bool get_mesos_data();
-#endif // !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-
 	static int64_t get_file_size(const std::string& fname, char *error);
 	static std::string get_error_desc(const std::string& msg = "");
 
 	void restart_capture();
-
-	void fseek(uint64_t filepos)
-	{
-		scap_fseek(m_h, filepos);
-	}
-
-	void add_suppressed_comms(scap_open_args *oargs);
 
 	bool increased_snaplen_port_range_set() const
 	{
@@ -1075,10 +1024,22 @@ private:
 
 	void get_procs_cpu_from_driver(uint64_t ts);
 
+	// regulates the logic behind event timestamp ordering.
+	// returns true if left "comes first" than right, and false otherwise.
+	// UINT64_MAX stands for max time priority -- as early as possible.
+	static inline bool compare_evt_timestamps(uint64_t left, uint64_t right)
+	{
+		return left == static_cast<uint64_t>(-1) || left <= right;
+	}
+
+	struct scap_platform* get_scap_platform();
+
 	scap_t* m_h;
+	struct scap_platform* m_platform {};
+	char m_platform_lasterr[SCAP_LASTERR_SIZE];
 	uint64_t m_nevts;
 	int64_t m_filesize;
-	scap_mode_t m_mode = SCAP_MODE_NONE;
+	sinsp_mode_t m_mode = SINSP_MODE_NONE;
 
 	// If non-zero, reading from this fd and m_input_filename contains "fd
 	// <m_input_fd>". Otherwise, reading from m_input_filename.
@@ -1104,16 +1065,18 @@ private:
 	bool m_is_dumping;
 	const scap_machine_info* m_machine_info;
 	const scap_agent_info* m_agent_info;
-	scap_stats_v2 m_sinsp_stats_v2[SINSP_MAX_RESOURCE_UTILIZATION];
+	std::shared_ptr<sinsp_stats_v2> m_sinsp_stats_v2;
+	scap_stats_v2 m_sinsp_stats_v2_buffer[SINSP_MAX_STATS_V2];
 	uint32_t m_num_cpus;
-	bool m_is_tracers_capture_enabled;
 	bool m_flush_memory_dump;
 	bool m_large_envs_enabled;
 	scap_test_input_data *m_test_input_data = nullptr;
 
-	sinsp_network_interfaces* m_network_interfaces;
+	sinsp_network_interfaces m_network_interfaces {};
 
 	std::string m_host_root;
+
+	int32_t m_quantization_interval = -1;
 
 public:
 	sinsp_thread_manager* m_thread_manager;
@@ -1121,49 +1084,6 @@ public:
 	sinsp_container_manager m_container_manager;
 
 	sinsp_usergroup_manager m_usergroup_manager;
-
-	metadata_download_params m_metadata_download_params;
-
-	//
-	// Kubernetes
-	//
-#if !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-	std::string* m_k8s_api_server;
-	std::string* m_k8s_api_cert;
-	std::string* m_k8s_node_name;
-	bool m_k8s_node_name_validated = false;
-#ifdef HAS_CAPTURE
-	std::shared_ptr<sinsp_ssl> m_k8s_ssl;
-	std::shared_ptr<sinsp_bearer_token> m_k8s_bt;
-	std::unique_ptr<k8s_api_handler> m_k8s_api_handler;
-	std::shared_ptr<socket_collector<socket_data_handler<k8s_handler>>> m_k8s_collector;
-	bool m_k8s_api_detected = false;
-	std::unique_ptr<k8s_api_handler> m_k8s_ext_handler;
-	k8s_ext_list_ptr_t m_ext_list_ptr;
-	k8s_ext_list_t m_k8s_allowed_ext = {
-		// "daemonsets", // not enabled by default because not fully implemented (no state/cache, no filters) 
-		"deployments",
-		"replicasets"
-	};
-	bool m_k8s_ext_detect_done = false;
-#endif // HAS_CAPTURE
-	k8s* m_k8s_client;
-	uint64_t m_k8s_last_watch_time_ns;
-#endif // !defined(CYGWING_AGENT) && !defined(MINIMAL_BUILD)
-
-	//
-	// Mesos/Marathon
-	//
-	std::string m_mesos_api_server;
-	std::vector<std::string> m_marathon_api_server;
-	mesos* m_mesos_client;
-	uint64_t m_mesos_last_watch_time_ns;
-
-	//
-	// True when ran with -v.
-	// Used by mesos and k8s objects.
-	//
-	bool m_verbose_json = false;
 
 	//
 	// True if the command line argument is set to show container information
@@ -1176,15 +1096,7 @@ public:
 	std::string m_filterstring;
 	std::shared_ptr<libsinsp::filter::ast::expr> m_internal_flt_ast;
 
-	//
-	// Internal stats
-	//
-#ifdef GATHER_INTERNAL_STATS
-	sinsp_stats m_stats;
-#endif
-#ifdef HAS_ANALYZER
 	std::vector<uint64_t> m_tid_collisions;
-#endif
 
 	//
 	// Saved snaplen
@@ -1231,31 +1143,10 @@ public:
 	cycle_writer* m_cycle_writer;
 	bool m_write_cycling;
 
-#ifdef SIMULATE_DROP_MODE
 	//
 	// Some dropping infrastructure
 	//
 	bool m_isdropping;
-#endif
-
-	//
-	// App events
-	//
-	bool m_track_tracers_state;
-	std::list<sinsp_partial_tracer*> m_partial_tracers_list;
-	simple_lifo_queue<sinsp_partial_tracer>* m_partial_tracers_pool;
-
-	//
-	// Protocol decoding state
-	//
-	std::vector<sinsp_protodecoder*> m_decoders_reset_list;
-
-	//
-	// meta event management for other sources like k8s, mesos.
-	//
-	sinsp_evt* m_metaevt;
-	meta_event_callback m_meta_event_callback;
-	void* m_meta_event_callback_data;
 
 	// A queue of pending internal state events:
 	// * 	container events. Written from async
@@ -1264,24 +1155,90 @@ public:
 	// *	user added/removed events
 	// * 	group added/removed events
 	// *    async events produced by sinsp or plugins
-	tbb::concurrent_queue<std::shared_ptr<sinsp_evt>> m_pending_state_evts;
+
+	// m_injected_evts comparator
+	using sinsp_evt_ptr = std::unique_ptr<sinsp_evt>;
+	struct state_evts_less
+	{
+		bool operator()(const sinsp_evt& l, const sinsp_evt& r)
+		{
+			// order events in reverse-order as the lowest timestamp
+			// has the highest priority
+			return !compare_evt_timestamps(l.get_ts(), r.get_ts());
+		}
+	};
+
+	// priority queue to hold injected events
+	mpsc_priority_queue<sinsp_evt_ptr, state_evts_less> m_async_events_queue;
+
+	// predicate struct for checking the head of the async events queue.
+	// keeping a struct in the internal state makes sure that we don't do
+	// any extra allocation by creating a lambda and its closure
+	struct
+	{
+		uint64_t ts{0};
+
+		bool operator()(const sinsp_evt& evt) const
+		{
+			return compare_evt_timestamps(evt.m_pevt->ts, ts);
+		};
+	} m_async_events_checker;
 
 	// Holds an event dequeued from the above queue
-	std::shared_ptr<sinsp_evt> m_state_evt;
+	sinsp_evt_ptr m_async_evt;
+
+	// temp storage for scap_next
+	// stores top scap_evt while qualified events from m_async_events_queue are being processed
+	struct
+	{
+		inline auto next(scap_t* h)
+		{
+			auto res = scap_next(h, &m_pevt, &m_cpuid, &m_dump_flags);
+			if (res != SCAP_SUCCESS)
+			{
+				clear();
+			}
+			return res;
+		}
+		inline void move(sinsp_evt * evt)
+		{
+			evt->m_pevt = m_pevt;
+			evt->m_cpuid = m_cpuid;
+			evt->m_dump_flags = m_dump_flags;
+			clear();
+		}
+		inline bool empty() const
+		{
+			return m_pevt == nullptr;
+		}
+		inline void clear()
+		{
+			m_pevt = nullptr;
+			m_cpuid = 0;
+			m_dump_flags = 0;
+		}
+
+		scap_evt* m_pevt{nullptr};
+		uint16_t  m_cpuid{0};
+		uint32_t  m_dump_flags;
+	} m_delayed_scap_evt;
 
 	//
-	// End of second housekeeping
+	// Used for collecting process CPU and res usage info from the kernel
 	//
 	bool m_get_procs_cpu_from_driver;
 	uint64_t m_next_flush_time_ns;
 	uint64_t m_last_procrequest_tod;
-	sinsp_proc_metainfo m_meinfo;
+
+	//
+	// End of second housekeeping
+	//
 	uint64_t m_next_stats_print_time_ns;
 
 	static unsigned int m_num_possible_cpus;
-#if defined(HAS_CAPTURE)
+
 	int64_t m_self_pid;
-#endif
+
 
 	//
 	// /proc scan parameters
@@ -1292,6 +1249,9 @@ public:
 	// Any thread with a comm in this set will not have its events
 	// returned in sinsp::next()
 	std::set<std::string> m_suppressed_comms;
+
+	libsinsp::sinsp_suppress m_suppress;
+
 	//
 	// Internal manager for plugins
 	//
@@ -1323,9 +1283,13 @@ public:
 	// This is related to m_replay_scap_evt, and is used to store the additional cpuid
 	// information of the replayed scap event.
 	uint16_t m_replay_scap_cpuid;
+	uint32_t m_replay_scap_flags;
+
 	//
 	// A registry that managers the state tables of this inspector
 	std::shared_ptr<libsinsp::state::table_registry> m_table_registry;
+
+	sinsp_observer* m_observer{nullptr};
 
 	bool m_inited;
 	static std::atomic<int> instance_count;
@@ -1339,11 +1303,9 @@ public:
 	friend class sinsp_thread_manager;
 	friend class sinsp_container_manager;
 	friend class sinsp_dumper;
-	friend class sinsp_analyzer_fd_listener;
 	friend class sinsp_chisel;
-	friend class sinsp_tracerparser;
 	friend class sinsp_filter_check_event;
-	friend class sinsp_protodecoder;
+	friend class sinsp_filter_check_syslog;
 	friend class lua_cbacks;
 	friend class sinsp_filter_check_container;
 	friend class sinsp_worker;
@@ -1354,7 +1316,6 @@ public:
 	friend class sinsp_filter_check_evtin;
 	friend class sinsp_baseliner;
 	friend class sinsp_memory_dumper;
-	friend class sinsp_network_interfaces;
 	friend class test_helper;
 	friend class sinsp_usergroup_manager;
 

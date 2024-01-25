@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -17,14 +18,13 @@ limitations under the License.
 
 #pragma once
 
-#include <set>
-#include <string>
-#include <vector>
-
-
 #include "filter_check_list.h"
 #include "gen_filter.h"
 #include "filter/parser.h"
+
+#include <set>
+#include <string>
+#include <vector>
 
 /** @defgroup filter Filtering events
  * Filtering infrastructure.
@@ -38,7 +38,7 @@ class SINSP_PUBLIC sinsp_filter : public gen_event_filter
 {
 public:
 	sinsp_filter(sinsp* inspector);
-	~sinsp_filter();
+	virtual ~sinsp_filter() = default;
 
 private:
 	sinsp* m_inspector;
@@ -132,6 +132,7 @@ private:
 	std::shared_ptr<libsinsp::filter::ast::expr> m_internal_flt_ast;
 	const libsinsp::filter::ast::expr* m_flt_ast;
 	std::shared_ptr<gen_event_filter_factory> m_factory;
+	sinsp_filter_check_list m_default_filterlist;
 
 	friend class sinsp_evt_formatter;
 };
@@ -141,14 +142,12 @@ private:
 class sinsp_filter_factory : public gen_event_filter_factory
 {
 public:
-	sinsp_filter_factory(sinsp *inspector, filter_check_list &available_checks=g_filterlist);
+	sinsp_filter_factory(sinsp *inspector, filter_check_list &available_checks);
 
-	virtual ~sinsp_filter_factory();
+	virtual ~sinsp_filter_factory() = default;
 
-	gen_event_filter *new_filter();
-
-	gen_event_filter_check *new_filtercheck(const char *fldname);
-
+	gen_event_filter* new_filter() override;
+	gen_event_filter_check* new_filtercheck(const char* fldname) override;
 	std::list<gen_event_filter_factory::filter_fieldclass_info> get_fields() override;
 
 	// Convienence method to convert a vector of
@@ -162,4 +161,3 @@ protected:
 	sinsp *m_inspector;
 	filter_check_list &m_available_checks;
 };
-

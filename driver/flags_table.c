@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
 /*
 
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 This file is dual licensed under either the MIT or GPL 2. See MIT.txt
 or GPL2.txt for full copies of the license.
@@ -70,6 +71,7 @@ const struct ppm_name_value file_flags[] = {
 	{"O_CLOEXEC", PPM_O_CLOEXEC},
 	{"O_NONE", PPM_O_NONE},
 	{"O_TMPFILE", PPM_O_TMPFILE},
+	{"O_F_CREATED", PPM_O_F_CREATED},
 	{0, 0},
 };
 
@@ -547,6 +549,7 @@ const struct ppm_name_value openat2_flags[] = {
 const struct ppm_name_value execve_flags[] = {
 	{"EXE_WRITABLE", PPM_EXE_WRITABLE},
 	{"EXE_UPPER_LAYER", PPM_EXE_UPPER_LAYER},
+	{"EXE_FROM_MEMFD", PPM_EXE_FROM_MEMFD},
 	{0, 0},
 };
 
@@ -672,3 +675,37 @@ const struct ppm_name_value prctl_options[] = {
 	{"PR_CAP_AMBIENT",PPM_PR_CAP_AMBIENT},
 	{0, 0},
 };
+
+const struct ppm_name_value memfd_create_flags[] = {
+	{"MFD_CLOEXEC",PPM_MFD_CLOEXEC},
+	{"MFD_ALLOW_SEALING",PPM_MFD_ALLOW_SEALING},
+	{"MFD_HUGETLB",PPM_MFD_HUGETLB},
+	{0,0},
+};
+
+const struct ppm_name_value pidfd_open_flags[] = {
+	{"PIDFD_NONBLOCK", PPM_PIDFD_NONBLOCK},
+	{0,0},
+};
+
+const struct ppm_name_value mknod_mode[] = {
+	{"S_IXOTH", PPM_S_IXOTH},
+	{"S_IWOTH", PPM_S_IWOTH},
+	{"S_IROTH", PPM_S_IROTH},
+	{"S_IXGRP", PPM_S_IXGRP},
+	{"S_IWGRP", PPM_S_IWGRP},
+	{"S_IRGRP", PPM_S_IRGRP},
+	{"S_IXUSR", PPM_S_IXUSR},
+	{"S_IWUSR", PPM_S_IWUSR},
+	{"S_IRUSR", PPM_S_IRUSR},
+	{"S_ISVTX", PPM_S_ISVTX},
+	{"S_ISGID", PPM_S_ISGID},
+	{"S_ISUID", PPM_S_ISUID},
+	{"S_IFREG", PPM_S_IFREG},
+	{"S_IFCHR", PPM_S_IFCHR},
+	{"S_IFBLK", PPM_S_IFBLK},
+	{"S_IFIFO", PPM_S_IFIFO},
+	{"S_IFSOCK", PPM_S_IFSOCK},
+	{0, 0},
+};
+

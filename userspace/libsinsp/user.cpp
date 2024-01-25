@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2022 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -21,7 +22,7 @@ limitations under the License.
 #include "utils.h"
 #include "logger.h"
 #include "sinsp.h"
-#include "strlcpy.h"
+#include "strl.h"
 #include <sys/types.h>
 
 #ifdef HAVE_PWD_H
@@ -37,7 +38,7 @@ limitations under the License.
 // See fgetpwent() / fgetgrent() feature test macros:
 // https://man7.org/linux/man-pages/man3/fgetpwent.3.html
 // https://man7.org/linux/man-pages/man3/fgetgrent.3.html
-#if defined _DEFAULT_SOURCE || defined _SVID_SOURCE
+#if defined(MUSL_OPTIMIZED) || defined(_DEFAULT_SOURCE) || defined(_SVID_SOURCE)
 #define HAVE_FGET__ENT
 #endif
 
@@ -121,7 +122,7 @@ sinsp_usergroup_manager::sinsp_usergroup_manager(sinsp* inspector)
 	, m_last_flush_time_ns(0)
 	, m_inspector(inspector)
 	, m_host_root(m_inspector->get_host_root())
-#if defined(HAVE_PWD_H) || defined(HAVE_GRP_H)
+#if defined(__linux__) && (defined(HAVE_PWD_H) || defined(HAVE_GRP_H))
 	, m_ns_helper(new libsinsp::procfs_utils::ns_helper(m_host_root))
 #else
 	, m_ns_helper(nullptr)
@@ -135,7 +136,7 @@ sinsp_usergroup_manager::sinsp_usergroup_manager(sinsp* inspector)
 
 sinsp_usergroup_manager::~sinsp_usergroup_manager()
 {
-#if defined(HAVE_PWD_H) || defined(HAVE_GRP_H)
+#if defined(__linux__) && (defined(HAVE_PWD_H) || defined(HAVE_GRP_H))
 	delete m_ns_helper;
 #endif
 }
@@ -161,6 +162,7 @@ void sinsp_usergroup_manager::dump_users_groups(sinsp_dumper& dumper) {
 		for (const auto &user: usrlist) {
 			sinsp_evt evt;
 			if (user_to_sinsp_event(&user.second, &evt, container_id, PPME_USER_ADDED_E)) {
+				evt.m_pevt->ts = m_inspector->get_new_ts();
 				dumper.dump(&evt);
 			}
 		}
@@ -172,6 +174,7 @@ void sinsp_usergroup_manager::dump_users_groups(sinsp_dumper& dumper) {
 		for (const auto &group: grplist) {
 			sinsp_evt evt;
 			if (group_to_sinsp_event(&group.second, &evt, container_id, PPME_GROUP_ADDED_E)) {
+				evt.m_pevt->ts = m_inspector->get_new_ts();
 				dumper.dump(&evt);
 			}
 		}
@@ -350,7 +353,7 @@ scap_userinfo *sinsp_usergroup_manager::add_container_user(const std::string &co
 
 	scap_userinfo *retval{nullptr};
 
-#if defined HAVE_PWD_H && defined HAVE_FGET__ENT
+#if defined(__linux__) && defined HAVE_PWD_H && defined HAVE_FGET__ENT
 	if(!m_ns_helper->in_own_ns_mnt(pid))
 	{
 		return retval;
@@ -470,7 +473,7 @@ scap_groupinfo *sinsp_usergroup_manager::add_container_group(const std::string &
 
 	scap_groupinfo *retval{nullptr};
 
-#if defined HAVE_GRP_H && defined HAVE_FGET__ENT
+#if defined(__linux__) && defined HAVE_GRP_H && defined HAVE_FGET__ENT
 	if(!m_ns_helper->in_own_ns_mnt(pid))
 	{
 		return retval;
@@ -592,17 +595,7 @@ bool sinsp_usergroup_manager::user_to_sinsp_event(const scap_userinfo *user, sin
 
 	scap_evt* scapevt = evt->m_pevt;
 
-	if(m_inspector->m_lastevent_ts == 0)
-	{
-		// This can happen at startup when containers are
-		// being created as a part of the initial process
-		// scan.
-		scapevt->ts = sinsp_utils::get_current_time_ns();
-	}
-	else
-	{
-		scapevt->ts = m_inspector->m_lastevent_ts;
-	}
+	scapevt->ts = (uint64_t) - 1;
 	scapevt->tid = -1;
 	scapevt->len = (uint32_t)totlen;
 	scapevt->type = ev_type;
@@ -652,17 +645,7 @@ bool sinsp_usergroup_manager::group_to_sinsp_event(const scap_groupinfo *group, 
 
 	scap_evt* scapevt = evt->m_pevt;
 
-	if(m_inspector->m_lastevent_ts == 0)
-	{
-		// This can happen at startup when containers are
-		// being created as a part of the initial process
-		// scan.
-		scapevt->ts = sinsp_utils::get_current_time_ns();
-	}
-	else
-	{
-		scapevt->ts = m_inspector->m_lastevent_ts;
-	}
+	scapevt->ts = (uint64_t) - 1;
 	scapevt->tid = -1;
 	scapevt->len = (uint32_t)totlen;
 	scapevt->type = ev_type;
@@ -692,24 +675,22 @@ void sinsp_usergroup_manager::notify_user_changed(const scap_userinfo *user, con
 		return;
 	}
 
-	auto *evt = new sinsp_evt();
+	std::unique_ptr<sinsp_evt> evt(new sinsp_evt());
 
 	if (added)
 	{
-		user_to_sinsp_event(user, evt, container_id, PPME_USER_ADDED_E);
+		user_to_sinsp_event(user, evt.get(), container_id, PPME_USER_ADDED_E);
 	}
 	else
 	{
-		user_to_sinsp_event(user, evt, container_id, PPME_USER_DELETED_E);
+		user_to_sinsp_event(user, evt.get(), container_id, PPME_USER_DELETED_E);
 	}
 
 	g_logger.format(sinsp_logger::SEV_DEBUG,
 			"notify_user_changed (%d): USER event, queuing to inspector",
 			user->uid);
 
-	std::shared_ptr<sinsp_evt> cevt(evt);
-
-	m_inspector->m_pending_state_evts.push(cevt);
+	m_inspector->handle_async_event(std::move(evt));
 }
 
 void sinsp_usergroup_manager::notify_group_changed(const scap_groupinfo *group, const string &container_id, bool added)
@@ -719,21 +700,19 @@ void sinsp_usergroup_manager::notify_group_changed(const scap_groupinfo *group, 
 		return;
 	}
 
-	auto *evt = new sinsp_evt();
+	std::unique_ptr<sinsp_evt> evt(new sinsp_evt());
 	if (added)
 	{
-		group_to_sinsp_event(group, evt, container_id, PPME_GROUP_ADDED_E);
+		group_to_sinsp_event(group, evt.get(), container_id, PPME_GROUP_ADDED_E);
 	}
 	else
 	{
-		group_to_sinsp_event(group, evt, container_id, PPME_GROUP_DELETED_E);
+		group_to_sinsp_event(group, evt.get(), container_id, PPME_GROUP_DELETED_E);
 	}
 
 	g_logger.format(sinsp_logger::SEV_DEBUG,
 			"notify_group_changed (%d): GROUP event, queuing to inspector",
 			group->gid);
 
-	std::shared_ptr<sinsp_evt> cevt(evt);
-
-	m_inspector->m_pending_state_evts.push(cevt);
+	m_inspector->handle_async_event(std::move(evt));
 }

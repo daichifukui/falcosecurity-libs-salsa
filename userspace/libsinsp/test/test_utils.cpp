@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -18,8 +19,21 @@ limitations under the License.
 #include "test_utils.h"
 
 #include <cstring>
+
+#if defined(__linux__)
 #include <linux/un.h>
+#else
+#if !defined(_WIN32)
+#include <sys/un.h>
+# endif //_WIN32
+#ifndef UNIX_PATH_MAX
+#define UNIX_PATH_MAX 108
+#endif
+#endif
+
+#if !defined(_WIN32)
 #include <arpa/inet.h>
+#endif //_WIN32
 #include <stdint.h>
 
 #include "ppm_events_public.h"
@@ -27,6 +41,7 @@ limitations under the License.
 
 namespace test_utils {
 
+#if !defined(_WIN32)
 struct sockaddr_in fill_sockaddr_in(int32_t ipv4_port, const char* ipv4_string)
 {
 	struct sockaddr_in sockaddr;
@@ -46,6 +61,7 @@ struct sockaddr_in6 fill_sockaddr_in6(int32_t ipv6_port, const char* ipv6_string
 	inet_pton(AF_INET6, ipv6_string, &(sockaddr.sin6_addr));
 	return sockaddr;
 }
+#endif //_WIN32
 
 std::string to_null_delimited(const std::vector<std::string> list)
 {
@@ -111,6 +127,7 @@ inline void vecbuf_append(std::vector<uint8_t> &dest, void* src, size_t size)
 	}
 }
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
 std::vector<uint8_t> pack_addr(sockaddr *sa)
 {
 	std::vector<uint8_t> res;
@@ -245,5 +262,6 @@ std::vector<uint8_t> pack_socktuple(sockaddr *src, sockaddr *dest)
 
 	return res;
 }
+#endif //_WIN32 __EMSCRIPTEN__
 
 } // namespace test_utils

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
 Copyright (C) 2023 The Falco Authors.
 
@@ -26,7 +27,7 @@ limitations under the License.
 #include <compat/misc.h>
 #include <compat/bpf.h>
 #include <compat/perf_event.h>
-#include <strlcpy.h>
+#include <strl.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 

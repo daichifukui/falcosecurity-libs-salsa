@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2021 The Falco Authors.
+Copyright (C) 2023 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -16,7 +17,9 @@ limitations under the License.
 */
 
 #pragma once
-#include "sinsp_pd_callback_type.h"
+
+#include "tuples.h"
+
 #include <unordered_map>
 #include <vector>
 
@@ -25,8 +28,6 @@ limitations under the License.
 #else
 #define CANCELED_FD_NUMBER std::numeric_limits<int64_t>::max()
 #endif
-
-class sinsp_protodecoder;
 
 // fd type characters
 #define CHAR_FD_FILE			'f'
@@ -48,6 +49,8 @@ class sinsp_protodecoder;
 #define CHAR_FD_BPF     		'b'
 #define CHAR_FD_USERFAULTFD		'u'
 #define CHAR_FD_IO_URING		'r'
+#define CHAR_FD_MEMFD			'm'
+#define CHAR_FD_PIDFD			'P'
 
 /** @defgroup state State management 
  * A collection of classes to query process and FD state.
@@ -63,13 +66,6 @@ typedef union _sinsp_sockinfo
 	unix_tuple m_unixinfo; ///< The tuple if this a unix socket.
 }sinsp_sockinfo;
 
-class fd_callbacks_info
-{
-public:
-	std::vector<sinsp_protodecoder*> m_write_callbacks;
-	std::vector<sinsp_protodecoder*> m_read_callbacks;
-};
-
 /*!
   \brief File Descriptor information class.
   This class contains the full state for a FD, and a bunch of functions to
@@ -78,7 +74,8 @@ public:
   \note As a library user, you won't need to construct thread objects. Rather,
    you get them by calling \ref sinsp_evt::get_fd_info or 
    \ref sinsp_threadinfo::get_fd.
-*/template<class T>
+*/
+template<class T>
 class SINSP_PUBLIC sinsp_fdinfo
 {
 public:
@@ -90,11 +87,6 @@ public:
 
 	~sinsp_fdinfo()
 	{
-		if(m_callbacks != NULL)
-		{
-			delete m_callbacks;
-		}
-
 		if(m_usrstate != NULL)
 		{
 			delete m_usrstate;
@@ -122,28 +114,14 @@ public:
 		m_dev = other.m_dev;
 		m_mount_id = other.m_mount_id;
 		m_ino = other.m_ino;
+		m_pid = other.m_pid;
 		
 		if(free_state)
 		{
-			if(m_callbacks != NULL)
-			{
-				delete m_callbacks;
-			}
-
 			if(m_usrstate != NULL)
 			{
 				delete m_usrstate;
 			}
-		}
-
-		if(other.m_callbacks != NULL)
-		{
-			m_callbacks = new fd_callbacks_info();
-			*m_callbacks = *other.m_callbacks;
-		}
-		else
-		{
-			m_callbacks = NULL;
 		}
 
 		if(other.m_usrstate != NULL)
@@ -168,7 +146,7 @@ public:
 
 	  Can be on of 'file', 'directory', ipv4', 'ipv6', 'unix', 'pipe', 'event', 'signalfd', 'eventpoll', 'inotify', 'signalfd'.
 	*/
-	char* get_typestring();
+	char* get_typestring() const;
 
 	/*!
 	  \brief Return the fd name, after removing unprintable or invalid characters from it.
@@ -176,9 +154,17 @@ public:
 	std::string tostring_clean();
 
 	/*!
+	  \brief Return true if this is a log device.
+	*/
+	inline bool is_syslog() const
+	{
+		return m_name.find("/dev/log") != std::string::npos;
+	}
+
+	/*!
 	  \brief Returns true if this is a unix socket.
 	*/
-	bool is_unix_socket()
+	inline bool is_unix_socket() const
 	{
 		return m_type == SCAP_FD_UNIX_SOCK;
 	}
@@ -186,7 +172,7 @@ public:
 	/*!
 	  \brief Returns true if this is an IPv4 socket.
 	*/
-	bool is_ipv4_socket()
+	inline bool is_ipv4_socket() const
 	{
 		return m_type == SCAP_FD_IPV4_SOCK;
 	}
@@ -194,7 +180,7 @@ public:
 	/*!
 	  \brief Returns true if this is an IPv4 socket.
 	*/
-	bool is_ipv6_socket()
+	inline bool is_ipv6_socket() const
 	{
 		return m_type == SCAP_FD_IPV6_SOCK;
 	}
@@ -202,7 +188,7 @@ public:
 	/*!
 	  \brief Returns true if this is a UDP socket.
 	*/
-	bool is_udp_socket()
+	inline bool is_udp_socket() const
 	{
 		return m_type == SCAP_FD_IPV4_SOCK && m_sockinfo.m_ipv4info.m_fields.m_l4proto == SCAP_L4_UDP;
 	}
@@ -210,7 +196,7 @@ public:
 	/*!
 	  \brief Returns true if this is a unix TCP.
 	*/
-	bool is_tcp_socket()
+	inline bool is_tcp_socket() const
 	{
 		return m_type == SCAP_FD_IPV4_SOCK && m_sockinfo.m_ipv4info.m_fields.m_l4proto == SCAP_L4_TCP;
 	}
@@ -218,7 +204,7 @@ public:
 	/*!
 	  \brief Returns true if this is a pipe.
 	*/
-	bool is_pipe()
+	inline bool is_pipe() const
 	{
 		return m_type == SCAP_FD_FIFO;
 	}
@@ -226,7 +212,7 @@ public:
 	/*!
 	  \brief Returns true if this is a file.
 	*/
-	bool is_file()
+	inline bool is_file() const
 	{
 		return m_type == SCAP_FD_FILE || m_type == SCAP_FD_FILE_V2;
 	}
@@ -234,9 +220,17 @@ public:
 	/*!
 	  \brief Returns true if this is a directory.
 	*/
-	bool is_directory()
+	inline bool is_directory() const
 	{
 		return m_type == SCAP_FD_DIRECTORY;
+	}
+
+	/*!
+	  \brief Returns true if this is a pidfd, created through pidfd_open.
+	*/
+	inline bool is_pidfd() const
+	{
+		return m_type == SCAP_FD_PIDFD;
 	}
 
 	uint16_t get_serverport()
@@ -277,20 +271,21 @@ public:
 		return m_ino;
 	}
 
+	int64_t get_pid() const
+	{
+		return m_pid;
+	}
+
+	void set_unix_info(uint8_t* packed_data)
+	{
+		m_sockinfo.m_unixinfo.m_fields.m_source = *(uint64_t *)(packed_data + 1);
+		m_sockinfo.m_unixinfo.m_fields.m_dest = *(uint64_t *)(packed_data + 9);
+	}
+
 	/*!
 	  \brief If this is a socket, returns the IP protocol. Otherwise, return SCAP_FD_UNKNOWN.
 	*/
 	scap_l4_proto get_l4proto();
-
-	/*!
-	  \brief Used by protocol decoders to register callbacks related to this FD.
-	*/
-	void register_event_callback(sinsp_pd_callback_type etype, sinsp_protodecoder* dec);
-
-	/*!
-	  \brief Used by protocol decoders to unregister callbacks related to this FD.
-	*/
-	void unregister_event_callback(sinsp_pd_callback_type etype, sinsp_protodecoder* dec);
 
 	/*!
 	  \brief Return true if this FD is a socket server
@@ -349,18 +344,6 @@ public:
 	std::string m_name_raw; // Human readable rendering of this FD. See m_name, only used if fd is a file path. Path is kept "raw" with limited sanitization and without absolute path derivation.
 	std::string m_oldname; // The name of this fd at the beginning of event parsing. Used to detect name changes that result from parsing an event.
 
-	inline bool has_decoder_callbacks()
-	{
-		return (m_callbacks != NULL);
-	}
-
-VISIBILITY_PRIVATE
-
-// Doxygen doesn't understand VISIBILITY_PRIVATE
-#ifdef _DOXYGEN
-private:
-#endif
-
 	/*!
 	  \brief FD flags.
 	*/
@@ -374,9 +357,9 @@ private:
 		FLAGS_CLOSE_IN_PROGRESS = (1 << 4),
 		FLAGS_CLOSE_CANCELED = (1 << 5),
 		FLAGS_IS_SOCKET_PIPE = (1 << 6),
-		FLAGS_IS_TRACER_FILE = (1 << 7),
-		FLAGS_IS_TRACER_FD = (1 << 8),
-		FLAGS_IS_NOT_TRACER_FD = (1 << 9),
+		// FLAGS_IS_TRACER_FILE = (1 << 7), // note: deprecated
+		// FLAGS_IS_TRACER_FD = (1 << 8), // note: deprecated
+		// FLAGS_IS_NOT_TRACER_FD = (1 << 9), // note: deprecated
 		FLAGS_IN_BASELINE_R = (1 << 10),
 		FLAGS_IN_BASELINE_RW = (1 << 11),
 		FLAGS_IN_BASELINE_OTHER = (1 << 12),
@@ -389,7 +372,6 @@ private:
 	void add_filename_raw(const char* rawpath);
 	void add_filename(const char* fullpath);
 
-public:
 	inline bool is_transaction() const
 	{
 		return (m_usrstate != NULL); 
@@ -401,9 +383,6 @@ public:
 	}
 
 
-	
-
-private:
 	inline void set_role_server()
 	{
 		m_flags |= FLAGS_ROLE_SERVER;
@@ -504,20 +483,7 @@ private:
 	uint32_t m_dev;
 	uint32_t m_mount_id;
 	uint64_t m_ino;
-
-	fd_callbacks_info* m_callbacks;
-
-	friend class sinsp;
-	friend class sinsp_parser;
-	friend class sinsp_threadinfo;
-	friend class sinsp_analyzer;
-	friend class sinsp_analyzer_fd_listener;
-	friend class sinsp_fdtable;
-	friend class sinsp_filter_check_fd;
-	friend class sinsp_filter_check_event;
-	friend class lua_cbacks;
-	friend class sinsp_baseliner;
-	friend class protocol_manager;
+	int64_t m_pid; // only if fd is a pidfd
 };
 
 /*@}*/
@@ -530,47 +496,25 @@ class sinsp_fdtable
 public:
 	sinsp_fdtable(sinsp* inspector);
 
-	inline sinsp_fdinfo_t* find(int64_t fd)
-	{
-		std::unordered_map<int64_t, sinsp_fdinfo_t>::iterator fdit;
-
-		//
-		// Try looking up in our simple cache
-		//
-		if(m_last_accessed_fd != -1 && fd == m_last_accessed_fd)
-		{
-	#ifdef GATHER_INTERNAL_STATS
-			m_inspector->m_stats.m_n_cached_fd_lookups++;
-	#endif
-			return m_last_accessed_fdinfo;
-		}
-
-		//
-		// Caching failed, do a real lookup
-		//
-		fdit = m_table.find(fd);
-
-		if(fdit == m_table.end())
-		{
-	#ifdef GATHER_INTERNAL_STATS
-			m_inspector->m_stats.m_n_failed_fd_lookups++;
-	#endif
-			return NULL;
-		}
-		else
-		{
-	#ifdef GATHER_INTERNAL_STATS
-			m_inspector->m_stats.m_n_noncached_fd_lookups++;
-	#endif
-			m_last_accessed_fd = fd;
-			m_last_accessed_fdinfo = &(fdit->second);
-			lookup_device(&(fdit->second), fd);
-			return &(fdit->second);
-		}
-	}
+	sinsp_fdinfo_t* find(int64_t fd);
 	
 	// If the key is already present, overwrite the existing value and return false.
 	sinsp_fdinfo_t* add(int64_t fd, sinsp_fdinfo_t* fdinfo);
+
+	typedef std::function<bool(int64_t, const sinsp_fdinfo_t&)> fdtable_visitor_t;
+
+	bool loop(const fdtable_visitor_t callback) const
+	{
+		for(auto it = m_table.begin(); it != m_table.end(); ++it)
+		{
+			if (!callback(it->first, it->second))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	// If the key is present, returns true, otherwise returns false.
 	void erase(int64_t fd);
 	void clear();

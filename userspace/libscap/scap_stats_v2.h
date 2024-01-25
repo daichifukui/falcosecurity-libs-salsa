@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /*
 Copyright (C) 2023 The Falco Authors.
 
@@ -31,16 +32,12 @@ extern "C" {
 #define STATS_NAME_MAX 512
 
 //
-// machine_info flags
-//
-#define PPM_BPF_STATS_ENABLED (1 << 0)
-
-//
 // scap_stats_v2 flags
 //
 #define PPM_SCAP_STATS_KERNEL_COUNTERS (1 << 0)
 #define PPM_SCAP_STATS_LIBBPF_STATS (1 << 1)
 #define PPM_SCAP_STATS_RESOURCE_UTILIZATION (1 << 2)
+#define PPM_SCAP_STATS_STATE_COUNTERS (1 << 3)
 
 typedef union scap_stats_v2_value {
 	uint32_t u32;

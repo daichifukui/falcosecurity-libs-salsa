@@ -1,3 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/*
+ * Copyright (C) 2023 The Falco Authors.
+ *
+ * This file is dual licensed under either the MIT or GPL 2. See MIT.txt
+ * or GPL2.txt for full copies of the license.
+ */
+
 /* We need this header to keep track of all struct/field/enum changes between kernel versions */
 
 #ifndef __STRUCT_FLAVORS_H__
@@ -16,7 +24,7 @@ struct mm_struct___v6_2
 
 typedef struct
 {
-	u64 val;
+	uint64_t val;
 } kernel_cap_t___v6_3;
 
 /* COS kernels handle audit field differently, see [1]. To support both
@@ -34,6 +42,19 @@ struct audit_task_info {
 
 struct task_struct___cos {
 	struct audit_task_info		*audit;
+};
+
+struct inode___v6_6 {
+	struct timespec64 __i_ctime;
+};
+
+struct inode___v6_7 {
+	struct timespec64 __i_mtime;
+};
+
+struct ovl_entry___before_v6_5
+{
+	long unsigned int flags;
 };
 
 #ifndef BPF_NO_PRESERVE_ACCESS_INDEX
