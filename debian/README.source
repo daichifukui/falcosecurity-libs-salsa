@@ -3,7 +3,4 @@ FALCOSECURITY_LIBS_VERSION in sysdig:
 
   https://github.com/draios/sysdig/blob/dev/cmake/modules/falcosecurity-libs.cmake
 
-I use system dependencies, so the userspace/libsinsp/third-party/jsoncpp/
-directory was removed
-
- -- Dima Kogan <dkogan@debian.org>, Sat, 21 May 2022 01:06:48 -0700
+ -- Dima Kogan <dkogan@debian.org>, Wed, 24 Jan 2024 22:26:48 -0800
