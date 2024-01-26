@@ -1,11 +1,8 @@
-diff --git a/userspace/libsinsp/CMakeLists.txt b/userspace/libsinsp/CMakeLists.txt
-index 518cb71..70eebbe 100644
---- a/userspace/libsinsp/CMakeLists.txt
-+++ b/userspace/libsinsp/CMakeLists.txt
-@@ -184,11 +184,11 @@ endif()
- 
- set_sinsp_target_properties(sinsp)
- 
+Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
++++ falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
+@@ -187,7 +187,7 @@ set_sinsp_target_properties(sinsp)
  target_link_libraries(sinsp
  		PUBLIC scap
  		PRIVATE
@@ -14,4 +11,3 @@ index 518cb71..70eebbe 100644
  			"${JSONCPP_LIB}"
  			"${RE2_LIB}"
  )
- 
