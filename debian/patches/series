@@ -7,3 +7,4 @@ test-suite-uses-32bit-friendly-types.patch
 sinsp-pkgconfig-has-usable-grpc.patch
 unit-test-libsinsp-links-with-jsoncpp.patch
 libsinsp-added-missing-libraries.patch
+libsinsp-removed-libluajit-from-pkgconfig.patch
