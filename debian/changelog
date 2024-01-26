@@ -1,6 +1,6 @@
 falcosecurity-libs (0.14.1-1) unstable; urgency=medium
 
-  * New upstream release (Closes: #1059256, #1057449)
+  * New upstream release (Closes: #1059256, #1057449, #1056157)
 
  -- Dima Kogan <dkogan@debian.org>  Wed, 24 Jan 2024 22:25:38 -0800
 
