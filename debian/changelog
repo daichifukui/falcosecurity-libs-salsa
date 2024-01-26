@@ -1,3 +1,9 @@
+falcosecurity-libs (0.14.1-2) unstable; urgency=medium
+
+  * Fixed build-depends on arm64
+
+ -- Dima Kogan <dkogan@debian.org>  Fri, 26 Jan 2024 09:37:41 -0800
+
 falcosecurity-libs (0.14.1-1) unstable; urgency=medium
 
   * New upstream release (Closes: #1059256, #1057449, #1056157)
