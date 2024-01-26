@@ -2,7 +2,7 @@ diff --git a/userspace/libsinsp/CMakeLists.txt b/userspace/libsinsp/CMakeLists.t
 index 518cb71..70eebbe 100644
 --- a/userspace/libsinsp/CMakeLists.txt
 +++ b/userspace/libsinsp/CMakeLists.txt
-@@ -184,21 +184,21 @@ endif()
+@@ -184,11 +184,11 @@ endif()
  
  set_sinsp_target_properties(sinsp)
  
@@ -15,14 +15,3 @@ index 518cb71..70eebbe 100644
  			"${RE2_LIB}"
  )
  
- set(SINSP_PKGCONFIG_LIBRARIES
- 	scap
- 	"${ZLIB_LIB}"
--	"${CURL_LIBRARIES}"
-+	-lcurl
- 	"${JSONCPP_LIB}"
- 	"${RE2_LIB}"
- )
- 
- if(NOT EMSCRIPTEN)
- 	target_link_libraries(sinsp

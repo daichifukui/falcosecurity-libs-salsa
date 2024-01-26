@@ -1,0 +1,14 @@
+Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
++++ falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
+@@ -190,6 +190,9 @@ target_link_libraries(sinsp
+ 			-lcurl
+ 			"${JSONCPP_LIB}"
+ 			"${RE2_LIB}"
++			-lprotobuf
++			-lluajit-5.1
++			-lgrpc++
+ )
+ 
+ set(SINSP_PKGCONFIG_LIBRARIES
