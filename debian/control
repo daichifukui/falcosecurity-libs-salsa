@@ -3,8 +3,6 @@ Section: libdevel
 Priority: optional
 Maintainer: Dima Kogan <dkogan@debian.org>
 Build-Depends: cmake,
-               rsync,
-               dh-exec,
                debhelper-compat (= 13),
                libvalijson-dev (>= 0.6),
                libb64-dev,
@@ -26,7 +24,8 @@ Build-Depends: cmake,
                libluajit-5.1-dev [i386 amd64 kfreebsd-i386 armel armhf powerpc powerpcspe mips mipsel] | liblua5.1-0-dev,
                libelf-dev,
                libre2-dev,
-               libcap-dev
+               libcap-dev,
+               uthash-dev
 Build-Depends-Indep: dh-sequence-dkms
 Testsuite: autopkgtest-pkg-dkms
 Standards-Version: 4.6.0
