@@ -7,7 +7,7 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
  			"${JSONCPP_LIB}"
  			"${RE2_LIB}"
 +			-lprotobuf
-+			-lluajit-5.1
++			"${LUAJIT_LIB}"
 +			-lgrpc++
  )
  
