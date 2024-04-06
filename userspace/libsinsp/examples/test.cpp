@@ -22,12 +22,12 @@ limitations under the License.
 #include <getopt.h>
 #endif // _WIN32
 #include <csignal>
-#include <sinsp.h>
-#include <scap_engines.h>
+#include <libsinsp/sinsp.h>
+#include <libscap/scap_engines.h>
 #include <functional>
 #include <memory>
 #include "util.h"
-#include "filter/ppm_codes.h"
+#include <libsinsp/filter/ppm_codes.h>
 #include <unordered_set>
 #include <memory>
 
@@ -398,8 +398,8 @@ int main(int argc, char** argv)
 	if (enable_glogger)
 	{
 		std::cout << "-- Enabled g_logger.'" << std::endl;
-		g_logger.set_severity(sinsp_logger::SEV_DEBUG);
-		g_logger.add_stdout_log();
+		libsinsp_logger()->set_severity(sinsp_logger::SEV_DEBUG);
+		libsinsp_logger()->add_stdout_log();
 	}
 
 	if(!filter_string.empty())

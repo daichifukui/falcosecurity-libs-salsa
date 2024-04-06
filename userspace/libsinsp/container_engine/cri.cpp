@@ -16,7 +16,7 @@ limitations under the License.
 
 */
 
-#include "container_engine/cri.h"
+#include <libsinsp/container_engine/cri.h>
 
 #include <sys/stat.h>
 #ifdef GRPC_INCLUDE_IS_GRPCPP
@@ -25,14 +25,14 @@ limitations under the License.
 #	include <grpc++/grpc++.h>
 #endif
 
-#include "runc.h"
-#include "container_engine/mesos.h"
+#include <libsinsp/runc.h>
+#include <libsinsp/container_engine/mesos.h>
 
-#include "cri.hpp"
+#include <libsinsp/cri.hpp>
 
 #include <memory>
-#include "sinsp.h"
-#include "sinsp_int.h"
+#include <libsinsp/sinsp.h>
+#include <libsinsp/sinsp_int.h>
 
 using namespace std;
 using namespace libsinsp::cri;
@@ -57,14 +57,15 @@ constexpr const cgroup_layout CRI_CGROUP_LAYOUT[] = {
 
 cri::cri(container_cache_interface &cache) : container_engine_base(cache)
 {
-	if (s_cri_unix_socket_paths.empty())
+	libsinsp::cri::cri_settings& cri_settings = libsinsp::cri::cri_settings::get();
+	if (cri_settings.get_cri_unix_socket_paths().empty())
 	{
 		// containerd as primary default value when empty
-		s_cri_unix_socket_paths.emplace_back("/run/containerd/containerd.sock");
+		cri_settings.add_cri_unix_socket_path("/run/containerd/containerd.sock");
 		// crio-o as secondary default value when empty
-		s_cri_unix_socket_paths.emplace_back("/run/crio/crio.sock");
+		cri_settings.add_cri_unix_socket_path("/run/crio/crio.sock");
 		// k3s containerd as third option when empty
-		s_cri_unix_socket_paths.emplace_back("/run/k3s/containerd/containerd.sock");
+		cri_settings.add_cri_unix_socket_path("/run/k3s/containerd/containerd.sock");
 	}
 
 
@@ -73,7 +74,7 @@ cri::cri(container_cache_interface &cache) : container_engine_base(cache)
 	// so we wouldn't make things complex to support that.
 	// On the other hand, specifying multiple unix socket paths (and using only the first match)
 	// will solve the "same config, multiple hosts" use case.
-	for (auto &p : s_cri_unix_socket_paths)
+	for (auto &p : cri_settings.get_cri_unix_socket_paths())
 	{
 		if(p.empty())
 		{
@@ -95,7 +96,7 @@ cri::cri(container_cache_interface &cache) : container_engine_base(cache)
 		else
 		{
 			// Store used unix_socket_path
-			s_cri_unix_socket_path = p;
+			cri_settings.set_cri_unix_socket_path(p);
 			break;
 		}
 
@@ -107,7 +108,7 @@ cri::cri(container_cache_interface &cache) : container_engine_base(cache)
 		else
 		{
 			// Store used unix_socket_path
-			s_cri_unix_socket_path = p;
+			cri_settings.set_cri_unix_socket_path(p);
 			break;
 		}
 	}
@@ -119,27 +120,27 @@ void cri::cleanup()
 	{
 		m_async_source->quiesce();
 	}
-	s_cri_extra_queries = true;
+	libsinsp::cri::cri_settings::set_cri_extra_queries(true);
 }
 
 void cri::set_cri_socket_path(const std::string& path)
 {
-	s_cri_unix_socket_paths.clear();
+	libsinsp::cri::cri_settings::clear_cri_unix_socket_paths();
 	add_cri_socket_path(path);
 }
 
 void cri::add_cri_socket_path(const std::string& path)
 {
-	s_cri_unix_socket_paths.push_back(path);
+	libsinsp::cri::cri_settings::add_cri_unix_socket_path(path);
 }
 
 void cri::set_cri_timeout(int64_t timeout_ms)
 {
-	s_cri_timeout = timeout_ms;
+	libsinsp::cri::cri_settings::set_cri_timeout(timeout_ms);
 }
 
 void cri::set_extra_queries(bool extra_queries) {
-	s_cri_extra_queries = extra_queries;
+	libsinsp::cri::cri_settings::set_cri_extra_queries(extra_queries);
 }
 
 void cri::set_async(bool async)
@@ -164,7 +165,7 @@ bool cri::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 		// configured unix domain socket doesn't exist. In
 		// that case, s_cri isn't initialized at all. Hence,
 		// the DEBUG.
-		g_logger.format(sinsp_logger::SEV_DEBUG,
+		libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
 				"cri (%s): Could not parse cri (no s_cri object)",
 				container_id.c_str());
 		return false;
@@ -180,18 +181,18 @@ bool cri::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 	container.m_type = get_cri_runtime_type();
 	if (mesos::set_mesos_task_id(container, tinfo))
 	{
-		g_logger.format(sinsp_logger::SEV_DEBUG,
+		libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
 				"cri (%s) Mesos CRI container, Mesos task ID: [%s]",
 				container_id.c_str(), container.m_mesos_task_id.c_str());
 	}
 
+	// note: query_os_for_missing_info is set to 'true' by default
 	if (query_os_for_missing_info)
 	{
-		g_logger.format(sinsp_logger::SEV_DEBUG,
+		libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
 				"cri (%s): Performing lookup",
 				container_id.c_str());
 
-		container.set_lookup_status(sinsp_container_lookup::state::SUCCESSFUL);
 		libsinsp::cgroup_limits::cgroup_limits_key key(
 			container.m_id,
 			tinfo->get_cgroup("cpu"),
@@ -232,17 +233,50 @@ bool cri::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 		const bool async = s_async && cache->async_allowed();
 		if(async)
 		{
-			g_logger.format(sinsp_logger::SEV_DEBUG,
+			libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
 					"cri_async (%s): Starting asynchronous lookup",
 					container_id.c_str());
 			done = m_async_source->lookup(key, result);
 		}
 		else
 		{
-			g_logger.format(sinsp_logger::SEV_DEBUG,
+			libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
 					"cri_async (%s): Starting synchronous lookup",
 					container_id.c_str());
+			// `lookup_sync` function directly invokes the container engine specific parser `parse`
 			done = m_async_source->lookup_sync(key, result);
+			// note: The container image is the most crucial field from a security incident response perspective. 
+			// We aim to raise the bar for successful container lookups. Conversely, pod sandboxes do not include  
+			// a container image in the API response.
+			if(!result.m_image.empty() || result.is_pod_sandbox())
+			{
+				/*
+				* Only for synchronous lookup option (e.g. Falco's default is async not sync)
+				*
+				* Explicitly check for the most crucial retrieved value (`m_image`) to be present before enabling the 
+				* fast-track container add option. At this point, the container with only the cgroup (container id) was 
+				* already added to the cache. Therefore, we can proceed to call `replace_container`.
+				* 
+				* Bypassing the round-trip process:
+				* `source_callback` -> `notify_new_container` ->
+				* `container_to_sinsp_event(container_to_json(container_info), ...)` ->
+				* `parse_container_json_evt` -> `m_inspector->m_container_manager.add_container()`
+				*
+				* In `parse_container_json_evt`, we still re-add the container to support native 'container' events
+				* and new container callbacks that may expect the container as JSON in the artificial sinsp evt.
+				* However, we can avoid delays by storing the container struct in the container cache now. 
+				* This is beneficial because syscall events do not explicitly require container events, instead, 
+				* they directly retrieve container details from the container cache. This new feature can mitigate 
+				* issues noted by adopters, such as the absence of container images in syscall events even when 
+				* disabling async lookups.
+				*/
+				result.set_lookup_status(sinsp_container_lookup::state::STARTED);
+				// note: The cache should not have SUCCESSFUL as lookup status at this point, else `parse_container_json_evt` would wrongly exit early.
+				cache->replace_container(std::make_shared<sinsp_container_info>(result));
+				// note: On the other hand `parse_container_json_evt` expects SUCCESSFUL as lookup state for the incoming container event /
+				// the not yet cached container, exactly how it was done within `lookup_sync`.
+				result.set_lookup_status(sinsp_container_lookup::state::SUCCESSFUL);
+			}
 		}
 
 		if (done)
@@ -253,7 +287,7 @@ bool cri::resolve(sinsp_threadinfo *tinfo, bool query_os_for_missing_info)
 			if(async)
 			{
 				// This should *never* happen, in async mode as ttl is 0 (never wait)
-				g_logger.format(sinsp_logger::SEV_ERROR,
+				libsinsp_logger()->format(sinsp_logger::SEV_ERROR,
 						"cri_async (%s): Unexpected immediate return from cri_async lookup",
 						container_id.c_str());
 
@@ -272,7 +306,7 @@ void cri::update_with_size(const std::string& container_id)
 	sinsp_container_info::ptr_t existing = container_cache().get_container(container_id);
 	if(!existing)
 	{
-		g_logger.format(sinsp_logger::SEV_ERROR,
+		libsinsp_logger()->format(sinsp_logger::SEV_ERROR,
 				"cri (%s): Failed to locate existing container data",
 				container_id.c_str());
 		ASSERT(false);

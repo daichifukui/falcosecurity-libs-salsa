@@ -17,8 +17,8 @@ limitations under the License.
 */
 
 #include <gtest/gtest.h>
-#include <sinsp.h>
-#include <logger.h>
+#include <libsinsp/sinsp.h>
+#include <libsinsp/logger.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 
@@ -29,44 +29,41 @@ static void log_callback_fn(std::string&& str, const sinsp_logger::severity sev)
 
 TEST(sinsp_logger, constructor)
 {
-	auto logger = sinsp_logger();
-	ASSERT_FALSE(logger.has_output());
-	ASSERT_EQ(logger.get_severity(), sinsp_logger::SEV_INFO);
-	ASSERT_EQ(logger.get_log_output_type(), sinsp_logger::OT_NONE);
+	ASSERT_FALSE(libsinsp_logger()->has_output());
+	ASSERT_EQ(libsinsp_logger()->get_severity(), sinsp_logger::SEV_INFO);
+	ASSERT_EQ(libsinsp_logger()->get_log_output_type(), sinsp_logger::OT_NONE);
 }
 
 TEST(sinsp_logger, output_type)
 {
-	auto logger = sinsp_logger();
-	ASSERT_FALSE(logger.has_output());
-	logger.add_stdout_log();
-	logger.add_stderr_log();
-	logger.disable_timestamps();
-	logger.add_encoded_severity();
-	logger.add_callback_log(log_callback_fn);
+	ASSERT_FALSE(libsinsp_logger()->has_output());
+	libsinsp_logger()->add_stdout_log();
+	libsinsp_logger()->add_stderr_log();
+	libsinsp_logger()->disable_timestamps();
+	libsinsp_logger()->add_encoded_severity();
+	libsinsp_logger()->add_callback_log(log_callback_fn);
 
 	// int fd = open(".", O_WRONLY | O_TMPFILE, 0);
 
 	int fd = open("./xyazd", O_RDWR | O_CREAT, S_IWUSR);
-	logger.add_file_log("./xyazd");
+	libsinsp_logger()->add_file_log("./xyazd");
 	close(fd);
 
-	ASSERT_EQ(logger.get_log_output_type(), (sinsp_logger::OT_STDOUT | sinsp_logger::OT_STDERR | sinsp_logger::OT_FILE | sinsp_logger::OT_CALLBACK | sinsp_logger::OT_NOTS | sinsp_logger::OT_ENCODE_SEV));
+	ASSERT_EQ(libsinsp_logger()->get_log_output_type(), (sinsp_logger::OT_STDOUT | sinsp_logger::OT_STDERR | sinsp_logger::OT_FILE | sinsp_logger::OT_CALLBACK | sinsp_logger::OT_NOTS | sinsp_logger::OT_ENCODE_SEV));
 
-	logger.remove_callback_log();
-	ASSERT_EQ(logger.get_log_output_type(), (sinsp_logger::OT_STDOUT | sinsp_logger::OT_STDERR | sinsp_logger::OT_FILE | sinsp_logger::OT_NOTS | sinsp_logger::OT_ENCODE_SEV));
-	ASSERT_TRUE(logger.has_output());
+	libsinsp_logger()->remove_callback_log();
+	ASSERT_EQ(libsinsp_logger()->get_log_output_type(), (sinsp_logger::OT_STDOUT | sinsp_logger::OT_STDERR | sinsp_logger::OT_FILE | sinsp_logger::OT_NOTS | sinsp_logger::OT_ENCODE_SEV));
+	ASSERT_TRUE(libsinsp_logger()->has_output());
 }
 
 TEST(sinsp_logger, get_set_severity)
 {
-	auto logger = sinsp_logger();
-	logger.set_severity(sinsp_logger::SEV_FATAL);
-	ASSERT_EQ(logger.get_severity(), sinsp_logger::SEV_FATAL);
-	ASSERT_TRUE(logger.is_enabled(sinsp_logger::SEV_FATAL));
-	ASSERT_FALSE(logger.is_enabled(sinsp_logger::SEV_TRACE));
-	ASSERT_FALSE(logger.is_enabled(sinsp_logger::SEV_CRITICAL));
-	logger.set_severity(sinsp_logger::SEV_NOTICE);
-	ASSERT_FALSE(logger.is_enabled(sinsp_logger::SEV_INFO));
-	ASSERT_TRUE(logger.is_enabled(sinsp_logger::SEV_ERROR));
+	libsinsp_logger()->set_severity(sinsp_logger::SEV_FATAL);
+	ASSERT_EQ(libsinsp_logger()->get_severity(), sinsp_logger::SEV_FATAL);
+	ASSERT_TRUE(libsinsp_logger()->is_enabled(sinsp_logger::SEV_FATAL));
+	ASSERT_FALSE(libsinsp_logger()->is_enabled(sinsp_logger::SEV_TRACE));
+	ASSERT_FALSE(libsinsp_logger()->is_enabled(sinsp_logger::SEV_CRITICAL));
+	libsinsp_logger()->set_severity(sinsp_logger::SEV_NOTICE);
+	ASSERT_FALSE(libsinsp_logger()->is_enabled(sinsp_logger::SEV_INFO));
+	ASSERT_TRUE(libsinsp_logger()->is_enabled(sinsp_logger::SEV_ERROR));
 }

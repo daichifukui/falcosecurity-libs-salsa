@@ -16,14 +16,14 @@ limitations under the License.
 
 */
 
-#include "scap_linux_platform.h"
+#include <libscap/linux/scap_linux_platform.h>
 
-#include "scap.h"
-#include "scap-int.h"
-#include "scap_machine_info.h"
-#include "scap_linux_int.h"
+#include <libscap/scap.h>
+#include <libscap/scap-int.h>
+#include <libscap/scap_machine_info.h>
+#include <libscap/linux/scap_linux_int.h>
 
-#include "compat/misc.h"
+#include <libscap/compat/misc.h>
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -123,7 +123,7 @@ static const struct scap_platform_vtable scap_linux_platform_vtable = {
 
 struct scap_platform* scap_linux_alloc_platform(proc_entry_callback proc_callback, void* proc_callback_context)
 {
-	struct scap_linux_platform* platform = calloc(sizeof(*platform), 1);
+	struct scap_linux_platform* platform = calloc(1, sizeof(*platform));
 
 	if(platform == NULL)
 	{

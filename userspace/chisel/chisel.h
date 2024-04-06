@@ -18,8 +18,8 @@ limitations under the License.
 
 #pragma once
 
-#include <sinsp.h>
-#include "chisel_viewinfo.h"
+#include <libsinsp/sinsp.h>
+#include <chisel/chisel_viewinfo.h>
 
 class sinsp_filter_check;
 
@@ -43,11 +43,11 @@ typedef struct lua_State lua_State;
 /*!
   \brief This is the class that compiles and runs filters.
 */
-typedef struct chiseldir_info
+struct chiseldir_info
 {
 	bool m_need_to_resolve;
 	std::string m_dir;
-}chiseldir_info;
+};
 
 class chiselarg_desc
 {
@@ -86,11 +86,26 @@ public:
 	chisel_view_info m_viewinfo;
 };
 
+class chisel_metric
+{
+public:
+	void reset()
+	{
+		m_name = "";
+		m_value = 0;
+		m_tags.clear();
+	}
+
+	std::string m_name;
+	double m_value = 0;
+	std::map<std::string, std::string> m_tags;
+};
+
 class chiselinfo
 {
 public:
 	chiselinfo(sinsp* inspector);
-	void init(std::string filterstr, std::string formatterstr); 
+	void init(std::string filterstr, std::string formatterstr);
 	void set_filter(std::string filterstr);
 	void set_formatter(std::string formatterstr);
 	void set_callback_interval(uint64_t interval);
@@ -114,8 +129,10 @@ class SINSP_PUBLIC sinsp_chisel
 public:
 	sinsp_chisel(sinsp* inspector, std::string filename, bool is_file = true);
 	~sinsp_chisel();
-	static void add_lua_package_path(lua_State* ls, const char* path);
+
+	static void add_lua_package_path(lua_State* ls, const std::string& path);
 	static void get_chisel_list(std::vector<chisel_desc>* chisel_descs);
+
 	void load(std::string cmdstr, bool is_file = true);
 	std::string get_name()
 	{
@@ -171,4 +188,3 @@ private:
 };
 
 /*@}*/
-

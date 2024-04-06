@@ -26,9 +26,9 @@ struct noop_engine
 
 #define SCAP_HANDLE_T struct noop_engine
 
-#include "noop.h"
-#include "scap.h"
-#include "strl.h"
+#include <libscap/engine/noop/noop.h>
+#include <libscap/scap.h>
+#include <libscap/strl.h>
 
 struct noop_engine* noop_alloc_handle(scap_t* main_handle, char* lasterr_ptr)
 {
@@ -87,7 +87,7 @@ int32_t noop_get_stats(struct scap_engine_handle engine, scap_stats* stats)
 	return SCAP_SUCCESS;
 }
 
-const struct scap_stats_v2* noop_get_stats_v2(struct scap_engine_handle engine, uint32_t flags, uint32_t* nstats, int32_t* rc)
+const struct metrics_v2* noop_get_stats_v2(struct scap_engine_handle engine, uint32_t flags, uint32_t* nstats, int32_t* rc)
 {
 	*rc = SCAP_SUCCESS;
 	*nstats = 0;
