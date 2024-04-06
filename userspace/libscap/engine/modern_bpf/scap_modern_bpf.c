@@ -20,16 +20,16 @@ limitations under the License.
 #include <stdio.h>
 
 #define SCAP_HANDLE_T struct modern_bpf_engine
-#include "scap_modern_bpf.h"
+#include <libscap/engine/modern_bpf/scap_modern_bpf.h>
 #include <libpman.h>
-#include "scap.h"
-#include "scap-int.h"
-#include "scap_procs.h"
-#include "noop.h"
-#include "strl.h"
+#include <libscap/scap.h>
+#include <libscap/scap-int.h>
+#include <libscap/scap_procs.h>
+#include <libscap/engine/noop/noop.h>
+#include <libscap/strl.h>
 #include <sys/utsname.h>
-#include "ringbuffer/ringbuffer.h"
-#include "scap_engine_util.h"
+#include <libscap/ringbuffer/ringbuffer.h>
+#include <libscap/scap_engine_util.h>
 
 static struct modern_bpf_engine* scap_modern_bpf__alloc_engine(scap_t* main_handle, char* lasterr_ptr)
 {
@@ -259,15 +259,15 @@ int32_t scap_modern_bpf__get_stats(struct scap_engine_handle engine, OUT scap_st
 	return SCAP_SUCCESS;
 }
 
-const struct scap_stats_v2* scap_modern_bpf__get_stats_v2(struct scap_engine_handle engine, uint32_t flags, OUT uint32_t* nstats, OUT int32_t* rc)
+const struct metrics_v2* scap_modern_bpf__get_stats_v2(struct scap_engine_handle engine, uint32_t flags, OUT uint32_t* nstats, OUT int32_t* rc)
 {
 	struct modern_bpf_engine* handle = engine.m_handle;
 	if (!(handle->m_flags & ENGINE_FLAG_BPF_STATS_ENABLED))
 	{
 		// we can't collect libbpf stats if bpf stats are not enabled
-		flags &= ~PPM_SCAP_STATS_LIBBPF_STATS;
+		flags &= ~METRICS_V2_LIBBPF_STATS;
 	}
-	return pman_get_scap_stats_v2(flags, nstats, rc);
+	return pman_get_metrics_v2(flags, nstats, rc);
 }
 
 int32_t scap_modern_bpf__get_n_tracepoint_hit(struct scap_engine_handle engine, OUT long* ret)

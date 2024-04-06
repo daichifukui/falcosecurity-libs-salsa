@@ -15,10 +15,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 */
-#include "logger.h"
-#include "sinsp.h"
-#include "sinsp_int.h"
-#include "strl.h"
+#include <libsinsp/logger.h>
+#include <libsinsp/sinsp.h>
+#include <libsinsp/sinsp_int.h>
+#include <libscap/strl.h>
 
 #ifndef _WIN32
 #include <sys/time.h>
@@ -35,6 +35,13 @@ thread_local char s_tbuf[16384];
 const size_t ENCODE_LEN = sizeof(uint64_t);
 
 } // end namespace
+
+sinsp_logger sinsp_logger::s_logger;
+
+sinsp_logger* sinsp_logger::instance()
+{
+	return &s_logger;
+}
 
 const uint32_t sinsp_logger::OT_NONE       = 0;
 const uint32_t sinsp_logger::OT_STDOUT     = 1;
@@ -124,7 +131,7 @@ void sinsp_logger::remove_callback_log()
 
 void sinsp_logger::set_severity(const severity sev)
 {
-	if(m_sev < SEV_MIN || m_sev > SEV_MAX)
+	if(sev < SEV_MIN || sev > SEV_MAX)
 	{
 		throw sinsp_exception("Invalid log severity");
 	}
@@ -298,4 +305,22 @@ size_t sinsp_logger::decode_severity(const std::string &str, severity& sev)
 	}
 
 	return 0;
+}
+
+void sinsp_logger::reset()
+{
+	m_callback = nullptr;
+	m_flags = OT_NONE;
+	m_sev = SEV_INFO;
+	if(m_file)
+	{
+		ASSERT(m_flags & sinsp_logger::OT_FILE);
+		fclose(m_file);
+		m_file = nullptr;
+	}
+}
+
+sinsp_logger* libsinsp_logger()
+{
+	return sinsp_logger::instance();
 }

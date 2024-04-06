@@ -25,6 +25,7 @@ set(DRIVERS_TEST_SOURCES
   ./event_class/event_class.cpp
   ./flags/capabilities.cpp
   ./helpers/proc_parsing.cpp
+  ./helpers/file_opener.cpp
   "${SYSCALL_EXIT_TEST_SUITE}"
   "${SYSCALL_ENTER_TEST_SUITE}"
   "${GENERIC_TRACEPOINTS_TEST_SUITE}"
@@ -34,7 +35,7 @@ set(DRIVERS_TEST_SOURCES
 set(DRIVERS_TEST_INCLUDE
   PRIVATE
   "${GTEST_INCLUDE}"
-  "${LIBSCAP_DIR}/driver/"
+  "${LIBS_DIR}/driver/"
   "${LIBSCAP_INCLUDE_DIRS}"
 )
 
@@ -59,6 +60,8 @@ if(${CMAKE_HOST_SYSTEM_PROCESSOR} STREQUAL "x86_64" AND ENABLE_IA32_TESTS)
     )
 endif()
 
+add_compile_options(${FALCOSECURITY_LIBS_USERSPACE_COMPILE_FLAGS})
+add_link_options(${FALCOSECURITY_LIBS_USERSPACE_LINK_FLAGS})
 add_executable(drivers_test ${DRIVERS_TEST_SOURCES})
 target_include_directories(drivers_test ${DRIVERS_TEST_INCLUDE})
 target_link_libraries(drivers_test ${DRIVERS_TEST_LINK_LIBRARIES})

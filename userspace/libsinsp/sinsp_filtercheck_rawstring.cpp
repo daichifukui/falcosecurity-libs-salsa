@@ -16,9 +16,9 @@ limitations under the License.
 
 */
 
-#include "sinsp_filtercheck_rawstring.h"
-#include "sinsp.h"
-#include "sinsp_int.h"
+#include <libsinsp/sinsp_filtercheck_rawstring.h>
+#include <libsinsp/sinsp.h>
+#include <libsinsp/sinsp_int.h>
 
 using namespace std;
 
@@ -30,14 +30,15 @@ static const filtercheck_field_info rawstring_check_fields[] =
 rawstring_check::rawstring_check(string text)
 {
 	m_field = rawstring_check_fields;
+	m_info.m_flags = filter_check_info::FL_HIDDEN;
 	m_field_id = 0;
 	set_text(text);
 }
 
-sinsp_filter_check* rawstring_check::allocate_new()
+std::unique_ptr<sinsp_filter_check> rawstring_check::allocate_new()
 {
 	ASSERT(false);
-	return NULL;
+	return nullptr;
 }
 
 void rawstring_check::set_text(string text)

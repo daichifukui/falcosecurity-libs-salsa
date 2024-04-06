@@ -21,14 +21,15 @@ limitations under the License.
 #include <stdlib.h>
 #include <stdio.h>
 #include <stddef.h>
+#include <string.h>
 
-#include "source_plugin.h"
-#include "noop.h"
+#include <libscap/engine/source_plugin/source_plugin.h>
+#include <libscap/engine/noop/noop.h>
 
-#include "scap.h"
-#include "scap-int.h"
-#include "strl.h"
-#include "gettimeofday.h"
+#include <libscap/scap.h>
+#include <libscap/scap-int.h>
+#include <libscap/strl.h>
+#include <libscap/scap_gettimeofday.h>
 
 static const char * const source_plugin_counters_stats_names[] = {
 	[N_EVTS] = "n_evts",
@@ -209,7 +210,10 @@ static int32_t next(struct scap_engine_handle engine, OUT scap_evt** pevent, OUT
 	// Sanity checks in case a plugin implements a non-syscall event source.
 	// If a plugin has event sourcing capability and has a specific ID, then
 	// it is allowed to produce only plugin events of its own event source.
-	uint32_t* plugin_id = (uint32_t*)((uint8_t*) evt + sizeof(scap_evt) + 4 + 4);
+	uint32_t* pplugin_id = (uint32_t*)((uint8_t*) evt + sizeof(scap_evt) + 4 + 4);
+	uint32_t plugin_id;
+	memcpy(&plugin_id, pplugin_id, sizeof(plugin_id));
+
 	if (handle->m_input_plugin->id != 0)
 	{
 		/*
@@ -224,13 +228,14 @@ static int32_t next(struct scap_engine_handle engine, OUT scap_evt** pevent, OUT
 		}
 
 		// forcely setting plugin ID with the one of the open plugin
-		if (*plugin_id == 0)
+		if (plugin_id == 0)
 		{
-			*plugin_id = handle->m_input_plugin->id;
+			plugin_id = handle->m_input_plugin->id;
+			memcpy(pplugin_id, &plugin_id, sizeof(plugin_id));
 		}
-		else if (*plugin_id != handle->m_input_plugin->id)
+		else if (plugin_id != handle->m_input_plugin->id)
 		{
-			snprintf(lasterr, SCAP_LASTERR_SIZE, "unexpected plugin ID in plugin event: plugin='%s', expected_id=%d, actual_id=%d", handle->m_input_plugin->name, handle->m_input_plugin->id, *plugin_id);
+			snprintf(lasterr, SCAP_LASTERR_SIZE, "unexpected plugin ID in plugin event: plugin='%s', expected_id=%d, actual_id=%d", handle->m_input_plugin->name, handle->m_input_plugin->id, plugin_id);
 			return SCAP_FAILURE;
 		}
 	}
@@ -238,7 +243,7 @@ static int32_t next(struct scap_engine_handle engine, OUT scap_evt** pevent, OUT
 	if (evt->type == PPME_PLUGINEVENT_E)
 	{
 		// a zero plugin ID is not allowed for PPME_PLUGINEVENT_E
-		if (*plugin_id == 0)
+		if (plugin_id == 0)
 		{
 			snprintf(lasterr, SCAP_LASTERR_SIZE, "malformed plugin event produced by plugin (no ID): '%s'", handle->m_input_plugin->name);
 			return SCAP_FAILURE;
@@ -269,11 +274,11 @@ static int32_t get_stats(struct scap_engine_handle engine, OUT scap_stats* stats
 	return SCAP_SUCCESS;
 }
 
-const struct scap_stats_v2* get_source_plugin_stats_v2(struct scap_engine_handle engine, uint32_t flags, OUT uint32_t* nstats, OUT int32_t* rc)
+const struct metrics_v2* get_source_plugin_stats_v2(struct scap_engine_handle engine, uint32_t flags, OUT uint32_t* nstats, OUT int32_t* rc)
 {
 	struct source_plugin_engine *handle = engine.m_handle;
 	*nstats = MAX_SOURCE_PLUGIN_COUNTERS_STATS;
-	scap_stats_v2* stats = handle->m_stats;
+	metrics_v2* stats = handle->m_stats;
 	if (!stats)
 	{
 		*nstats = 0;
@@ -284,9 +289,11 @@ const struct scap_stats_v2* get_source_plugin_stats_v2(struct scap_engine_handle
 	/* SOURCE PLUGIN STATS COUNTERS */
 	for(uint32_t stat = 0; stat < MAX_SOURCE_PLUGIN_COUNTERS_STATS; stat++)
 	{
-		stats[stat].type = STATS_VALUE_TYPE_U64;
+		stats[stat].type = METRIC_VALUE_TYPE_U64;
 		stats[stat].value.u64 = 0;
-		strlcpy(stats[stat].name, source_plugin_counters_stats_names[stat], STATS_NAME_MAX);
+		stats[stat].unit = METRIC_VALUE_UNIT_COUNT;
+		stats[stat].metric_type = METRIC_VALUE_METRIC_TYPE_MONOTONIC;
+		strlcpy(stats[stat].name, source_plugin_counters_stats_names[stat], METRIC_NAME_MAX);
 	}
 	stats[N_EVTS].value.u64 = handle->m_nevts;
 

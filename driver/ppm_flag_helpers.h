@@ -25,6 +25,7 @@ or GPL2.txt for full copies of the license.
 #include <linux/capability.h>
 #include <linux/eventpoll.h>
 #include <linux/prctl.h>
+#include <linux/splice.h>
 #ifdef __NR_finit_module
 #include <uapi/linux/module.h>
 #endif
@@ -1781,6 +1782,27 @@ static __always_inline uint32_t linkat_flags_to_scap(int32_t flags)
 	return res;
 }
 
+static __always_inline uint32_t newfstatat_flags_to_scap(int32_t flags)
+{
+	uint32_t res = 0;
+
+	/* AT_SYMLINK_NOFOLLOW was introduced in kernel 2.6.16, we don't need to check if it's defined */ 
+	if (flags & AT_SYMLINK_NOFOLLOW)
+		res |= PPM_AT_SYMLINK_NOFOLLOW;
+
+#ifdef AT_EMPTY_PATH
+	if (flags & AT_EMPTY_PATH)
+		res |= PPM_AT_EMPTY_PATH;
+#endif
+
+#ifdef AT_NO_AUTOMOUNT
+	if (flags & AT_NO_AUTOMOUNT)
+		res |= PPM_AT_NO_AUTOMOUNT;
+#endif
+
+	return res;
+}
+
 static __always_inline uint32_t chmod_mode_to_scap(unsigned long modes)
 {
 	uint32_t res = 0;
@@ -2198,6 +2220,32 @@ static __always_inline uint32_t mknod_mode_to_scap(uint32_t modes)
 	}
 #endif
 
+	return res;
+}
+
+static __always_inline uint32_t bpf_cmd_to_scap (unsigned long cmd){
+	/*
+	 * bpf opcodes are defined via enum in uapi/linux/bpf.h.
+	 * It is userspace API (thus stable) and arch-independent.
+	 * Therefore we map them 1:1; if any unmapped flag arrives,
+	 * we will just print its value to userspace without mapping it to a string flag.
+	 * We then need to append new flags to both flags_table and ppm_events_public PPM_ flags.
+	 */
+
+	return cmd;
+}
+
+static __always_inline uint32_t delete_module_flags_to_scap(unsigned long flags)
+{
+	uint32_t res = 0;
+#ifdef O_NONBLOCK
+	if (flags & O_NONBLOCK)
+		res |= PPM_DELETE_MODULE_O_NONBLOCK;
+#endif
+#ifdef O_TRUNC
+	if (flags & O_TRUNC)
+		res |= PPM_DELETE_MODULE_O_TRUNC;
+#endif
 	return res;
 }
 
