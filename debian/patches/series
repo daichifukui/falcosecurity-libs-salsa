@@ -1,10 +1,8 @@
 specify-curl-library-correctly.patch
-removed-CI-to-not-confuse-salsa.patch
 fix-build-32bit.patch
 fixed-mips-build.patch
 fix-build-duplicate-socket-definitions.patch
 test-suite-uses-32bit-friendly-types.patch
 sinsp-pkgconfig-has-usable-grpc.patch
-unit-test-libsinsp-links-with-jsoncpp.patch
 libsinsp-added-missing-libraries.patch
 libsinsp-removed-libluajit-from-pkgconfig.patch
