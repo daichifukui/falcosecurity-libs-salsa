@@ -1,0 +1,19 @@
+
+Template: falcosecurity-scap-dkms/addgroup-failed
+Type: error
+_Description: Creating the "scap" system group failed
+ The "scap" group does not exist, and creating it failed, so the scap
+ kernel module cannot be configured to allow unprivileged users to
+ capture system calls.
+ .
+ Please create the "scap" system group and try configuring
+ falcosecurity-scap-dkms again.
+
+Template: falcosecurity-scap-dkms/group-is-user-group
+Type: error
+_Description: The "scap" group should be a system group
+ The "scap" group exists as a user group, but the preferred
+ configuration is for it to be created as a system group.
+ .
+ As a result, purging falcosecurity-scap-dkms will not remove the
+ "scap" group, but everything else should work properly.
