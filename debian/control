@@ -26,7 +26,8 @@ Build-Depends: dpkg-dev (>= 1.22.5),
                libelf-dev,
                libre2-dev,
                libcap-dev,
-               uthash-dev
+               uthash-dev,
+               libabsl-dev
 Build-Depends-Indep: dh-sequence-dkms
 Testsuite: autopkgtest-pkg-dkms
 Standards-Version: 4.6.0
