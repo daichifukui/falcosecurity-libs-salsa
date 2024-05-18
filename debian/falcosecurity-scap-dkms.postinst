@@ -12,13 +12,13 @@ if ! addgroup --quiet --system $GROUP; then
         db_go
         exit 1
     else
-        db_input high falcosecurity-scap-dkms/addgroup-failed || true
+        db_input high falcosecurity-scap-dkms/group-is-user-group || true
         db_go
     fi
 fi
 
 modprobe scap || true
 chgrp scap /dev/scap[0-9]* || true
-chmod g=rw /dev/scap[0-0]* || true
+chmod g=rw /dev/scap[0-9]* || true
 
 #DEBHELPER#
