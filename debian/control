@@ -72,7 +72,7 @@ Description: Core libraries for Falco and Sysdig
 Package: falcosecurity-scap-dkms
 Section: kernel
 Architecture: all
-Depends: ${misc:Depends}
+Depends: ${misc:Depends}, adduser
 Recommends: sysdig
 Description: Kernel driver for Falco and Sysdig
  Sysdig instruments your physical and virtual machines at the OS level
