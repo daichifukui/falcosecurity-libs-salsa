@@ -1,1 +1,0 @@
-KERNEL=="scap*[0-9]", SUBSYSTEM=="scap", GROUP="scap", MODE="0660"

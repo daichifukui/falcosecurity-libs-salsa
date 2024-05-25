@@ -1,3 +1,1 @@
 usr/src
-debian/falcosecurity-scap-dkms.files/falcosecurity-scap-dkms.conf /etc/modules-load.d
-debian/falcosecurity-scap-dkms.files/falcosecurity-scap-dkms.rules /etc/udev/rules.d
