@@ -1,3 +1,11 @@
+falcosecurity-libs (0.15.1-4) unstable; urgency=medium
+
+  * Reverted the use-group-to-access-scap-device patches.
+    Because they didn't work properly. (Reopens: #745706)
+    (Closes: #1071622)
+
+ -- Dima Kogan <dkogan@debian.org>  Fri, 24 May 2024 21:32:53 -0700
+
 falcosecurity-libs (0.15.1-3) unstable; urgency=medium
 
   * scap driver now accessible as a non-root user, if they're in the
