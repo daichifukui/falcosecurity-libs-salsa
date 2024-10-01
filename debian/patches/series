@@ -1,4 +1,3 @@
-specify-curl-library-correctly.patch
 fix-build-32bit.patch
 fixed-mips-build.patch
 fix-build-duplicate-socket-definitions.patch
