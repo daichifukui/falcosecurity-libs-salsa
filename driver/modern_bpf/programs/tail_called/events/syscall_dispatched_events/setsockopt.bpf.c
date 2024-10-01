@@ -12,13 +12,9 @@
 /*=============================== ENTER EVENT ===========================*/
 
 SEC("tp_btf/sys_enter")
-int BPF_PROG(setsockopt_e,
-	     struct pt_regs *regs,
-	     long id)
-{
+int BPF_PROG(setsockopt_e, struct pt_regs *regs, long id) {
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, ctx, SETSOCKOPT_E_SIZE, PPME_SOCKET_SETSOCKOPT_E))
-	{
+	if(!ringbuf__reserve_space(&ringbuf, ctx, SETSOCKOPT_E_SIZE, PPME_SOCKET_SETSOCKOPT_E)) {
 		return 0;
 	}
 
@@ -40,13 +36,9 @@ int BPF_PROG(setsockopt_e,
 /*=============================== EXIT EVENT ===========================*/
 
 SEC("tp_btf/sys_exit")
-int BPF_PROG(setsockopt_x,
-	     struct pt_regs *regs,
-	     long ret)
-{
+int BPF_PROG(setsockopt_x, struct pt_regs *regs, long ret) {
 	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap)
-	{
+	if(!auxmap) {
 		return 0;
 	}
 
@@ -55,7 +47,7 @@ int BPF_PROG(setsockopt_x,
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	/* Collect parameters at the beginning to manage socketcalls */
-	unsigned long args[5];
+	unsigned long args[5] = {0};
 	extract__network_args(args, 5, regs);
 
 	/* Parameter 1: res (type: PT_ERRNO) */

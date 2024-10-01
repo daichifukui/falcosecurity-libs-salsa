@@ -11,13 +11,9 @@
 /*=============================== ENTER EVENT ===========================*/
 
 SEC("tp_btf/sys_enter")
-int BPF_PROG(sendmsg_e,
-	     struct pt_regs *regs,
-	     long id)
-{
+int BPF_PROG(sendmsg_e, struct pt_regs *regs, long id) {
 	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap)
-	{
+	if(!auxmap) {
 		return 0;
 	}
 	auxmap__preload_event_header(auxmap, PPME_SOCKET_SENDMSG_E);
@@ -25,7 +21,7 @@ int BPF_PROG(sendmsg_e,
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	/* Collect parameters at the beginning to manage socketcalls */
-	unsigned long args[2];
+	unsigned long args[2] = {0};
 	extract__network_args(args, 2, regs);
 
 	/* Parameter 1: fd (type: PT_FD) */
@@ -43,15 +39,12 @@ int BPF_PROG(sendmsg_e,
 	 * the `bpf_probe_read()` call we fail. Probably we have to move it
 	 * in the exit event.
 	 */
-	if(socket_fd >= 0)
-	{
+	if(socket_fd >= 0) {
 		struct sockaddr *usrsockaddr;
-		struct msghdr *msg = (struct msghdr*)msghdr_pointer;
+		struct msghdr *msg = (struct msghdr *)msghdr_pointer;
 		BPF_CORE_READ_USER_INTO(&usrsockaddr, msg, msg_name);
 		auxmap__store_socktuple_param(auxmap, socket_fd, OUTBOUND, usrsockaddr);
-	}
-	else
-	{
+	} else {
 		auxmap__store_empty_param(auxmap);
 	}
 
@@ -69,13 +62,9 @@ int BPF_PROG(sendmsg_e,
 /*=============================== EXIT EVENT ===========================*/
 
 SEC("tp_btf/sys_exit")
-int BPF_PROG(sendmsg_x,
-	     struct pt_regs *regs,
-	     long ret)
-{
+int BPF_PROG(sendmsg_x, struct pt_regs *regs, long ret) {
 	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap)
-	{
+	if(!auxmap) {
 		return 0;
 	}
 
@@ -87,7 +76,7 @@ int BPF_PROG(sendmsg_x,
 	auxmap__store_s64_param(auxmap, ret);
 
 	/* Collect parameters at the beginning to manage socketcalls */
-	unsigned long args[2];
+	unsigned long args[2] = {0};
 	extract__network_args(args, 2, regs);
 
 	/* In case of failure `bytes_to_read` could be also lower than `snaplen`
@@ -96,9 +85,8 @@ int BPF_PROG(sendmsg_x,
 	 * the return value if the syscall is successful.
 	 */
 	uint16_t snaplen = maps__get_snaplen();
-	apply_dynamic_snaplen(regs, &snaplen, true);
-	if(ret > 0 && snaplen > ret)
-	{
+	apply_dynamic_snaplen(regs, &snaplen, true, PPME_SOCKET_SENDMSG_X);
+	if(ret > 0 && snaplen > ret) {
 		snaplen = ret;
 	}
 

@@ -21,11 +21,9 @@ limitations under the License.
 #include <libsinsp/sinsp_filtercheck.h>
 #include <libsinsp/state/dynamic_struct.h>
 
-class sinsp_filter_check_thread : public sinsp_filter_check
-{
+class sinsp_filter_check_thread : public sinsp_filter_check {
 public:
-	enum check_type
-	{
+	enum check_type {
 		TYPE_EXE = 0,
 		TYPE_PEXE,
 		TYPE_AEXE,
@@ -66,6 +64,7 @@ public:
 		TYPE_PPID_CLONE_TS,
 		TYPE_IS_EXE_WRITABLE,
 		TYPE_IS_EXE_UPPER_LAYER,
+		TYPE_IS_EXE_LOWER_LAYER,
 		TYPE_IS_EXE_FROM_MEMFD,
 		TYPE_IS_SID_LEADER,
 		TYPE_IS_VPGID_LEADER,
@@ -106,24 +105,36 @@ public:
 		TYPE_THREAD_VMRSS,
 		TYPE_THREAD_VMSIZE_B,
 		TYPE_THREAD_VMRSS_B,
+		TYPE_FD_STDIN_TYPE,
+		TYPE_FD_STDOUT_TYPE,
+		TYPE_FD_STDERR_TYPE,
+		TYPE_FD_STDIN_NAME,
+		TYPE_FD_STDOUT_NAME,
+		TYPE_FD_STDERR_NAME,
 	};
 
 	sinsp_filter_check_thread();
 	virtual ~sinsp_filter_check_thread() = default;
 
 	std::unique_ptr<sinsp_filter_check> allocate_new() override;
-	int32_t parse_field_name(const char* str, bool alloc_state, bool needed_for_filtering) override;
+	int32_t parse_field_name(std::string_view,
+	                         bool alloc_state,
+	                         bool needed_for_filtering) override;
 
 	int32_t get_argid() const;
 
 protected:
-	uint8_t* extract(sinsp_evt*, OUT uint32_t* len, bool sanitize_strings = true) override;
-	bool compare_nocache(sinsp_evt*) override;
+	uint8_t *extract_single(sinsp_evt *, uint32_t *len, bool sanitize_strings = true) override;
+	bool compare_nocache(sinsp_evt *) override;
 
 private:
 	uint64_t extract_exectime(sinsp_evt *evt);
-	int32_t extract_arg(std::string fldname, std::string val, OUT const struct ppm_param_info** parinfo);
-	uint8_t* extract_thread_cpu(sinsp_evt *evt, OUT uint32_t* len, sinsp_threadinfo* tinfo, bool extract_user, bool extract_system);
+	int32_t extract_arg(std::string_view fldname, std::string_view val, const ppm_param_info **);
+	uint8_t *extract_thread_cpu(sinsp_evt *evt,
+	                            uint32_t *len,
+	                            sinsp_threadinfo *tinfo,
+	                            bool extract_user,
+	                            bool extract_system);
 	inline bool compare_full_apid(sinsp_evt *evt);
 	bool compare_full_aname(sinsp_evt *evt);
 	bool compare_full_aexe(sinsp_evt *evt);
@@ -133,11 +144,14 @@ private:
 
 	int32_t m_argid;
 	std::string m_argname;
-	uint32_t m_tbool;
 	std::string m_tstr;
-	uint64_t m_u64val;
-	int64_t m_s64val;
-	double m_dval;
+	union {
+		uint32_t u32;
+		uint64_t u64;
+		int64_t s64;
+		double d;
+	} m_val;
 	std::vector<uint64_t> m_last_proc_switch_times;
-	std::unique_ptr<libsinsp::state::dynamic_struct::field_accessor<uint64_t>> m_thread_dyn_field_accessor;
+	std::unique_ptr<libsinsp::state::dynamic_struct::field_accessor<uint64_t>>
+	        m_thread_dyn_field_accessor;
 };

@@ -20,11 +20,9 @@ limitations under the License.
 
 #include <libsinsp/sinsp_filtercheck.h>
 
-class sinsp_filter_check_fd : public sinsp_filter_check
-{
+class sinsp_filter_check_fd : public sinsp_filter_check {
 public:
-	enum check_type
-	{
+	enum check_type {
 		TYPE_FDNUM = 0,
 		TYPE_FDTYPE = 1,
 		TYPE_FDTYPECHAR = 2,
@@ -69,37 +67,47 @@ public:
 		TYPE_INO = 41,
 		TYPE_FDNAMERAW = 42,
 		TYPE_FDTYPES = 43,
+		TYPE_FDUPPER = 44,
+		TYPE_FDLOWER = 45,
 	};
 
 	sinsp_filter_check_fd();
 	virtual ~sinsp_filter_check_fd() = default;
 
 	std::unique_ptr<sinsp_filter_check> allocate_new() override;
-	int32_t parse_field_name(const char* str, bool alloc_state, bool needed_for_filtering) override;
-	bool extract(sinsp_evt*, OUT std::vector<extract_value_t>& values, bool sanitize_strings = true) override;
+	int32_t parse_field_name(std::string_view,
+	                         bool alloc_state,
+	                         bool needed_for_filtering) override;
 
 protected:
-	uint8_t* extract(sinsp_evt*, OUT uint32_t* len, bool sanitize_strings = true) override;
+	bool extract_nocache(sinsp_evt*,
+	                     std::vector<extract_value_t>& values,
+	                     bool sanitize_strings = true) override;
+	uint8_t* extract_single(sinsp_evt*, uint32_t* len, bool sanitize_strings = true) override;
 	bool compare_nocache(sinsp_evt*) override;
 
 private:
-	int32_t extract_arg(std::string fldname, std::string val);
-	uint8_t* extract_from_null_fd(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings);
-	bool extract_fdname_from_creator(sinsp_evt *evt, OUT uint32_t* len, bool sanitize_strings, bool fd_nameraw = false);
-	bool extract_fd(sinsp_evt *evt);
+	int32_t extract_arg(std::string_view fldname, std::string_view val);
+	uint8_t* extract_from_null_fd(sinsp_evt* evt, uint32_t* len, bool sanitize_strings);
+	bool extract_fdname_from_creator(sinsp_evt* evt,
+	                                 uint32_t* len,
+	                                 bool sanitize_strings,
+	                                 bool fd_nameraw = false);
+	bool extract_fd(sinsp_evt* evt);
 
-	bool compare_ip(sinsp_evt *evt);
-	bool compare_net(sinsp_evt *evt);
-	bool compare_port(sinsp_evt *evt);
-	bool compare_domain(sinsp_evt *evt);
+	bool compare_ip(sinsp_evt* evt);
+	bool compare_net(sinsp_evt* evt);
+	bool compare_port(sinsp_evt* evt);
+	bool compare_domain(sinsp_evt* evt);
 
 	sinsp_threadinfo* m_tinfo;
 	sinsp_fdinfo* m_fdinfo;
 	std::string m_tstr;
 	uint8_t m_tcstr[2];
-	uint32_t m_tbool;
 	int64_t m_argid;
 
-	/* Used in extract helper to save uint64_t data */
-	uint64_t m_conv_uint64;
+	union {
+		uint32_t u32;
+		uint64_t u64;
+	} m_val;
 };
