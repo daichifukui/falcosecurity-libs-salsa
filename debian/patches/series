@@ -4,4 +4,3 @@ fix-build-duplicate-socket-definitions.patch
 test-suite-uses-32bit-friendly-types.patch
 sinsp-pkgconfig-has-usable-grpc.patch
 libsinsp-added-missing-libraries.patch
-libsinsp-removed-libluajit-from-pkgconfig.patch
