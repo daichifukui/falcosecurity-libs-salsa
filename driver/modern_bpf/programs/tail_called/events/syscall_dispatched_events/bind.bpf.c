@@ -12,17 +12,13 @@
 /*=============================== ENTER EVENT ===========================*/
 
 SEC("tp_btf/sys_enter")
-int BPF_PROG(bind_e,
-	     struct pt_regs *regs,
-	     long id)
-{
+int BPF_PROG(bind_e, struct pt_regs *regs, long id) {
 	/* Collect parameters at the beginning to easily manage socketcalls */
-	unsigned long args[1];
-	extract__network_args(args, 1, regs);
+	unsigned long socket_fd = 0;
+	extract__network_args(&socket_fd, 1, regs);
 
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, ctx, BIND_E_SIZE, PPME_SOCKET_BIND_E))
-	{
+	if(!ringbuf__reserve_space(&ringbuf, ctx, BIND_E_SIZE, PPME_SOCKET_BIND_E)) {
 		return 0;
 	}
 
@@ -31,8 +27,7 @@ int BPF_PROG(bind_e,
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	/* Parameter 1: fd (type: PT_FD) */
-	int32_t fd = (int32_t)args[0];
-	ringbuf__store_s64(&ringbuf, (int64_t)fd);
+	ringbuf__store_s64(&ringbuf, (int64_t)(int32_t)socket_fd);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -46,18 +41,13 @@ int BPF_PROG(bind_e,
 /*=============================== EXIT EVENT ===========================*/
 
 SEC("tp_btf/sys_exit")
-int BPF_PROG(bind_x,
-	     struct pt_regs *regs,
-	     long ret)
-{
-	if(maps__get_dropping_mode() && ret < 0)
-	{
+int BPF_PROG(bind_x, struct pt_regs *regs, long ret) {
+	if(maps__get_dropping_mode() && ret < 0) {
 		return 0;
 	}
 
 	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap)
-	{
+	if(!auxmap) {
 		return 0;
 	}
 
@@ -65,7 +55,7 @@ int BPF_PROG(bind_x,
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 	/* Collect parameters at the beginning to easily manage socketcalls */
-	unsigned long args[3];
+	unsigned long args[3] = {0};
 	extract__network_args(args, 3, regs);
 
 	/* Parameter 1: res (type: PT_ERRNO) */

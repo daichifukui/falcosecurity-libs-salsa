@@ -20,11 +20,9 @@ limitations under the License.
 
 #include <libsinsp/sinsp_filtercheck.h>
 
-class sinsp_filter_check_gen_event : public sinsp_filter_check
-{
+class sinsp_filter_check_gen_event : public sinsp_filter_check {
 public:
-	enum check_type
-	{
+	enum check_type {
 		TYPE_NUMBER = 0,
 		TYPE_TIME = 1,
 		TYPE_TIME_S = 2,
@@ -51,11 +49,13 @@ public:
 	std::unique_ptr<sinsp_filter_check> allocate_new() override;
 
 protected:
-	uint8_t* extract(sinsp_evt*, OUT uint32_t* len, bool sanitize_strings = true) override;
-	Json::Value extract_as_js(sinsp_evt*, OUT uint32_t* len) override;
+	uint8_t* extract_single(sinsp_evt*, uint32_t* len, bool sanitize_strings = true) override;
+	Json::Value extract_as_js(sinsp_evt*, uint32_t* len) override;
 
 private:
-	uint64_t m_u64val;
-	uint32_t m_u32val;
+	union {
+		uint64_t u64;
+		uint32_t u32;
+	} m_val;
 	std::string m_strstorage;
 };

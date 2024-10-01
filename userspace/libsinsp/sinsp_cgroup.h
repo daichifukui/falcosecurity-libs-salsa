@@ -28,20 +28,25 @@ class sinsp_threadinfo;
 
 class sinsp_cgroup {
 public:
-	sinsp_cgroup();
+	sinsp_cgroup(bool with_self_cg = false);
 
-	explicit sinsp_cgroup(std::string &&root);
+	explicit sinsp_cgroup(std::string &&root, bool with_self_cg = false);
 
 	virtual ~sinsp_cgroup();
 
 	std::shared_ptr<std::string> lookup_cgroup_dir(const std::string &subsys, int &version);
 
-	void lookup_cgroups(sinsp_threadinfo& tinfo);
+	void lookup_cgroups(sinsp_threadinfo &tinfo);
 
 	static sinsp_cgroup &instance();
+
+	bool in_cgroupns() const;
+
+	std::string self_v2() const;
 
 protected:
 	std::string m_root;
 	struct scap_cgroup_interface m_scap_cgroup;
-	std::unordered_map<std::string, std::pair<std::shared_ptr<std::string>, int>> m_cgroup_dir_cache;
+	std::unordered_map<std::string, std::pair<std::shared_ptr<std::string>, int>>
+	        m_cgroup_dir_cache;
 };

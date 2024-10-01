@@ -11,13 +11,9 @@
 /*=============================== ENTER EVENT ===========================*/
 
 SEC("tp_btf/sys_enter")
-int BPF_PROG(sendto_e,
-	     struct pt_regs *regs,
-	     long id)
-{
+int BPF_PROG(sendto_e, struct pt_regs *regs, long id) {
 	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap)
-	{
+	if(!auxmap) {
 		return 0;
 	}
 	auxmap__preload_event_header(auxmap, PPME_SOCKET_SENDTO_E);
@@ -25,7 +21,7 @@ int BPF_PROG(sendto_e,
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	/* Collect parameters at the beginning to manage socketcalls */
-	unsigned long args[5];
+	unsigned long args[5] = {0};
 	extract__network_args(args, 5, regs);
 
 	/* Parameter 1: fd (type: PT_FD) */
@@ -43,13 +39,10 @@ int BPF_PROG(sendto_e,
 	 * the `bpf_probe_read()` call we fail. Probably we have to move it
 	 * in the exit event.
 	 */
-	if(socket_fd >= 0)
-	{
+	if(socket_fd >= 0) {
 		struct sockaddr *usrsockaddr = (struct sockaddr *)args[4];
 		auxmap__store_socktuple_param(auxmap, socket_fd, OUTBOUND, usrsockaddr);
-	}
-	else
-	{
+	} else {
 		auxmap__store_empty_param(auxmap);
 	}
 
@@ -67,13 +60,9 @@ int BPF_PROG(sendto_e,
 /*=============================== EXIT EVENT ===========================*/
 
 SEC("tp_btf/sys_exit")
-int BPF_PROG(sendto_x,
-	     struct pt_regs *regs,
-	     long ret)
-{
+int BPF_PROG(sendto_x, struct pt_regs *regs, long ret) {
 	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap)
-	{
+	if(!auxmap) {
 		return 0;
 	}
 
@@ -85,17 +74,16 @@ int BPF_PROG(sendto_x,
 	auxmap__store_s64_param(auxmap, ret);
 
 	/* Collect parameters at the beginning to manage socketcalls */
-	unsigned long args[3];
+	unsigned long args[3] = {0};
 	extract__network_args(args, 3, regs);
 
 	/* If the syscall doesn't fail we use the return value as `size`
 	 * otherwise we need to rely on the syscall parameter provided by the user.
 	 */
-	uint16_t bytes_to_read = ret > 0 ? ret : args[2];
+	int64_t bytes_to_read = ret > 0 ? ret : args[2];
 	uint16_t snaplen = maps__get_snaplen();
-	apply_dynamic_snaplen(regs, &snaplen, false);
-	if(snaplen > bytes_to_read)
-	{
+	apply_dynamic_snaplen(regs, &snaplen, false, PPME_SOCKET_SENDTO_X);
+	if((int64_t)snaplen > bytes_to_read) {
 		snaplen = bytes_to_read;
 	}
 

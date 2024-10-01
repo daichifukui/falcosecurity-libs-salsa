@@ -23,14 +23,13 @@ limitations under the License.
 #include <libscap/metrics_v2.h>
 #include <libscap/engine/kmod/scap_kmod_stats.h>
 
-
-struct kmod_engine
-{
+struct kmod_engine {
 	struct scap_device_set m_dev_set;
 	char* m_lasterr;
 	interesting_ppm_sc_set curr_sc_set;
 	uint64_t m_api_version;
 	uint64_t m_schema_version;
 	bool capturing;
-	metrics_v2 m_stats[KMOD_MAX_KERNEL_COUNTERS_STATS];
+	metrics_v2* m_stats;
+	uint32_t m_nstats;
 };

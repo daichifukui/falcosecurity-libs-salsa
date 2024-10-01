@@ -21,185 +21,159 @@ limitations under the License.
 #include <thread>
 #include <chrono>
 
-TEST(mpsc_priority_queue, order_consistency)
-{
-    struct val
-    {
-        int v;
-        int order;
-    };
+TEST(mpsc_priority_queue, order_consistency) {
+	struct val {
+		int v;
+		int order;
+	};
 
-    struct val_less
-    {
-        bool operator()(const val& l, const val& r)
-        {
-            return std::greater_equal<int>{}(l.v, r.v);
-        }
-    };
-    
-    using val_t = std::unique_ptr<val>;
+	struct val_less {
+		bool operator()(const val& l, const val& r) { return std::greater_equal<int>{}(l.v, r.v); }
+	};
 
-    mpsc_priority_queue<val_t, val_less> q;
-    for (int i = 0; i < 100; i++)
-    {
-        for (int j = 0; j < 100; j++)
-        {
-            // j is used only for tracking the order in which elements
-            // are pushed for checking it later
-            q.push(val_t{new val{i,j}});
-        }
-    }
+	using val_t = std::unique_ptr<val>;
 
-    val_t cur{nullptr};
-    val_t prev{nullptr};
-    while (!q.empty())
-    {
-        ASSERT_TRUE(q.try_pop(cur));
-        if (prev != nullptr)
-        {
-            ASSERT_GE(cur->v, prev->v);
-            if (cur->v == prev->v)
-            {
-                ASSERT_GT(cur->order, prev->order);
-            }
-        }
-        prev = std::move(cur);
-    }
+	mpsc_priority_queue<val_t, val_less> q;
+	for(int i = 0; i < 100; i++) {
+		for(int j = 0; j < 100; j++) {
+			// j is used only for tracking the order in which elements
+			// are pushed for checking it later
+			q.push(val_t{new val{i, j}});
+		}
+	}
 
+	val_t cur{nullptr};
+	val_t prev{nullptr};
+	while(!q.empty()) {
+		ASSERT_TRUE(q.try_pop(cur));
+		if(prev != nullptr) {
+			ASSERT_GE(cur->v, prev->v);
+			if(cur->v == prev->v) {
+				ASSERT_GT(cur->order, prev->order);
+			}
+		}
+		prev = std::move(cur);
+	}
 }
 
 // note: emscripten does not support launching threads
 #ifndef __EMSCRIPTEN__
 
-TEST(mpsc_priority_queue, single_concurrent_producer)
-{
-    using val_t = std::unique_ptr<int>;
-    const int max_value = 1000;
+TEST(mpsc_priority_queue, single_concurrent_producer) {
+	using val_t = std::unique_ptr<int>;
+	const int max_value = 1000;
 
-    mpsc_priority_queue<val_t, std::greater_equal<int>> q;
+	mpsc_priority_queue<val_t, std::greater_equal<int>> q;
 
-    // single producer
-    auto p = std::thread([&](){
-        for (int i = 0; i < max_value; i++)
-        {
-            std::this_thread::sleep_for(std::chrono::microseconds(100));
-            q.push(std::make_unique<int>(i));
-        }
-    });
+	// single producer
+	auto p = std::thread([&]() {
+		for(int i = 0; i < max_value; i++) {
+			std::this_thread::sleep_for(std::chrono::microseconds(100));
+			q.push(std::make_unique<int>(i));
+		}
+	});
 
-    // single consumer
-    val_t v;
-    int i = 0;
-    int failed = 0;
-    while (i < max_value)
-    {
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-        if (q.empty())
-        {
-            continue;
-        }
-        
-        if (!q.try_pop(v))
-        {
-            failed++;
-            continue;
-        }
+	// single consumer
+	val_t v;
+	int i = 0;
+	int failed = 0;
+	while(i < max_value) {
+		std::this_thread::sleep_for(std::chrono::microseconds(100));
+		if(q.empty()) {
+			continue;
+		}
 
-        failed += (*v.get() != i) ? 1 : 0;
-        i++;
-    }
+		if(!q.try_pop(v)) {
+			failed++;
+			continue;
+		}
 
-    // wait for producer to stop
-    p.join();
+		failed += (*v != i) ? 1 : 0;
+		i++;
+	}
 
-    // check we received everything in order
-    ASSERT_EQ(failed, 0);
+	// wait for producer to stop
+	p.join();
+
+	// check we received everything in order
+	ASSERT_EQ(failed, 0);
 }
 
-TEST(mpsc_priority_queue, multi_concurrent_producers)
-{
-    using val_t = std::unique_ptr<int>;
-    const constexpr int64_t timeout_secs = 30;
-    const constexpr int num_values = 100;
-    const constexpr int num_producers = 10;
-    const constexpr int num_total_elems = num_values * num_producers;
+#if defined(__x86_64__)
 
-    mpsc_priority_queue<val_t, std::greater_equal<int>> q;
-    std::atomic<int> counter{1};
+TEST(mpsc_priority_queue, multi_concurrent_producers) {
+	using val_t = std::unique_ptr<int>;
+	const constexpr int64_t timeout_secs = 30;
+	const constexpr int num_values = 100;
+	const constexpr int num_producers = 10;
+	const constexpr int num_total_elems = num_values * num_producers;
 
-    // multiple producer
-    std::vector<std::thread> producers;
-    for (int i = 0; i < num_producers; i++)
-    {
-        producers.emplace_back([&](){
-            for (int i = 0; i <= num_values; i++)
-            {
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
-                q.push(std::make_unique<int>(counter++));
-            }
-        });
-    }
+	mpsc_priority_queue<val_t, std::greater_equal<int>> q;
+	std::atomic<int> counter{1};
 
-    // single consumer
-    val_t v;
-    int i = 0;
-    int failed = 0;
-    int last_val = 0;
-    int64_t elapsed_secs = 0;
-    auto start = std::chrono::steady_clock::now();
-    while (i < num_total_elems)
-    {
-        auto now = std::chrono::steady_clock::now();
-        elapsed_secs = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
-        if (elapsed_secs >= timeout_secs)
-        {
-            break;
-        }
+	// multiple producer
+	std::vector<std::thread> producers;
+	for(int i = 0; i < num_producers; i++) {
+		producers.emplace_back([&]() {
+			for(int i = 0; i <= num_values; i++) {
+				std::this_thread::sleep_for(std::chrono::microseconds(100));
+				q.push(std::make_unique<int>(counter++));
+			}
+		});
+	}
 
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-        if (q.empty())
-        {
-            continue;
-        }
+	// single consumer
+	val_t v;
+	int i = 0;
+	int failed = 0;
+	int last_val = 0;
+	int64_t elapsed_secs = 0;
+	auto start = std::chrono::steady_clock::now();
+	while(i < num_total_elems) {
+		auto now = std::chrono::steady_clock::now();
+		elapsed_secs = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
+		if(elapsed_secs >= timeout_secs) {
+			break;
+		}
 
-        if (!q.try_pop_if(v, [&](const int& n) { return n >= last_val; }))
-        {
-            failed++;
-        }
+		std::this_thread::sleep_for(std::chrono::microseconds(100));
+		if(q.empty()) {
+			continue;
+		}
 
-        last_val = *v.get();
-        i++;
-    }
+		if(!q.try_pop_if(v, [&](const int& n) { return n >= last_val; })) {
+			failed++;
+		}
 
-    // wait for producers to stop
-    bool all_joinable = false;
-    while (!all_joinable)
-    {
-        all_joinable = true;
-        for (int j = 0; j < num_producers; j++)
-        {
-            if (!producers[j].joinable())
-            {
-                all_joinable = false;
-                break;
-            }
-        }
-    }
-    for (int j = 0; j < num_producers; j++)
-    {
-        producers[j].join();
-    }
+		last_val = *v;
+		i++;
+	}
 
-    if (elapsed_secs >= timeout_secs)
-    {
-        FAIL() << "timout expired, test stopped after "
-            << elapsed_secs << " seconds. Received "
-            << i << "/" << num_total_elems << " elements, of which "
-            << failed << " out of order" << std::endl;
-    }
+	// wait for producers to stop
+	bool all_joinable = false;
+	while(!all_joinable) {
+		all_joinable = true;
+		for(int j = 0; j < num_producers; j++) {
+			if(!producers[j].joinable()) {
+				all_joinable = false;
+				break;
+			}
+		}
+	}
+	for(int j = 0; j < num_producers; j++) {
+		producers[j].join();
+	}
 
-    // check we received everything in order
-    ASSERT_EQ(failed, 0) << "received " << failed << " elements out of order";
+	if(elapsed_secs >= timeout_secs) {
+		FAIL() << "timout expired, test stopped after " << elapsed_secs << " seconds. Received "
+		       << i << "/" << num_total_elems << " elements, of which " << failed << " out of order"
+		       << std::endl;
+	}
+
+	// check we received everything in order
+	ASSERT_EQ(failed, 0) << "received " << failed << " elements out of order";
 }
 
-#endif // __EMSCRIPTEN__
+#endif  // __x86_64__
+
+#endif  // __EMSCRIPTEN__

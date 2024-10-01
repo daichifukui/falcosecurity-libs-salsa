@@ -22,8 +22,7 @@ An image is worth a thousand words, they say:
 
 * [_driver/_](./driver) contains kernel module and eBPF probe source code,
 so-called **drivers**.       
-* [_userspace/_](./userspace) contains libscap and libsinsp libraries code,
-plus chisels related code and common utilities.
+* [_userspace/_](./userspace) contains libscap and libsinsp libraries code.
   * **libscap** (aka lib for *System CAPture*) is the userspace library
   that directly communicates with the drivers, reading syscall events from
   the ring buffer (where drivers place them), and forwarding them
@@ -33,9 +32,6 @@ plus chisels related code and common utilities.
   libscap and enriches them with machine state: moreover, it performs
   events filtering with rule evaluation through its internal rule engine.
   Finally, it manages outputs. 
-  * **chisels** are just little Lua scripts to analyze an event stream
-  and perform useful actions. In this subfolder, the backend code for
-  chisels support can be found.  
 * [_proposals/_](./proposals) unexpectedly contains the list of proposals.
 * [_cmake/modules/_](./cmake/modules) contains modules to build
 external dependencies, plus the libscap and libsinsp ones; consumers
@@ -45,13 +41,13 @@ external dependencies, plus the libscap and libsinsp ones; consumers
 
 Our drivers officially support the following architectures:
 
-|             | Kernel module                                                                                | eBPF probe | Modern eBPF probe | Status |
-| ----------- |----------------------------------------------------------------------------------------------| ---------- | ----------------- | ------ |
-| **x86_64**  | >= 2.6                                                                                       | >= 4.14    | >= 5.8            | _STABLE_ |
-| **aarch64** | >= [3.16](https://github.com/torvalds/linux/commit/055b1212d141f1f398fca548f8147787c0b6253f) | >= 4.17    | >= 5.8            | _STABLE_ |
-| **s390x**   | >= 2.6                                                                                       | >= [5.5](https://github.com/torvalds/linux/commit/6ae08ae3dea) | >= 5.8            | _EXPERIMENTAL_ |
-| **riscv64** | >= [5.0](https://github.com/torvalds/linux/commit/5aeb1b36cedd3a1dfdbfe368629fed52dee34103)  | N/A                                                            | N/A               | _EXPERIMENTAL_ |
-| **ppc64le** | >=2.6  | >=4.18         | >= 5.8               | _EXPERIMENTAL_ |
+|             | Kernel module                                                                                | eBPF probe                                                                                  | Modern eBPF probe | Status |
+| ----------- |----------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------| ----------------- | ------ |
+| **x86_64**  | >= 2.6                                                                                       | >= 4.14                                                                                     | >= 5.8            | _STABLE_ |
+| **aarch64** | >= [3.16](https://github.com/torvalds/linux/commit/055b1212d141f1f398fca548f8147787c0b6253f) | >= 4.17                                                                                     | >= 5.8            | _STABLE_ |
+| **s390x**   | >= 2.6                                                                                       | >= [5.5](https://github.com/torvalds/linux/commit/6ae08ae3dea)                              | >= 5.8            | _EXPERIMENTAL_ |
+| **riscv64** | >= [5.0](https://github.com/torvalds/linux/commit/5aeb1b36cedd3a1dfdbfe368629fed52dee34103)  | N/A                                                                                         | N/A               | _EXPERIMENTAL_ |
+| **ppc64le** | >= 2.6                                                                                       | >= [5.1](https://github.com/torvalds/linux/commit/ed1cd6deb013a11959d17a94e35ce159197632da) | >= 5.8               | _STABLE_ |
 
 
 To access up-to-date status reports on Falco drivers kernel testing, please visit this [page](https://falcosecurity.github.io/libs/). It provides a list of supported syscalls as well as the [report](https://falcosecurity.github.io/libs/report/).

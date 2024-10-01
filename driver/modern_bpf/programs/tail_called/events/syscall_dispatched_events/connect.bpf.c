@@ -12,20 +12,16 @@
 /*=============================== ENTER EVENT ===========================*/
 
 SEC("tp_btf/sys_enter")
-int BPF_PROG(connect_e,
-	     struct pt_regs *regs,
-	     long id)
-{
+int BPF_PROG(connect_e, struct pt_regs *regs, long id) {
 	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap)
-	{
+	if(!auxmap) {
 		return 0;
 	}
 	auxmap__preload_event_header(auxmap, PPME_SOCKET_CONNECT_E);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
-	unsigned long args[3];
+	unsigned long args[3] = {0};
 	extract__network_args(args, 3, regs);
 
 	/* Parameter 1: fd (type: PT_FD)*/
@@ -51,13 +47,9 @@ int BPF_PROG(connect_e,
 /*=============================== EXIT EVENT ===========================*/
 
 SEC("tp_btf/sys_exit")
-int BPF_PROG(connect_x,
-	     struct pt_regs *regs,
-	     long ret)
-{
+int BPF_PROG(connect_x, struct pt_regs *regs, long ret) {
 	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap)
-	{
+	if(!auxmap) {
 		return 0;
 	}
 
@@ -65,27 +57,25 @@ int BPF_PROG(connect_x,
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
-	unsigned long args[1];
-	extract__network_args(args, 1, regs);
+	unsigned long socket_fd = 0;
+	extract__network_args(&socket_fd, 1, regs);
 
 	/* Parameter 1: res (type: PT_ERRNO) */
 	auxmap__store_s64_param(auxmap, ret);
 
-	int32_t socket_fd = (int32_t)args[0];
-
 	/* Parameter 2: tuple (type: PT_SOCKTUPLE) */
 	/* We need a valid sockfd to extract source data.*/
-	if(ret == 0 || ret == -EINPROGRESS)
-	{
-		auxmap__store_socktuple_param(auxmap, socket_fd, OUTBOUND, NULL);
-	}
-	else
-	{
+	if(ret == 0 || ret == -EINPROGRESS) {
+		auxmap__store_socktuple_param(auxmap, (int32_t)socket_fd, OUTBOUND, NULL);
+	} else {
 		auxmap__store_empty_param(auxmap);
 	}
 
 	/* Parameter 3: fd (type: PT_FD)*/
-	auxmap__store_s64_param(auxmap, (int64_t)socket_fd);
+	/* We need the double cast to extract the first 4 bytes and then
+	 * convert them to a signed integer on 64-bit
+	 */
+	auxmap__store_s64_param(auxmap, (int64_t)(int32_t)socket_fd);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 

@@ -12,17 +12,13 @@
 /*=============================== ENTER EVENT ===========================*/
 
 SEC("tp_btf/sys_enter")
-int BPF_PROG(recvmsg_e,
-	     struct pt_regs *regs,
-	     long id)
-{
+int BPF_PROG(recvmsg_e, struct pt_regs *regs, long id) {
 	/* Collect parameters at the beginning to manage socketcalls */
-	unsigned long args[1];
-	extract__network_args(args, 1, regs);
+	unsigned long socket_fd = 0;
+	extract__network_args(&socket_fd, 1, regs);
 
 	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, ctx, RECVMSG_E_SIZE, PPME_SOCKET_RECVMSG_E))
-	{
+	if(!ringbuf__reserve_space(&ringbuf, ctx, RECVMSG_E_SIZE, PPME_SOCKET_RECVMSG_E)) {
 		return 0;
 	}
 
@@ -31,8 +27,7 @@ int BPF_PROG(recvmsg_e,
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	/* Parameter 1: fd (type: PT_FD)*/
-	int32_t fd = (int32_t)args[0];
-	ringbuf__store_s64(&ringbuf, (int64_t)fd);
+	ringbuf__store_s64(&ringbuf, (int64_t)(int32_t)socket_fd);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
@@ -46,13 +41,9 @@ int BPF_PROG(recvmsg_e,
 /*=============================== EXIT EVENT ===========================*/
 
 SEC("tp_btf/sys_exit")
-int BPF_PROG(recvmsg_x,
-	     struct pt_regs *regs,
-	     long ret)
-{
+int BPF_PROG(recvmsg_x, struct pt_regs *regs, long ret) {
 	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap)
-	{
+	if(!auxmap) {
 		return 0;
 	}
 
@@ -63,13 +54,7 @@ int BPF_PROG(recvmsg_x,
 	/* Parameter 1: res (type: PT_ERRNO) */
 	auxmap__store_s64_param(auxmap, ret);
 
-	/* Please note: when the peer has performed an orderly shutdown the return value is 0
-	 * and we cannot catch the right length of the data received from the return value.
-	 * Right now in this case we send an empty parameter to userspace.
-	 */
-	if(ret > 0)
-	{
-
+	if(ret >= 0) {
 		/* Parameter 2: size (type: PT_UINT32) */
 		auxmap__store_u32_param(auxmap, (uint32_t)ret);
 
@@ -77,34 +62,34 @@ int BPF_PROG(recvmsg_x,
 		 * have in the buffer.
 		 */
 		uint16_t snaplen = maps__get_snaplen();
-		apply_dynamic_snaplen(regs, &snaplen, true);
-		if(snaplen > ret)
-		{
+		apply_dynamic_snaplen(regs, &snaplen, true, PPME_SOCKET_RECVMSG_X);
+		if(snaplen > ret) {
 			snaplen = ret;
 		}
 
 		/* Collect parameters at the beginning to manage socketcalls */
-		unsigned long args[2];
+		unsigned long args[2] = {0};
 		extract__network_args(args, 2, regs);
 
 		/* Parameter 3: data (type: PT_BYTEBUF) */
 		unsigned long msghdr_pointer = args[1];
-		struct user_msghdr msghhdr = auxmap__store_msghdr_data_param(auxmap, msghdr_pointer, snaplen);
+		struct user_msghdr msghhdr =
+		        auxmap__store_msghdr_data_param(auxmap, msghdr_pointer, snaplen);
 
 		/* Parameter 4: tuple (type: PT_SOCKTUPLE) */
 		uint32_t socket_fd = (uint32_t)args[0];
-		auxmap__store_socktuple_param(auxmap, socket_fd, INBOUND, NULL);
+		auxmap__store_socktuple_param(auxmap, socket_fd, INBOUND, msghhdr.msg_name);
 
 		/* Parameter 5: msg_control (type: PT_BYTEBUF) */
-		if (msghhdr.msg_control != NULL)
-		{
-			auxmap__store_bytebuf_param(auxmap, (unsigned long)msghhdr.msg_control, msghhdr.msg_controllen, USER);
+		if(msghhdr.msg_control != NULL) {
+			auxmap__store_bytebuf_param(auxmap,
+			                            (unsigned long)msghhdr.msg_control,
+			                            msghhdr.msg_controllen,
+			                            USER);
 		} else {
 			auxmap__store_empty_param(auxmap);
 		}
-	}
-	else
-	{
+	} else {
 		/* Parameter 2: size (type: PT_UINT32) */
 		auxmap__store_u32_param(auxmap, 0);
 
