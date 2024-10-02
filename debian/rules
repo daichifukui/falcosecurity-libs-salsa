@@ -15,7 +15,8 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 	dh $@
 
 override_dh_auto_configure:
-	dh_auto_configure -- \
+	dh_auto_configure \
+		-O--buildsystem=cmake -- \
 		-DUSE_BUNDLED_DEPS=OFF \
 		-DUSE_BUNDLED_VALIJSON=OFF \
 		-DBUILD_SHARED_LIBS=ON \
