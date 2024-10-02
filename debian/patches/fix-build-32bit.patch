@@ -1,21 +1,16 @@
 Author: Gianfranco Costamagna
 Origin: https://github.com/falcosecurity/libs/issues/1203#issuecomment-1706496083
-diff --git a/driver/syscall_table64.c b/driver/syscall_table64.c
-index b8b6a1b..4c4c941 100644
---- a/driver/syscall_table64.c
-+++ b/driver/syscall_table64.c
-@@ -25,12 +25,14 @@ or GPL2.txt for full copies of the license.
- #elif defined(__s390x__)
- #include "syscall_compat_s390x.h"
+diff --git a/driver/syscall_compat.h b/driver/syscall_compat.h
+index 485a875..951aab1 100644
+--- a/driver/syscall_compat.h
++++ b/driver/syscall_compat.h
+@@ -9,7 +9,9 @@
  #elif defined(__powerpc__)
  #include "syscall_compat_ppc64le.h"
  #elif defined(__riscv)
  #include "syscall_compat_riscv64.h"
+ #elif defined(__loongarch__)
+ #include "syscall_compat_loongarch64.h"
 +#else
 +#include <asm/unistd.h>
  #endif /* __x86_64__ */
- #elif defined(_MSC_VER) || defined(__EMSCRIPTEN__)
- // these are Linux syscall numbers and obviously meaningless for Windows/macOS
- // but we need *some* definition so that we have a mapping for scap_ppm_sc.c
- #include "syscall_compat_x86_64.h"
- #endif /* __GNUC__ */
