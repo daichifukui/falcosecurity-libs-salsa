@@ -40,7 +40,8 @@ Provides: ${t64:Provides}
 Replaces: libfalcosecurity0
 Breaks: libfalcosecurity0 (<< ${source:Version})
 Section: libs
-Architecture: any
+# Disabling i386 builds for now; broken upstream. See: https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1067619
+Architecture: amd64 arm64 armel armhf mips64el ppc64el riscv64 s390x
 Multi-Arch: same
 Pre-Depends: ${misc:Pre-Depends}
 Depends: ${shlibs:Depends}, ${misc:Depends}
@@ -56,7 +57,8 @@ Description: Core libraries for Falco and Sysdig
 
 Package: libfalcosecurity0-dev
 Section: libdevel
-Architecture: any
+# Disabling i386 builds for now; broken upstream. See: https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1067619
+Architecture: amd64 arm64 armel armhf mips64el ppc64el riscv64 s390x
 Multi-Arch: same
 Depends: ${misc:Depends}, libfalcosecurity0t64 (= ${binary:Version})
 Description: Core libraries for Falco and Sysdig
