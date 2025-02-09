@@ -20,8 +20,6 @@ or GPL2.txt for full copies of the license.
 #define FILLER_REF(x) 0, PPM_FILLER_##x
 #endif /* __KERNEL__ */
 
-#define f_sys_socket_x f_sys_single_x
-
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
@@ -43,7 +41,7 @@ const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
         [PPME_SOCKET_CONNECT_E] = {FILLER_REF(sys_connect_e)},
         [PPME_SOCKET_CONNECT_X] = {FILLER_REF(sys_connect_x)},
         [PPME_SOCKET_LISTEN_E] = {FILLER_REF(sys_listen_e)},
-        [PPME_SOCKET_LISTEN_X] = {FILLER_REF(sys_single_x)},
+        [PPME_SOCKET_LISTEN_X] = {FILLER_REF(sys_listen_x)},
         [PPME_SOCKET_SEND_E] = {FILLER_REF(sys_send_e)},
         [PPME_SOCKET_SEND_X] = {FILLER_REF(sys_send_x)},
         [PPME_SOCKET_SENDTO_E] = {FILLER_REF(sys_sendto_e)},
@@ -67,11 +65,11 @@ const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
         [PPME_SOCKET_SENDMSG_E] = {FILLER_REF(sys_sendmsg_e)},
         [PPME_SOCKET_SENDMSG_X] = {FILLER_REF(sys_sendmsg_x)},
         [PPME_SOCKET_SENDMMSG_E] = {FILLER_REF(sys_empty)},
-        [PPME_SOCKET_SENDMMSG_X] = {FILLER_REF(sys_empty)},
+        [PPME_SOCKET_SENDMMSG_X] = {FILLER_REF(sys_sendmmsg_x)},
         [PPME_SOCKET_RECVMSG_E] = {FILLER_REF(sys_recvmsg_e)},
         [PPME_SOCKET_RECVMSG_X] = {FILLER_REF(sys_recvmsg_x)},
         [PPME_SOCKET_RECVMMSG_E] = {FILLER_REF(sys_empty)},
-        [PPME_SOCKET_RECVMMSG_X] = {FILLER_REF(sys_empty)},
+        [PPME_SOCKET_RECVMMSG_X] = {FILLER_REF(sys_recvmmsg_x)},
         [PPME_SYSCALL_CREAT_E] = {FILLER_REF(sys_creat_e)},
         [PPME_SYSCALL_CREAT_X] = {FILLER_REF(sys_creat_x)},
         [PPME_SYSCALL_PIPE_E] = {FILLER_REF(sys_empty)},
@@ -115,7 +113,7 @@ const struct ppm_event_entry g_ppm_events[PPM_EVENT_MAX] = {
         [PPME_SYSCALL_UNLINKAT_E] = {FILLER_REF(sys_autofill), 2, APT_REG, {{0}, {1}}},
         [PPME_SYSCALL_UNLINKAT_X] = {FILLER_REF(sys_single_x)},
         [PPME_SYSCALL_PREAD_E] = {FILLER_REF(sys_pread64_e)},
-        [PPME_SYSCALL_PREAD_X] = {FILLER_REF(sys_read_x)},
+        [PPME_SYSCALL_PREAD_X] = {FILLER_REF(sys_pread64_x)},
         [PPME_SYSCALL_PWRITE_E] = {FILLER_REF(sys_pwrite64_e)},
         [PPME_SYSCALL_PWRITE_X] = {FILLER_REF(sys_write_x)},
         [PPME_SYSCALL_READV_E] = {FILLER_REF(sys_readv_e)},

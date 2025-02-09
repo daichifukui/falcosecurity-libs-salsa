@@ -112,7 +112,8 @@ public:
 	// Concatenate posix-style path1 and path2 up to max_len in size, normalizing the result.
 	// path1 MUST be '/' terminated and is not sanitized.
 	// If path2 is absolute, the result will be equivalent to path2.
-	// If the result would be too long, the output will contain the string "/PATH_TOO_LONG" instead.
+	// If the result would be too long, the output will contain the string
+	// "/DIR_TOO_LONG/FILENAME_TOO_LONG" instead.
 	//
 	static std::string concatenate_paths(std::string_view path1, std::string_view path2);
 
@@ -323,16 +324,6 @@ public:
 bool set_socket_blocking(int sock, bool block);
 
 unsigned int read_num_possible_cpus(void);
-
-///////////////////////////////////////////////////////////////////////////////
-// hashing helpers
-///////////////////////////////////////////////////////////////////////////////
-
-// http://www.open-std.org/jtc1/sc22/wg21/docs/papers/2014/n3876.pdf
-template<typename T>
-inline void hash_combine(std::size_t& seed, const T& val) {
-	seed ^= std::hash<T>()(val) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-}
 
 ///////////////////////////////////////////////////////////////////////////////
 // Log helpers

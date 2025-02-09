@@ -27,6 +27,7 @@ limitations under the License.
 #include <libsinsp/sinsp.h>
 #include <libsinsp/sinsp_int.h>
 #include <libscap/scap-int.h>
+#include <libsinsp/user.h>
 
 constexpr static const char* s_thread_table_name = "threads";
 
@@ -47,11 +48,12 @@ sinsp_threadinfo::sinsp_threadinfo(
         sinsp* inspector,
         const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>& dyn_fields):
         table_entry(dyn_fields),
-        m_cgroups(new cgroups_t),
         m_inspector(inspector),
         m_fdtable(inspector),
+        m_main_fdtable(m_fdtable.table_ptr()),
         m_args_table_adapter("args", m_args),
-        m_env_table_adapter("env", m_env) {
+        m_env_table_adapter("env", m_env),
+        m_cgroups_table_adapter("cgroups", m_cgroups) {
 	init();
 }
 
@@ -72,13 +74,13 @@ libsinsp::state::static_struct::field_infos sinsp_threadinfo::static_fields() co
 	define_static_field(ret, this, m_exe_from_memfd, "exe_from_memfd");
 	define_static_field(ret, this, m_args_table_adapter.table_ptr(), "args", true);
 	define_static_field(ret, this, m_env_table_adapter.table_ptr(), "env", true);
-	// m_cgroups
+	define_static_field(ret, this, m_cgroups_table_adapter.table_ptr(), "cgroups", true);
 	define_static_field(ret, this, m_container_id, "container_id");
 	define_static_field(ret, this, m_flags, "flags");
 	define_static_field(ret, this, m_fdlimit, "fd_limit");
-	// m_user
-	// m_loginuser
-	// m_group
+	define_static_field(ret, this, m_uid, "uid");
+	define_static_field(ret, this, m_gid, "gid");
+	define_static_field(ret, this, m_loginuid, "loginuid");
 	// m_cap_permitted
 	// m_cap_effective
 	// m_cap_inheritable
@@ -95,16 +97,15 @@ libsinsp::state::static_struct::field_infos sinsp_threadinfo::static_fields() co
 	define_static_field(ret, this, m_vtid, "vtid");
 	define_static_field(ret, this, m_vpid, "vpid");
 	define_static_field(ret, this, m_vpgid, "vpgid");
+	define_static_field(ret, this, m_pgid, "pgid");
 	define_static_field(ret, this, m_pidns_init_start_ts, "pidns_init_start_ts");
 	define_static_field(ret, this, m_root, "root");
-	// m_program_hash
-	// m_program_hash_scripts
 	define_static_field(ret, this, m_tty, "tty");
 	// m_category
 	// m_clone_ts
 	// m_lastexec_ts
 	// m_latency
-	define_static_field(ret, this, m_fdtable.table_ptr(), "file_descriptors", true);
+	define_static_field(ret, this, m_main_fdtable, "file_descriptors", true);
 	define_static_field(ret, this, m_cwd, "cwd", true);
 	// m_parent_loop_detected
 	return ret;
@@ -115,6 +116,10 @@ void sinsp_threadinfo::init() {
 	m_sid = (uint64_t)-1LL;
 	m_ptid = (uint64_t)-1LL;
 	m_vpgid = (uint64_t)-1LL;
+	m_pgid = (uint64_t)-1LL;
+	m_uid = 0xffffffff;
+	m_gid = 0xffffffff;
+	m_loginuid = 0xffffffff;
 	set_lastevent_data_validity(false);
 	m_reaper_tid = -1;
 	m_not_expired_children = 0;
@@ -138,8 +143,6 @@ void sinsp_threadinfo::init() {
 	m_lastevent_fd = 0;
 	m_last_latency_entertime = 0;
 	m_latency = 0;
-	m_program_hash = 0;
-	m_program_hash_scripts = 0;
 	m_lastevent_data = NULL;
 	m_parent_loop_detected = false;
 	m_tty = 0;
@@ -194,57 +197,6 @@ void sinsp_threadinfo::fix_sockets_coming_from_proc() {
 		}
 		return true;
 	});
-}
-
-#define STR_AS_NUM_JAVA 0x6176616a
-#define STR_AS_NUM_RUBY 0x79627572
-#define STR_AS_NUM_PERL 0x6c726570
-#define STR_AS_NUM_NODE 0x65646f6e
-
-#define MAX_PROG_HASH_LEN 1024
-
-void sinsp_threadinfo::compute_program_hash() {
-	auto curr_hash = std::hash<std::string>()(m_exe);
-	hash_combine(curr_hash, m_container_id);
-	auto rem_len = MAX_PROG_HASH_LEN - (m_exe.size() + m_container_id.size());
-
-	//
-	// By default, the scripts hash is just exe+container
-	//
-	m_program_hash_scripts = curr_hash;
-
-	//
-	// The program hash includes the arguments as well
-	//
-	for(auto arg = m_args.begin(); arg != m_args.end() && rem_len > 0; ++arg) {
-		if(arg->size() >= rem_len) {
-			auto partial_str = arg->substr(0, rem_len);
-			hash_combine(curr_hash, partial_str);
-			break;
-		}
-
-		hash_combine(curr_hash, *arg);
-		rem_len -= arg->size();
-	}
-	m_program_hash = curr_hash;
-
-	//
-	// For some specific processes (essentially the scripting languages)
-	// we include the arguments in the scripts hash as well
-	//
-	if(m_comm.size() == 4) {
-		uint32_t ncomm;
-		memcpy(&ncomm, m_comm.c_str(), 4);
-
-		if(ncomm == STR_AS_NUM_JAVA || ncomm == STR_AS_NUM_RUBY || ncomm == STR_AS_NUM_PERL ||
-		   ncomm == STR_AS_NUM_NODE) {
-			m_program_hash_scripts = m_program_hash;
-		}
-	} else if(m_comm.size() >= 6) {
-		if(m_comm.substr(0, 6) == "python") {
-			m_program_hash_scripts = m_program_hash;
-		}
-	}
 }
 
 void sinsp_threadinfo::add_fd_from_scap(scap_fdinfo* fdi) {
@@ -446,11 +398,12 @@ void sinsp_threadinfo::init(scap_threadinfo* pi) {
 	m_ptid = pi->ptid;
 	m_sid = pi->sid;
 	m_vpgid = pi->vpgid;
+	m_pgid = pi->pgid;
 
 	m_comm = pi->comm;
 	m_exe = pi->exe;
 	/* The exepath is extracted from `/proc/pid/exe`. */
-	m_exepath = pi->exepath;
+	set_exepath(std::string(pi->exepath));
 	m_exe_writable = pi->exe_writable;
 	m_exe_upper_layer = pi->exe_upper_layer;
 	m_exe_lower_layer = pi->exe_lower_layer;
@@ -504,84 +457,11 @@ void sinsp_threadinfo::init(scap_threadinfo* pi) {
 
 	set_group(pi->gid);
 	set_user(pi->uid);
-	set_loginuser((uint32_t)pi->loginuid);
+	set_loginuid((uint32_t)pi->loginuid);
 }
 
-void sinsp_threadinfo::set_user(uint32_t uid) {
-	scap_userinfo* user = m_inspector->m_usergroup_manager.get_user(m_container_id, uid);
-	if(!user) {
-		auto notify = m_inspector->is_live() || m_inspector->is_syscall_plugin();
-		user = m_inspector->m_usergroup_manager
-		               .add_user(m_container_id, m_pid, uid, m_group.gid(), {}, {}, {}, notify);
-	}
-
-	if(user) {
-		m_user.set_uid(user->uid);
-		m_user.set_gid(m_group.gid());
-
-		if(m_inspector->is_user_details_enabled()) {
-			m_user.set_name(user->name, strnlen(user->name, MAX_CREDENTIALS_STR_LEN));
-			m_user.set_homedir(user->homedir, strnlen(user->homedir, MAX_CREDENTIALS_STR_LEN));
-			m_user.set_shell(user->shell, strnlen(user->shell, MAX_CREDENTIALS_STR_LEN));
-		}
-	} else {
-		// No need to set name/homedir/shell, the default values from
-		// sinsp_userinfo are going to be used.
-		m_user.set_uid(uid);
-		m_user.set_gid(m_group.gid());
-	}
-}
-
-void sinsp_threadinfo::set_group(uint32_t gid) {
-	scap_groupinfo* group = m_inspector->m_usergroup_manager.get_group(m_container_id, gid);
-	if(!group) {
-		auto notify = m_inspector->is_live() || m_inspector->is_syscall_plugin();
-		group = m_inspector->m_usergroup_manager.add_group(m_container_id, m_pid, gid, {}, notify);
-	}
-	if(group) {
-		m_group.set_gid(group->gid);
-
-		if(m_inspector->is_user_details_enabled()) {
-			m_group.set_name(group->name, strnlen(group->name, MAX_CREDENTIALS_STR_LEN));
-		}
-	} else {
-		// No need to set name/homedir/shell, the default values from
-		// sinsp_userinfo are going to be used.
-		m_group.set_gid(gid);
-	}
-	m_user.set_gid(m_group.gid());
-}
-
-void sinsp_threadinfo::set_loginuser(uint32_t loginuid) {
-	scap_userinfo* login_user = m_inspector->m_usergroup_manager.get_user(m_container_id, loginuid);
-
-	if(login_user) {
-		m_loginuser.set_uid(login_user->uid);
-		m_loginuser.set_gid(m_group.gid());
-
-		if(m_inspector->is_user_details_enabled()) {
-			m_loginuser.set_name(login_user->name,
-			                     strnlen(login_user->name, MAX_CREDENTIALS_STR_LEN));
-			m_loginuser.set_homedir(login_user->homedir,
-			                        strnlen(login_user->homedir, MAX_CREDENTIALS_STR_LEN));
-			m_loginuser.set_shell(login_user->shell,
-			                      strnlen(login_user->shell, MAX_CREDENTIALS_STR_LEN));
-		}
-	} else {
-		// No need to set name/homedir/shell, the default values from
-		// sinsp_userinfo are going to be used.
-		m_loginuser.set_uid(loginuid);
-		m_loginuser.set_gid(m_group.gid());
-	}
-}
-
-sinsp_threadinfo::cgroups_t& sinsp_threadinfo::cgroups() const {
-	if(m_cgroups) {
-		return *m_cgroups;
-	}
-
-	static cgroups_t empty;
-	return empty;
+const sinsp_threadinfo::cgroups_t& sinsp_threadinfo::cgroups() const {
+	return m_cgroups;
 }
 
 std::string sinsp_threadinfo::get_comm() const {
@@ -596,6 +476,79 @@ std::string sinsp_threadinfo::get_exepath() const {
 	return m_exepath;
 }
 
+void sinsp_threadinfo::set_user(uint32_t uid) {
+	m_uid = uid;
+	scap_userinfo* user = m_inspector->m_usergroup_manager->get_user(m_container_id, uid);
+	if(!user) {
+		auto notify = m_inspector->is_live() || m_inspector->is_syscall_plugin();
+		// For uid 0 force set root related infos
+		if(uid == 0) {
+			m_inspector->m_usergroup_manager
+			        ->add_user(m_container_id, m_pid, uid, m_gid, "root", "/root", {}, notify);
+		} else {
+			m_inspector->m_usergroup_manager
+			        ->add_user(m_container_id, m_pid, uid, m_gid, {}, {}, {}, notify);
+		}
+	}
+}
+
+void sinsp_threadinfo::set_group(uint32_t gid) {
+	m_gid = gid;
+	scap_groupinfo* group = m_inspector->m_usergroup_manager->get_group(m_container_id, gid);
+	if(!group) {
+		auto notify = m_inspector->is_live() || m_inspector->is_syscall_plugin();
+		// For gid 0 force set root related info
+		if(gid == 0) {
+			m_inspector->m_usergroup_manager->add_group(m_container_id, m_pid, gid, "root", notify);
+		} else {
+			m_inspector->m_usergroup_manager->add_group(m_container_id, m_pid, gid, {}, notify);
+		}
+	}
+}
+
+void sinsp_threadinfo::set_loginuid(uint32_t loginuid) {
+	m_loginuid = loginuid;
+}
+
+scap_userinfo* sinsp_threadinfo::get_user() const {
+	auto user = m_inspector->m_usergroup_manager->get_user(m_container_id, m_uid);
+	if(user != nullptr) {
+		return user;
+	}
+	static scap_userinfo usr{};
+	usr.uid = m_uid;
+	usr.gid = m_gid;
+	strlcpy(usr.name, m_uid == 0 ? "root" : "<NA>", sizeof(usr.name));
+	strlcpy(usr.homedir, m_uid == 0 ? "/root" : "<NA>", sizeof(usr.homedir));
+	strlcpy(usr.shell, "<NA>", sizeof(usr.shell));
+	return &usr;
+}
+
+scap_groupinfo* sinsp_threadinfo::get_group() const {
+	auto group = m_inspector->m_usergroup_manager->get_group(m_container_id, m_gid);
+	if(group != nullptr) {
+		return group;
+	}
+	static scap_groupinfo grp = {};
+	grp.gid = m_gid;
+	strlcpy(grp.name, m_gid == 0 ? "root" : "<NA>", sizeof(grp.name));
+	return &grp;
+}
+
+scap_userinfo* sinsp_threadinfo::get_loginuser() const {
+	auto user = m_inspector->m_usergroup_manager->get_user(m_container_id, m_loginuid);
+	if(user != nullptr) {
+		return user;
+	}
+	static scap_userinfo usr{};
+	usr.uid = m_loginuid;
+	usr.gid = m_gid;
+	strlcpy(usr.name, m_loginuid == 0 ? "root" : "<NA>", sizeof(usr.name));
+	strlcpy(usr.homedir, m_loginuid == 0 ? "/root" : "<NA>", sizeof(usr.homedir));
+	strlcpy(usr.shell, "<NA>", sizeof(usr.shell));
+	return &usr;
+}
+
 void sinsp_threadinfo::set_args(const char* args, size_t len) {
 	if(len > 0 && args[len - 1] == '\0') {
 		len--;
@@ -606,6 +559,13 @@ void sinsp_threadinfo::set_args(const char* args, size_t len) {
 
 void sinsp_threadinfo::set_args(const std::vector<std::string>& args) {
 	m_args = args;
+	m_cmd_line = get_comm();
+	if(!m_cmd_line.empty()) {
+		for(const auto& arg : m_args) {
+			m_cmd_line += " ";
+			m_cmd_line += arg;
+		}
+	}
 }
 
 void sinsp_threadinfo::set_env(const char* env, size_t len) {
@@ -716,7 +676,7 @@ void sinsp_threadinfo::set_cgroups(const char* cgroups, size_t len) {
 }
 
 void sinsp_threadinfo::set_cgroups(const std::vector<std::string>& cgroups) {
-	auto tmp_cgroups = std::make_unique<sinsp_threadinfo::cgroups_t>();
+	cgroups_t tmp_cgroups;
 
 	for(const auto& def : cgroups) {
 		std::string::size_type eq_pos = def.find("=");
@@ -743,14 +703,35 @@ void sinsp_threadinfo::set_cgroups(const std::vector<std::string>& cgroups) {
 			subsys = "blkio";
 		}
 
-		tmp_cgroups->push_back(std::make_pair(subsys, cgroup));
+		tmp_cgroups.emplace_back(subsys, cgroup);
 	}
 
-	m_cgroups.swap(tmp_cgroups);
+	m_cgroups = tmp_cgroups;
+}
+
+void sinsp_threadinfo::set_cgroups(const cgroups_t& cgroups) {
+	m_cgroups = cgroups;
 }
 
 sinsp_threadinfo* sinsp_threadinfo::get_parent_thread() {
 	return m_inspector->get_thread_ref(m_ptid, false).get();
+}
+
+sinsp_threadinfo* sinsp_threadinfo::get_ancestor_process(uint32_t n) {
+	sinsp_threadinfo* mt = get_main_thread();
+
+	for(uint32_t i = 0; i < n; i++) {
+		if(mt == nullptr) {
+			return nullptr;
+		}
+		mt = mt->get_parent_thread();
+		if(mt == nullptr) {
+			return nullptr;
+		}
+		mt = mt->get_main_thread();
+	}
+
+	return mt;
 }
 
 sinsp_fdinfo* sinsp_threadinfo::add_fd(int64_t fd, std::unique_ptr<sinsp_fdinfo> fdinfo) {
@@ -895,6 +876,51 @@ uint64_t sinsp_threadinfo::get_fd_usage_pct() {
 	}
 }
 
+sinsp_threadinfo* sinsp_threadinfo::get_oldest_matching_ancestor(
+        const std::function<int64_t(sinsp_threadinfo*)>& get_thread_id,
+        bool is_virtual_id) {
+	int64_t id = get_thread_id(this);
+	if(id == -1) {
+		// the id is not set
+		return nullptr;
+	}
+
+	// If we are using a non virtual id or if the id is virtual but we are in the init namespace we
+	// can access the thread table directly!
+	// if is_virtual_id == false we don't care about the namespace in which we are
+	sinsp_threadinfo* leader = nullptr;
+	if(!is_virtual_id || !is_in_pid_namespace()) {
+		leader = m_inspector->get_thread_ref(id, false).get();
+		if(leader != nullptr) {
+			return leader;
+		}
+	}
+
+	// If we are in a pid_namespace we cannot use directly m_sid to access the table
+	// since it could be related to a pid namespace.
+	sinsp_threadinfo::visitor_func_t visitor = [id, &leader, get_thread_id](sinsp_threadinfo* pt) {
+		if(get_thread_id(pt) != id) {
+			return false;
+		}
+		leader = pt;
+		return true;
+	};
+
+	traverse_parent_state(visitor);
+	return leader;
+}
+
+std::string sinsp_threadinfo::get_ancestor_field_as_string(
+        const std::function<int64_t(sinsp_threadinfo*)>& get_thread_id,
+        const std::function<std::string(sinsp_threadinfo*)>& get_field_str,
+        bool is_virtual_id) {
+	auto ancestor = this->get_oldest_matching_ancestor(get_thread_id, is_virtual_id);
+	if(ancestor) {
+		return get_field_str(ancestor);
+	}
+	return "";
+}
+
 double sinsp_threadinfo::get_fd_usage_pct_d() {
 	int64_t fdlimit = get_fd_limit();
 	if(fdlimit > 0) {
@@ -1030,11 +1056,14 @@ void sinsp_threadinfo::assign_children_to_reaper(sinsp_threadinfo* reaper) {
 }
 
 void sinsp_threadinfo::populate_cmdline(std::string& cmdline, const sinsp_threadinfo* tinfo) {
-	cmdline = tinfo->get_comm();
-
-	for(const auto& arg : tinfo->m_args) {
-		cmdline += " ";
-		cmdline += arg;
+	if(tinfo->m_cmd_line.empty()) {
+		cmdline = tinfo->get_comm();
+		for(const auto& arg : tinfo->m_args) {
+			cmdline += " ";
+			cmdline += arg;
+		}
+	} else {
+		cmdline = tinfo->m_cmd_line;
 	}
 }
 
@@ -1180,6 +1209,24 @@ void sinsp_threadinfo::strvec_to_iovec(const std::vector<std::string>& strs,
 
 	for(auto it = strs.begin(); it != strs.end() && alen > 0; ++it) {
 		add_to_iovec(*it, true, (*iov)[(*iovcnt)++], alen, rem);
+	}
+}
+
+void sinsp_threadinfo::update_main_fdtable() {
+	auto fdtable = get_fd_table();
+	if(fdtable) {
+		m_main_fdtable = static_cast<const libsinsp::state::base_table*>(fdtable->table_ptr());
+	}
+}
+
+void sinsp_threadinfo::set_exepath(std::string&& exepath) {
+	constexpr char suffix[] = " (deleted)";
+	constexpr size_t suffix_len = sizeof(suffix) - 1;  // Exclude null terminator
+
+	m_exepath = exepath;
+	if(m_exepath.size() > suffix_len &&
+	   m_exepath.compare(m_exepath.size() - suffix_len, suffix_len, suffix) == 0) {
+		m_exepath.resize(m_exepath.size() - suffix_len);
 	}
 }
 
@@ -1337,6 +1384,8 @@ void sinsp_thread_manager::create_thread_dependencies(
 		return;
 	}
 	parent_thread->add_child(tinfo);
+
+	tinfo->update_main_fdtable();
 }
 
 std::unique_ptr<sinsp_threadinfo> sinsp_thread_manager::new_threadinfo() const {
@@ -1390,7 +1439,6 @@ const std::shared_ptr<sinsp_threadinfo>& sinsp_thread_manager::add_thread(
 		        "adding entry with incompatible dynamic defs to of file descriptor sub-table");
 	}
 
-	tinfo_shared_ptr->compute_program_hash();
 	if(m_sinsp_stats_v2 != nullptr) {
 		m_sinsp_stats_v2->m_n_added_threads++;
 	}
@@ -1696,11 +1744,12 @@ void sinsp_thread_manager::thread_to_scap(sinsp_threadinfo& tinfo, scap_threadin
 	sctinfo->ptid = tinfo.m_ptid;
 	sctinfo->sid = tinfo.m_sid;
 	sctinfo->vpgid = tinfo.m_vpgid;
+	sctinfo->pgid = tinfo.m_pgid;
 
 	sctinfo->flags = tinfo.m_flags;
 	sctinfo->fdlimit = tinfo.m_fdlimit;
-	sctinfo->uid = tinfo.m_user.uid();
-	sctinfo->gid = tinfo.m_group.gid();
+	sctinfo->uid = tinfo.m_uid;
+	sctinfo->gid = tinfo.m_gid;
 	sctinfo->vmsize_kb = tinfo.m_vmsize_kb;
 	sctinfo->vmrss_kb = tinfo.m_vmrss_kb;
 	sctinfo->vmswap_kb = tinfo.m_vmswap_kb;
@@ -1709,7 +1758,7 @@ void sinsp_thread_manager::thread_to_scap(sinsp_threadinfo& tinfo, scap_threadin
 	sctinfo->vtid = tinfo.m_vtid;
 	sctinfo->vpid = tinfo.m_vpid;
 	sctinfo->fdlist = NULL;
-	sctinfo->loginuid = tinfo.m_loginuser.uid();
+	sctinfo->loginuid = tinfo.m_loginuid;
 	sctinfo->filtered_out = tinfo.m_filtered_out;
 }
 
@@ -1884,30 +1933,14 @@ const threadinfo_map_t::ptr_t& sinsp_thread_manager::get_thread_ref(int64_t tid,
 		// unfortunately, sinsp owns the threade factory
 		auto newti = m_inspector->build_threadinfo();
 
-		m_n_proc_lookups++;
-
 		if(main_thread) {
 			m_n_main_thread_lookups++;
 		}
 
-		if(m_n_proc_lookups == m_max_n_proc_lookups) {
-			libsinsp_logger()->format(sinsp_logger::SEV_INFO,
-			                          "Reached max process lookup number, duration=%" PRIu64 "ms",
-			                          m_n_proc_lookups_duration_ns / 1000000);
-		}
-
-		if(m_max_n_proc_lookups < 0 || m_n_proc_lookups <= m_max_n_proc_lookups) {
+		if(m_max_n_proc_lookups < 0 || m_n_proc_lookups < m_max_n_proc_lookups) {
 			bool scan_sockets = false;
-
-			if(m_max_n_proc_socket_lookups < 0 || m_n_proc_lookups <= m_max_n_proc_socket_lookups) {
+			if(m_max_n_proc_socket_lookups < 0 || m_n_proc_lookups < m_max_n_proc_socket_lookups) {
 				scan_sockets = true;
-				if(m_n_proc_lookups == m_max_n_proc_socket_lookups) {
-					libsinsp_logger()->format(sinsp_logger::SEV_INFO,
-					                          "Reached max socket lookup number, tid=%" PRIu64
-					                          ", duration=%" PRIu64 "ms",
-					                          tid,
-					                          m_n_proc_lookups_duration_ns / 1000000);
-				}
 			}
 
 			uint64_t ts = sinsp_utils::get_current_time_ns();
@@ -1916,6 +1949,22 @@ const threadinfo_map_t::ptr_t& sinsp_thread_manager::get_thread_ref(int64_t tid,
 				have_scap_proc = true;
 			}
 			m_n_proc_lookups_duration_ns += sinsp_utils::get_current_time_ns() - ts;
+
+			m_n_proc_lookups++;
+
+			if(m_n_proc_lookups == m_max_n_proc_lookups) {
+				libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
+				                          "Reached max process lookup number, duration=%" PRIu64
+				                          "ms",
+				                          m_n_proc_lookups_duration_ns / 1000000);
+			}
+			if(scan_sockets && m_n_proc_lookups == m_max_n_proc_socket_lookups) {
+				libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
+				                          "Reached max socket lookup number, tid=%" PRIu64
+				                          ", duration=%" PRIu64 "ms",
+				                          tid,
+				                          m_n_proc_lookups_duration_ns / 1000000);
+			}
 		}
 
 		if(have_scap_proc) {
@@ -1931,9 +1980,9 @@ const threadinfo_map_t::ptr_t& sinsp_thread_manager::get_thread_ref(int64_t tid,
 			newti->m_not_expired_children = 0;
 			newti->m_comm = "<NA>";
 			newti->m_exe = "<NA>";
-			newti->m_user.set_uid(0xffffffff);
-			newti->m_group.set_gid(0xffffffff);
-			newti->m_loginuser.set_uid(0xffffffff);
+			newti->m_uid = 0xffffffff;
+			newti->m_gid = 0xffffffff;
+			newti->m_loginuid = 0xffffffff;
 		}
 
 		//

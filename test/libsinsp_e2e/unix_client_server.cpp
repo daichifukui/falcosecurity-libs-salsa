@@ -38,17 +38,12 @@ limitations under the License.
 
 #include <algorithm>
 #include <cassert>
-#include <list>
-#include <tuple>
 
 #include <libsinsp/sinsp_int.h>
 
 #define NAME "/tmp/python_unix_sockets_example"
 #define PAYLOAD "0123456789QWERTYUIOPASDFGHJKLZXCVBNM"
-
-#define PAYLOAD "0123456789QWERTYUIOPASDFGHJKLZXCVBNM"
 #define BUFFER_LENGTH (sizeof(PAYLOAD) - 1)
-#define FALSE 0
 
 inline void parse_tuple(const std::string& tuple,
                         std::string& srcstr,
@@ -90,25 +85,24 @@ TEST_F(sys_call_test, unix_client_server) {
 	event_filter_t filter = [&](sinsp_evt* evt) {
 		sinsp_threadinfo* ti = evt->get_thread_info(false);
 		if(ti) {
-			if(ti->get_comm() == "python2" && ti->m_args.size() >= 1) {
+			if(ti->get_comm() == "python3" && ti->m_args.size() >= 1) {
 				return ends_with(ti->m_args[0], "unix_client_server.py") ||
 				       ends_with(ti->m_args[0], "unix_client_server.py");
 			}
 		}
-
 		return false;
 	};
 
 	//
 	// INITIALIZATION
 	//
-	run_callback_t test = [](concurrent_object_handle<sinsp> inspector) {
-		subprocess server("python2",
+	run_callback_t test = [](sinsp* inspector) {
+		subprocess server("python3",
 		                  {LIBSINSP_TEST_RESOURCES_PATH "/unix_client_server.py", "server"});
 
 		server.wait_for_start();
 
-		subprocess client("python2",
+		subprocess client("python3",
 		                  {LIBSINSP_TEST_RESOURCES_PATH "/unix_client_server.py", "client"});
 		server.wait();
 		client.wait();
@@ -119,8 +113,6 @@ TEST_F(sys_call_test, unix_client_server) {
 	//
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* evt = param.m_evt;
-
-		// std::cout << evt->get_name() << std::endl;
 
 		if(evt->get_type() == PPME_SOCKET_CONNECT_X) {
 			std::string tuple = evt->get_param_value_str("tuple");
@@ -251,7 +243,15 @@ TEST_F(sys_call_test, unix_client_server) {
 	//
 	// OUTPUT VALDATION
 	//
-	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
+	ASSERT_NO_FATAL_FAILURE({
+		event_capture::run(test,
+		                   callback,
+		                   filter,
+		                   event_capture::do_nothing,
+		                   event_capture::do_nothing,
+		                   event_capture::do_nothing,
+		                   libsinsp::events::sinsp_state_sc_set());
+	});
 	EXPECT_FALSE(first_connect_or_accept_seen);
 	EXPECT_EQ(8, callnum);
 }

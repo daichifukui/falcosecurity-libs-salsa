@@ -88,6 +88,7 @@ int32_t scap_proc_fill_info_from_stats(char* error,
 	tinfo->ptid = (uint32_t)-1LL;
 	tinfo->sid = 0;
 	tinfo->vpgid = 0;
+	tinfo->pgid = -1;
 	tinfo->vmsize_kb = 0;
 	tinfo->vmrss_kb = 0;
 	tinfo->vmswap_kb = 0;
@@ -198,8 +199,11 @@ int32_t scap_proc_fill_info_from_stats(char* error,
 			}
 		} else if(strstr(line, "NSpgid:") == line) {
 			pidinfo_nfound++;
-			if(sscanf(line, "NSpgid: %*u %" PRIu64, &vpgid) == 1) {
+			// We are assuming that the second id in the line is the vpgid we are looking for.
+			// This is not true in case of nested pid namespaces, but i'm not sure we support them.
+			if(sscanf(line, "NSpgid: %" PRIu64 " %" PRIu64, &pgid, &vpgid) == 2) {
 				tinfo->vpgid = vpgid;
+				tinfo->pgid = pgid;
 			}
 		} else if(strstr(line, "NStgid:") == line) {
 			pidinfo_nfound++;
@@ -277,10 +281,9 @@ int32_t scap_proc_fill_info_from_stats(char* error,
 	tinfo->pfminor = pfminor;
 	tinfo->sid = (uint64_t)sid;
 
-	// If we did not find vpgid above, set it to pgid from the
-	// global namespace.
-	if(tinfo->vpgid == 0) {
-		tinfo->vpgid = pgid;
+	// If we did not find pgid above in /proc/[pid]/status, we use the one from /proc/[pid]/stat
+	if(tinfo->pgid == -1) {
+		tinfo->pgid = pgid;
 	}
 
 	tinfo->tty = tty;
@@ -556,7 +559,7 @@ static int32_t scap_proc_add_from_proc(struct scap_linux_platform* linux_platfor
 	//
 	// Gather the command name
 	//
-	snprintf(filename, sizeof(filename), "%sstatus", dir_name);
+	snprintf(filename, sizeof(filename), "%scomm", dir_name);
 
 	f = fopen(filename, "r");
 	if(f == NULL) {
@@ -564,13 +567,15 @@ static int32_t scap_proc_add_from_proc(struct scap_linux_platform* linux_platfor
 	} else {
 		ASSERT(sizeof(line) >= SCAP_MAX_PATH_SIZE);
 
-		if(fgets(line, SCAP_MAX_PATH_SIZE, f) == NULL) {
-			fclose(f);
-			return scap_errprintf(error, errno, "can't read from %s", filename);
+		filesize = fread(line, 1, SCAP_MAX_ARGS_SIZE, f);
+		if(filesize > 0) {
+			// In case `comm` is greater than `SCAP_MAX_ARGS_SIZE` it could be
+			// truncated so we put a `/0` at the end manually.
+			line[filesize - 1] = 0;
+			snprintf(tinfo.comm, SCAP_MAX_PATH_SIZE, "%s", line);
+		} else {
+			tinfo.comm[0] = 0;
 		}
-
-		line[SCAP_MAX_PATH_SIZE - 1] = 0;
-		sscanf(line, "Name:%1024s", tinfo.comm);
 		fclose(f);
 	}
 

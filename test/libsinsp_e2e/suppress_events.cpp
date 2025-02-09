@@ -25,7 +25,6 @@ static void test_helper_quotactl(test_helper_args& hargs) {
 	// the capture has started we let the test_helper process
 	// perform its work.
 	pid_t pid = getpid();
-	bool test_helper_done = false;
 	std::string bin = LIBSINSP_TEST_PATH "/test_helper";
 
 	if(hargs.spawn_with_bash) {
@@ -38,7 +37,7 @@ static void test_helper_quotactl(test_helper_args& hargs) {
 	// Access/modify inspector before opening
 	//
 
-	before_open_t before_open = [&](sinsp* inspector) {
+	before_capture_t before_open = [&](sinsp* inspector) {
 		inspector->clear_suppress_events_comm();
 		inspector->clear_suppress_events_tid();
 
@@ -62,10 +61,9 @@ static void test_helper_quotactl(test_helper_args& hargs) {
 	//
 	// TEST CODE
 	//
-	run_callback_t test = [&](concurrent_object_handle<sinsp> inspector_handle) {
+	run_callback_t test = [&](sinsp* inspector) {
 		if(!hargs.suppress_before) {
-			std::scoped_lock inspector_handle_lock(inspector_handle);
-			inspector_handle->suppress_events_comm(
+			inspector->suppress_events_comm(
 			        std::string((hargs.spawn_with_bash ? "test_helper.sh" : "test_helper")));
 		}
 
@@ -97,8 +95,6 @@ static void test_helper_quotactl(test_helper_args& hargs) {
 		case PPME_SYSCALL_QUOTACTL_X:
 			if(evt->get_tid() != pid) {
 				FAIL() << "Should not have observed any quotactl event";
-			} else {
-				test_helper_done = true;
 			}
 			break;
 		case PPME_PROCEXIT_1_E:
@@ -107,9 +103,7 @@ static void test_helper_quotactl(test_helper_args& hargs) {
 		}
 	};
 
-	capture_continue_t should_continue = [&]() { return (!test_helper_done); };
-
-	before_close_t before_close = [](sinsp* inspector) {
+	after_capture_t after_capture = [](sinsp* inspector) {
 		scap_stats st;
 
 		inspector->get_capture_stats(&st);
@@ -125,14 +119,14 @@ static void test_helper_quotactl(test_helper_args& hargs) {
 		event_capture::run(test,
 		                   callback,
 		                   filter,
+		                   event_capture::do_nothing,
 		                   before_open,
-		                   before_close,
-		                   should_continue,
+		                   after_capture,
+		                   {},
 		                   131072,
 		                   6000,
 		                   6000,
-		                   SINSP_MODE_LIVE,
-		                   1000);
+		                   true);
 	});
 }
 
@@ -250,33 +244,13 @@ void suppress_types::run_test(std::vector<std::string> supp_syscalls) {
 	parse_syscall_names(supp_syscalls, m_suppressed_syscalls);
 	parse_suppressed_types(supp_syscalls, &m_suppressed_evttypes);
 
-	//
-	// TEST CODE
-	//
-	run_callback_t test = [&](concurrent_object_handle<sinsp> inspector_handle) {
+	before_capture_t before_open = [&](sinsp* inspector) {
 		for(auto sc : m_suppressed_syscalls) {
 			bool expect_exception = (sc >= PPM_SC_MAX);
 			bool caught_exception = false;
 
 			try {
-				std::scoped_lock inspector_handle_lock(inspector_handle);
-				inspector_handle->mark_ppm_sc_of_interest(sc, false);
-			} catch(sinsp_exception& e) {
-				caught_exception = true;
-			}
-
-			ASSERT_EQ(expect_exception, caught_exception);
-		}
-
-		do_syscalls();
-
-		for(auto sc : m_suppressed_syscalls) {
-			bool expect_exception = (sc >= PPM_SC_MAX);
-			bool caught_exception = false;
-
-			try {
-				std::scoped_lock inspector_handle_lock(inspector_handle);
-				inspector_handle->mark_ppm_sc_of_interest(sc, true);
+				inspector->mark_ppm_sc_of_interest(sc, false);
 			} catch(sinsp_exception& e) {
 				caught_exception = true;
 			}
@@ -284,6 +258,26 @@ void suppress_types::run_test(std::vector<std::string> supp_syscalls) {
 			ASSERT_EQ(expect_exception, caught_exception);
 		}
 	};
+
+	after_capture_t after_capture = [&](sinsp* inspector) {
+		for(auto sc : m_suppressed_syscalls) {
+			bool expect_exception = (sc >= PPM_SC_MAX);
+			bool caught_exception = false;
+
+			try {
+				inspector->mark_ppm_sc_of_interest(sc, true);
+			} catch(sinsp_exception& e) {
+				caught_exception = true;
+			}
+
+			ASSERT_EQ(expect_exception, caught_exception);
+		}
+	};
+
+	//
+	// TEST CODE
+	//
+	run_callback_t test = [&](sinsp* inspector) { do_syscalls(); };
 
 	//
 	// OUTPUT VALDATION
@@ -296,7 +290,14 @@ void suppress_types::run_test(std::vector<std::string> supp_syscalls) {
 		}
 	};
 
-	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, m_tid_filter); });
+	ASSERT_NO_FATAL_FAILURE({
+		event_capture::run(test,
+		                   callback,
+		                   m_tid_filter,
+		                   event_capture::do_nothing,
+		                   before_open,
+		                   after_capture);
+	});
 	EXPECT_EQ(m_expected_calls, callnum);
 }
 

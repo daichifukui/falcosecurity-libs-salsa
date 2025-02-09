@@ -513,6 +513,20 @@ bool sinsp_plugin::resolve_dylib_symbols(std::string& errstr) {
 				}
 			}
 
+			const Json::Value& jvoutput = root[j].get("addOutput", Json::Value::null);
+			if(!jvoutput.isNull()) {
+				if(!jvoutput.isBool()) {
+					throw sinsp_exception(string("error in plugin ") + name() + ": field " + fname +
+					                      " addOutput property is not boolean ");
+				}
+
+				if(jvoutput.asBool()) {
+					tf.m_flags = (filtercheck_field_flags)((int)tf.m_flags |
+					                                       (int)filtercheck_field_flags::
+					                                               EPF_FORMAT_SUGGESTED);
+				}
+			}
+
 			resolve_dylib_field_arg(root[j].get("arg", Json::Value::null), tf);
 
 			const Json::Value& jvProperties = root[j].get("properties", Json::Value::null);
@@ -800,6 +814,7 @@ bool sinsp_plugin::capture_open() {
 	ss_plugin_table_writer_vtable table_writer;
 
 	in.owner = (ss_plugin_owner_t*)this;
+	in.get_owner_last_error = sinsp_plugin::get_owner_last_error;
 	in.table_reader_ext = &table_reader_ext;
 	in.table_writer_ext = &table_writer_ext;
 	in.routine = &routine_vtable;
@@ -830,6 +845,7 @@ bool sinsp_plugin::capture_close() {
 	ss_plugin_table_writer_vtable table_writer;
 
 	in.owner = (ss_plugin_owner_t*)this;
+	in.get_owner_last_error = sinsp_plugin::get_owner_last_error;
 	in.table_reader_ext = &table_reader_ext;
 	in.table_writer_ext = &table_writer_ext;
 	in.routine = &routine_vtable;
@@ -1158,4 +1174,73 @@ bool sinsp_plugin::set_async_event_handler(async_event_handler_t handler) {
 	}
 
 	return rc == SS_PLUGIN_SUCCESS;
+}
+
+bool sinsp_plugin::dump_state(sinsp_dumper& dumper) {
+	if(!m_inited) {
+		throw sinsp_exception(std::string(s_not_init_err) + ": " + m_name);
+	}
+
+	if(!(m_caps & CAP_ASYNC)) {
+		throw sinsp_exception("plugin " + m_name + "without async events cap used as dumper");
+	}
+
+	if(!m_handle->api.dump_state) {
+		return false;
+	}
+
+	m_async_dump_handler = [&dumper](auto e) { dumper.dump(e.get()); };
+
+	const auto callback =
+	        [](ss_plugin_owner_t* o, const ss_plugin_event* e, char* err) -> ss_plugin_rc {
+		auto p = static_cast<sinsp_plugin*>(o);
+		// We only support dumping of PPME_ASYNCEVENT_E events
+		if(e->type != PPME_ASYNCEVENT_E || e->nparams != 3) {
+			if(err) {
+				auto e = "malformed async event produced by plugin: " + p->name();
+				strlcpy(err, e.c_str(), PLUGIN_MAX_ERRLEN);
+			}
+			return SS_PLUGIN_FAILURE;
+		}
+
+		// Event name must be one of the async event names
+		auto name = (const char*)((uint8_t*)e + sizeof(ss_plugin_event) + 4 + 4 + 4 + 4);
+		if(p->async_event_names().find(name) == p->async_event_names().end()) {
+			if(err) {
+				auto e = "incompatible async event '" + std::string(name) +
+				         "' produced by plugin: " + p->name();
+				strlcpy(err, e.c_str(), PLUGIN_MAX_ERRLEN);
+			}
+			return SS_PLUGIN_FAILURE;
+		}
+
+		try {
+			auto evt = std::make_unique<sinsp_evt>();
+			ASSERT(evt->get_scap_evt_storage() == nullptr);
+			evt->set_scap_evt_storage(new char[e->len]);
+			memcpy(evt->get_scap_evt_storage(), e, e->len);
+			evt->set_cpuid(0);
+			evt->set_num(0);
+			evt->set_scap_evt((scap_evt*)evt->get_scap_evt_storage());
+			evt->init();
+			// note: plugin ID and timestamp will be set by the inspector
+			p->m_async_dump_handler(std::move(evt));
+		} catch(const std::exception& _e) {
+			if(err) {
+				strlcpy(err, _e.what(), PLUGIN_MAX_ERRLEN);
+			}
+			return SS_PLUGIN_FAILURE;
+		} catch(...) {
+			if(err) {
+				strlcpy(err, "unknwon error in dumping async event", PLUGIN_MAX_ERRLEN);
+			}
+			return SS_PLUGIN_FAILURE;
+		}
+		return SS_PLUGIN_SUCCESS;
+	};
+
+	if(m_handle->api.dump_state(m_state, this, callback) != SS_PLUGIN_SUCCESS) {
+		throw sinsp_exception("dump error for plugin '" + m_name + "' : " + m_last_owner_err);
+	}
+	return true;
 }

@@ -29,8 +29,10 @@ endif()
 
 include(ExternalProject)
 
+include(BuildPkgConfigDependencies)
 include(jsoncpp)
 include(zlib)
+include(tbb)
 
 if(NOT MINIMAL_BUILD)
 	if(NOT WIN32 AND NOT EMSCRIPTEN)
@@ -45,10 +47,6 @@ if(NOT WIN32 AND NOT APPLE)
 		include(protobuf)
 		include(openssl)
 	endif() # NOT MINIMAL_BUILD
-endif()
-
-if(NOT EMSCRIPTEN)
-	include(tbb)
 endif()
 
 add_library(
@@ -68,7 +66,13 @@ add_library(
 	dumper.cpp
 	fdinfo.cpp
 	filter.cpp
-	sinsp_filter_transformer.cpp
+	sinsp_filter_transformers/sinsp_filter_transformer.cpp
+	sinsp_filter_transformers/sinsp_filter_transformer_base64.cpp
+	sinsp_filter_transformers/sinsp_filter_transformer_basename.cpp
+	sinsp_filter_transformers/sinsp_filter_transformer_len.cpp
+	sinsp_filter_transformers/sinsp_filter_transformer_storage.cpp
+	sinsp_filter_transformers/sinsp_filter_transformer_tolower.cpp
+	sinsp_filter_transformers/sinsp_filter_transformer_toupper.cpp
 	sinsp_filtercheck.cpp
 	sinsp_filtercheck_container.cpp
 	sinsp_filtercheck_event.cpp
@@ -112,6 +116,13 @@ add_library(
 	events/sinsp_events_ppm_sc.cpp
 )
 
+if(NOT WIN32
+   AND NOT APPLE
+   AND NOT EMSCRIPTEN
+)
+	target_sources(sinsp PRIVATE linux/resource_utilization.cpp)
+endif()
+
 if(ENABLE_THREAD_POOL AND NOT EMSCRIPTEN)
 	target_sources(sinsp PRIVATE sinsp_thread_pool_bs.cpp)
 endif()
@@ -130,6 +141,7 @@ if(NOT MINIMAL_BUILD AND NOT EMSCRIPTEN)
 			PRIVATE container_engine/docker/docker_linux.cpp
 					container_engine/docker/connection_linux.cpp
 					container_engine/docker/podman.cpp
+					container_engine/containerd.cpp
 					container_engine/libvirt_lxc.cpp
 					container_engine/lxc.cpp
 					container_engine/mesos.cpp
@@ -165,15 +177,12 @@ target_link_libraries(
 	PRIVATE "${CURL_LIBRARIES}" "${JSONCPP_LIB}" "${RE2_LIB}"
 )
 
-set(SINSP_PKGCONFIG_LIBRARIES scap "${ZLIB_LIB}" "${CURL_LIBRARIES}" "${JSONCPP_LIB}" "${RE2_LIB}")
-
 if(NOT EMSCRIPTEN)
 	target_link_libraries(
 		sinsp
 		INTERFACE "${CARES_LIB}"
 		PRIVATE "${TBB_LIB}"
 	)
-	list(APPEND SINSP_PKGCONFIG_LIBRARIES "${CARES_LIB}")
 endif()
 
 if(USE_BUNDLED_VALIJSON)
@@ -192,34 +201,56 @@ if(ENABLE_THREAD_POOL AND USE_BUNDLED_BS_THREADPOOL)
 	add_dependencies(sinsp bs_threadpool)
 endif()
 
-function(prepare_cri_grpc api_version)
-	configure_file(
-		${CMAKE_CURRENT_SOURCE_DIR}/cri-${api_version}.proto
-		${CMAKE_CURRENT_BINARY_DIR}/cri-${api_version}.proto COPYONLY
+function(prepare_proto_grpc proto_dir target_name)
+	add_library(${target_name} STATIC)
+	set(DEST ${CMAKE_CURRENT_BINARY_DIR}/${proto_dir})
+
+	foreach(arg IN LISTS ARGN)
+		configure_file(
+			${CMAKE_CURRENT_SOURCE_DIR}/${proto_dir}/${arg}.proto
+			${CMAKE_CURRENT_BINARY_DIR}/${proto_dir}/${arg}.proto COPYONLY
+		)
+		add_custom_command(
+			OUTPUT ${DEST}/${arg}.grpc.pb.cc ${DEST}/${arg}.grpc.pb.h ${DEST}/${arg}.pb.cc
+				   ${DEST}/${arg}.pb.h
+			COMMENT "Generate ${arg} grpc code"
+			DEPENDS
+			COMMAND ${PROTOC} -I ${DEST} --cpp_out=${DEST} ${DEST}/${arg}.proto
+			COMMAND ${PROTOC} -I ${DEST} --grpc_out=${DEST}
+					--plugin=protoc-gen-grpc=${GRPC_CPP_PLUGIN} ${DEST}/${arg}.proto
+			WORKING_DIRECTORY ${DEST}
+		)
+		install(
+			FILES ${DEST}/${arg}.grpc.pb.h ${DEST}/${arg}.pb.h
+			DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/${LIBS_PACKAGE_NAME}/libsinsp"
+			COMPONENT "scap"
+		)
+		target_sources(${target_name} PRIVATE ${DEST}/${arg}.pb.cc ${DEST}/${arg}.grpc.pb.cc)
+	endforeach()
+
+	target_include_directories(${target_name} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>)
+
+	target_link_libraries(
+		${target_name}
+		PUBLIC "${GRPCPP_LIB}"
+			   "${GRPC_LIB}"
+			   "${GPR_LIB}"
+			   "${GRPC_LIBRARIES}"
+			   "${PROTOBUF_LIB}"
+			   "${CARES_LIB}"
+			   "${OPENSSL_LIBRARIES}"
 	)
-	add_custom_command(
-		OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/cri-${api_version}.grpc.pb.cc
-			   ${CMAKE_CURRENT_BINARY_DIR}/cri-${api_version}.grpc.pb.h
-			   ${CMAKE_CURRENT_BINARY_DIR}/cri-${api_version}.pb.cc
-			   ${CMAKE_CURRENT_BINARY_DIR}/cri-${api_version}.pb.h
-		COMMENT "Generate CRI grpc code for API version ${api_version}"
-		DEPENDS
-		COMMAND ${PROTOC} -I ${CMAKE_CURRENT_BINARY_DIR} --cpp_out=.
-				${CMAKE_CURRENT_BINARY_DIR}/cri-${api_version}.proto
-		COMMAND
-			${PROTOC} -I ${CMAKE_CURRENT_BINARY_DIR} --grpc_out=.
-			--plugin=protoc-gen-grpc=${GRPC_CPP_PLUGIN}
-			${CMAKE_CURRENT_BINARY_DIR}/cri-${api_version}.proto
-		WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-	)
-	add_library(
-		cri_${api_version} STATIC ${CMAKE_CURRENT_BINARY_DIR}/cri-${api_version}.pb.cc
-								  ${CMAKE_CURRENT_BINARY_DIR}/cri-${api_version}.grpc.pb.cc
-	)
-	target_include_directories(
-		cri_${api_version} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
-	)
-	add_dependencies(cri_${api_version} grpc)
+	add_dependencies(${target_name} grpc)
+	if(NOT BUILD_SHARED_LIBS)
+		install(
+			TARGETS ${target_name}
+			ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+			LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+			RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+					COMPONENT "scap"
+					OPTIONAL
+		)
+	endif()
 endfunction()
 
 if(NOT EMSCRIPTEN)
@@ -237,53 +268,33 @@ if(NOT WIN32)
 		if(NOT MINIMAL_BUILD AND NOT EMSCRIPTEN)
 			include(protobuf)
 			include(cares)
-			prepare_cri_grpc(v1alpha2)
-			prepare_cri_grpc(v1)
+			prepare_proto_grpc(. cri_v1alpha2 cri-v1alpha2)
+			prepare_proto_grpc(. cri_v1 cri-v1)
+			prepare_proto_grpc(
+				container_engine/containerd containerd_interface containers images descriptor
+			)
 
-			target_link_libraries(
-				sinsp
-				PRIVATE cri_v1alpha2 cri_v1
-				INTERFACE "${GRPC_LIBRARIES}" "${GRPCPP_LIB}" "${GRPC_LIB}" "${GPR_LIB}"
-						  "${PROTOBUF_LIB}" "${CARES_LIB}"
-			)
-			list(
-				APPEND
-				SINSP_PKGCONFIG_LIBRARIES
-				"${GRPC_LIBRARIES}"
-				"${GRPCPP_LIB}"
-				"${GRPC_LIB}"
-				"${GPR_LIB}"
-				"${PROTOBUF_LIB}"
-				"${CARES_LIB}"
-			)
+			target_link_libraries(sinsp PRIVATE cri_v1alpha2 cri_v1 containerd_interface)
 
 			if(NOT MUSL_OPTIMIZED_BUILD)
 				find_library(LIB_ANL anl)
 				if(LIB_ANL)
 					target_link_libraries(sinsp INTERFACE rt anl)
-					list(APPEND SINSP_PKGCONFIG_LIBRARIES rt anl)
 				else()
 					target_link_libraries(sinsp INTERFACE rt)
-					list(APPEND SINSP_PKGCONFIG_LIBRARIES rt)
 				endif()
 			endif()
 
 		else()
 			target_link_libraries(sinsp INTERFACE rt)
-			list(APPEND SINSP_PKGCONFIG_LIBRARIES rt)
 		endif() # NOT MINIMAL_BUILD
 	endif() # NOT APPLE
 
-	target_link_libraries(sinsp INTERFACE "${OPENSSL_LIBRARIES}")
-	list(APPEND SINSP_PKGCONFIG_LIBRARIES "${OPENSSL_LIBRARIES}")
-
 	target_link_libraries(sinsp INTERFACE dl pthread)
-	list(APPEND SINSP_PKGCONFIG_LIBRARIES dl pthread)
 
 	if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 		if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
 			target_link_libraries(sinsp INTERFACE stdc++fs)
-			list(APPEND SINSP_PKGCONFIG_LIBRARIES stdc++fs)
 		endif()
 	endif()
 endif() # NOT WIN32
@@ -318,24 +329,7 @@ add_definitions(-DSINSP_AGENT_CGROUP_MEM_PATH_ENV_VAR="${SINSP_AGENT_CGROUP_MEM_
 # https://github.com/curl/curl/blob/curl-7_84_0/CMakeLists.txt#L1539
 set(SINSP_PKG_CONFIG_LIBS)
 set(SINSP_PKG_CONFIG_LIBDIRS "")
-foreach(sinsp_lib ${SINSP_PKGCONFIG_LIBRARIES})
-	if(${sinsp_lib} MATCHES "^-")
-		# We have a flag. Pass it through unchanged.
-		list(APPEND SINSP_PKG_CONFIG_LIBS ${sinsp_lib})
-	elseif(${sinsp_lib} MATCHES "/")
-		# We have a path. Convert it to -L<dir> + -l<lib>.
-		get_filename_component(sinsp_lib_dir ${sinsp_lib} DIRECTORY)
-		list(APPEND SINSP_PKG_CONFIG_LIBDIRS -L${sinsp_lib_dir})
-		get_filename_component(sinsp_lib_base ${sinsp_lib} NAME_WE)
-		string(REGEX REPLACE "^lib" "" sinsp_lib_base ${sinsp_lib_base})
-		list(APPEND SINSP_PKG_CONFIG_LIBS -l${sinsp_lib_base})
-	elseif(${sinsp_lib} STREQUAL "scap")
-		# We require libscap.pc, so skip it.
-	else()
-		# Assume we have a plain library name. Prefix it with "-l".
-		list(APPEND SINSP_PKG_CONFIG_LIBS -l${sinsp_lib})
-	endif()
-endforeach()
+add_pkgconfig_dependency(SINSP_PKG_CONFIG_LIBDIRS SINSP_PKG_CONFIG_LIBS sinsp scap)
 
 # Build our pkg-config "Cflags:" flags.
 set(SINSP_PKG_CONFIG_INCLUDES "")

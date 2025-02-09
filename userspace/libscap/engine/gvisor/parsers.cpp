@@ -471,14 +471,19 @@ static parse_result parse_read(uint32_t id,
 			ret.status = scap_gvisor::fillers::fill_event_read_x(scap_buf,
 			                                                     &ret.size,
 			                                                     scap_err,
-			                                                     gvisor_evt.exit().result());
+			                                                     gvisor_evt.exit().result(),
+			                                                     gvisor_evt.fd(),
+			                                                     gvisor_evt.count());
 			break;
 
 		case __NR_pread64:
 			ret.status = scap_gvisor::fillers::fill_event_pread_x(scap_buf,
 			                                                      &ret.size,
 			                                                      scap_err,
-			                                                      gvisor_evt.exit().result());
+			                                                      gvisor_evt.exit().result(),
+			                                                      gvisor_evt.fd(),
+			                                                      gvisor_evt.count(),
+			                                                      gvisor_evt.offset());
 			break;
 
 		case __NR_readv:
@@ -738,10 +743,14 @@ static parse_result parse_socket(uint32_t id,
 	}
 
 	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_socket_x(scap_buf,
-		                                                       &ret.size,
-		                                                       scap_err,
-		                                                       gvisor_evt.exit().result());
+		ret.status = scap_gvisor::fillers::fill_event_socket_x(
+		        scap_buf,
+		        &ret.size,
+		        scap_err,
+		        gvisor_evt.exit().result(),
+		        socket_family_to_scap(gvisor_evt.domain()),
+		        gvisor_evt.type(),
+		        gvisor_evt.protocol());
 	} else {
 		ret.status = scap_gvisor::fillers::fill_event_socket_e(
 		        scap_buf,
@@ -989,7 +998,8 @@ static parse_result parse_bind(uint32_t id,
 		                                                &ret.size,
 		                                                scap_err,
 		                                                gvisor_evt.exit().result(),
-		                                                scap_const_sized_buffer{targetbuf, size});
+		                                                scap_const_sized_buffer{targetbuf, size},
+		                                                gvisor_evt.fd());
 	} else {
 		ret.status = scap_gvisor::fillers::fill_event_bind_e(scap_buf,
 		                                                     &ret.size,

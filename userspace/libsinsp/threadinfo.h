@@ -36,6 +36,8 @@ struct iovec {
 #include <libsinsp/thread_group_info.h>
 #include <libsinsp/state/table.h>
 #include <libsinsp/state/table_adapters.h>
+#include <libsinsp/event.h>
+#include <libscap/scap_savefile_api.h>
 
 struct erase_fd_params {
 	bool m_remove_from_table;
@@ -62,64 +64,6 @@ struct erase_fd_params {
 */
 class SINSP_PUBLIC sinsp_threadinfo : public libsinsp::state::table_entry {
 public:
-	class sinsp_userinfo {
-	public:
-		sinsp_userinfo() {
-			m_uid = 0xffffffff;
-			m_gid = 0xffffffff;
-		}
-		uint32_t uid() const { return m_uid; }
-		uint32_t gid() const { return m_gid; }
-		std::string name() const {
-			if(m_name.empty()) {
-				return (m_uid == 0) ? "root" : "<NA>";
-			} else {
-				return m_name;
-			}
-		};
-		std::string homedir() const {
-			if(m_homedir.empty()) {
-				return (m_uid == 0) ? "/root" : "<NA>";
-			} else {
-				return m_homedir;
-			}
-		};
-		std::string shell() const { return m_shell.empty() ? "<NA>" : m_shell; };
-
-		void set_uid(uint32_t uid) { m_uid = uid; };
-		void set_gid(uint32_t gid) { m_gid = gid; };
-		void set_name(char* name, size_t length) { m_name.assign(name, length); };
-		void set_homedir(char* homedir, size_t length) { m_homedir.assign(homedir, length); };
-		void set_shell(char* shell, size_t length) { m_shell.assign(shell, length); };
-
-	private:
-		uint32_t m_uid;         ///< User ID
-		uint32_t m_gid;         ///< Group ID
-		std::string m_name;     ///< Username
-		std::string m_homedir;  ///< Home directory
-		std::string m_shell;    ///< Shell program
-	};
-
-	class sinsp_groupinfo {
-	public:
-		sinsp_groupinfo() { m_gid = 0xffffffff; }
-		uint32_t gid() const { return m_gid; };
-		std::string name() const {
-			if(m_name.empty()) {
-				return (m_gid == 0) ? "root" : "<NA>";
-			} else {
-				return m_name;
-			}
-		};
-
-		void set_gid(uint32_t gid) { m_gid = gid; };
-		void set_name(char* name, size_t length) { m_name.assign(name, length); };
-
-	private:
-		uint32_t m_gid;      ///< Group ID
-		std::string m_name;  ///< Group name
-	};
-
 	sinsp_threadinfo(sinsp* inspector = nullptr,
 	                 const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>&
 	                         dyn_fields = nullptr);
@@ -141,6 +85,21 @@ public:
 	  \brief Return the full executable path of the process containing this thread, e.g. "/bin/top".
 	*/
 	std::string get_exepath() const;
+
+	/*!
+	  \brief Return the full info about thread uid.
+	*/
+	scap_userinfo* get_user() const;
+
+	/*!
+	  \brief Return the full info about thread gid.
+	*/
+	scap_groupinfo* get_group() const;
+
+	/*!
+	  \brief Return the full info about thread loginuid.
+	*/
+	scap_userinfo* get_loginuser() const;
 
 	/*!
 	  \brief Return the working directory of the process containing this thread.
@@ -276,9 +235,19 @@ public:
 	}
 
 	/*!
-	  \brief Get the process that launched this thread's process.
+	  \brief Get the thread that launched this thread's process.
 	*/
 	sinsp_threadinfo* get_parent_thread();
+
+	/*!
+	  \brief Get the process that launched this thread's process (its parent) or any of its
+	  ancestors.
+
+	  \param n when 1 it will look for the parent process, when 2 the grandparent and so forth.
+
+	  \return Pointer to the threadinfo or NULL if it doesn't exist
+	*/
+	sinsp_threadinfo* get_ancestor_process(uint32_t n = 1);
 
 	/*!
 	  \brief Retrieve information about one of this thread/process FDs.
@@ -421,10 +390,10 @@ public:
 
 	void set_user(uint32_t uid);
 	void set_group(uint32_t gid);
-	void set_loginuser(uint32_t loginuid);
+	void set_loginuid(uint32_t loginuid);
 
 	using cgroups_t = std::vector<std::pair<std::string, std::string>>;
-	cgroups_t& cgroups() const;
+	const cgroups_t& cgroups() const;
 
 	//
 	// Core state
@@ -443,15 +412,15 @@ public:
 	bool m_exe_lower_layer;  ///< True if the executable file belongs to lower layer in overlayfs
 	bool m_exe_from_memfd;   ///< True if the executable is stored in fileless memory referenced by
 	                         ///< memfd
-	std::vector<std::string> m_args;       ///< Command line arguments (e.g. "-d1")
-	std::vector<std::string> m_env;        ///< Environment variables
-	std::unique_ptr<cgroups_t> m_cgroups;  ///< subsystem-cgroup pairs
-	std::string m_container_id;            ///< heuristic-based container id
+	std::vector<std::string> m_args;  ///< Command line arguments (e.g. "-d1")
+	std::vector<std::string> m_env;   ///< Environment variables
+	cgroups_t m_cgroups;              ///< subsystem-cgroup pairs
+	std::string m_container_id;       ///< heuristic-based container id
 	uint32_t m_flags;   ///< The thread flags. See the PPM_CL_* declarations in ppm_events_public.h.
 	int64_t m_fdlimit;  ///< The maximum number of FDs this thread can open
-	sinsp_userinfo m_user;       ///< user infos
-	sinsp_userinfo m_loginuser;  ///< loginuser infos (auid)
-	sinsp_groupinfo m_group;     ///< group infos
+	uint32_t m_uid;     ///< uid
+	uint32_t m_gid;     ///< gid
+	uint32_t m_loginuid;         ///< loginuid
 	uint64_t m_cap_permitted;    ///< permitted capabilities
 	uint64_t m_cap_effective;    ///< effective capabilities
 	uint64_t m_cap_inheritable;  ///< inheritable capabilities
@@ -472,15 +441,15 @@ public:
 	int64_t m_vpid;   ///< The virtual id of the process containing this thread. In single thread
 	                  ///< threads, this is equal to vtid.
 	int64_t m_vpgid;  // The virtual process group id, as seen from its pid namespace
+	int64_t m_pgid;   // Process group id, as seen from the host pid namespace
 	uint64_t m_pidns_init_start_ts;  ///< The pid_namespace init task (child_reaper) start_time ts.
 	std::string m_root;
-	size_t m_program_hash;          ///< Unique hash of the current program
-	size_t m_program_hash_scripts;  ///< Unique hash of the current program, including arguments for
-	                                ///< scripting programs (like python or ruby)
-	uint32_t m_tty;                 ///< Number of controlling terminal
+
+	uint32_t m_tty;  ///< Number of controlling terminal
 	std::shared_ptr<thread_group_info> m_tginfo;
 	std::list<std::weak_ptr<sinsp_threadinfo>> m_children;
 	uint64_t m_not_expired_children;
+	std::string m_cmd_line;
 	bool m_filtered_out;  ///< True if this thread is filtered out by the inspector filter from
 	                      ///< saving to a capture
 
@@ -536,27 +505,6 @@ public:
 	//
 	sinsp* m_inspector;
 
-	struct hasher {
-		size_t operator()(sinsp_threadinfo* tinfo) const {
-			auto main_thread = tinfo->get_main_thread();
-			if(main_thread == nullptr) {
-				return 0;
-			}
-			return main_thread->m_program_hash;
-		}
-	};
-
-	struct comparer {
-		size_t operator()(sinsp_threadinfo* lhs, sinsp_threadinfo* rhs) const {
-			auto lhs_main_thread = lhs->get_main_thread();
-			auto rhs_main_thread = rhs->get_main_thread();
-			if(lhs_main_thread == nullptr || rhs_main_thread == nullptr) {
-				return 0;
-			}
-			return lhs_main_thread->m_program_hash == rhs_main_thread->m_program_hash;
-		}
-	};
-
 	/* Note that `fd_table` should be shared with the main thread only if `PPM_CL_CLONE_FILES`
 	 * is specified. Today we always specify `PPM_CL_CLONE_FILES` for all threads.
 	 */
@@ -586,6 +534,7 @@ public:
 	void set_env(const char* env, size_t len);
 	void set_cgroups(const char* cgroups, size_t len);
 	void set_cgroups(const std::vector<std::string>& cgroups);
+	void set_cgroups(const cgroups_t& cgroups);
 	bool is_lastevent_data_valid() const;
 	inline void set_lastevent_data_validity(bool isvalid) {
 		if(isvalid) {
@@ -594,7 +543,6 @@ public:
 			m_lastevent_cpuid = (uint16_t)-1;
 		}
 	}
-	void compute_program_hash();
 
 	inline const uint8_t* get_last_event_data() const { return m_lastevent_data; }
 
@@ -620,6 +568,19 @@ public:
 
 	inline sinsp_evt::category& get_lastevent_category() { return m_lastevent_category; }
 
+	sinsp_threadinfo* get_oldest_matching_ancestor(
+	        const std::function<int64_t(sinsp_threadinfo*)>& get_thread_id,
+	        bool is_virtual_id = false);
+
+	std::string get_ancestor_field_as_string(
+	        const std::function<int64_t(sinsp_threadinfo*)>& get_thread_id,
+	        const std::function<std::string(sinsp_threadinfo*)>& get_field_str,
+	        bool is_virtual_id = false);
+
+	void update_main_fdtable();
+
+	void set_exepath(std::string&& exepath);
+
 private:
 	sinsp_threadinfo* get_cwd_root();
 	bool set_env_from_proc();
@@ -639,7 +600,9 @@ private:
 	// Parameters that can't be accessed directly because they could be in the
 	// parent thread info
 	//
-	sinsp_fdtable m_fdtable;    // The fd table of this thread
+	sinsp_fdtable m_fdtable;  // The fd table of this thread
+	const libsinsp::state::base_table*
+	        m_main_fdtable;     // Points to the base fd table of the current main thread
 	std::string m_cwd;          // current working directory
 	uint8_t* m_lastevent_data;  // Used by some event parsers to store the last enter event
 
@@ -649,6 +612,10 @@ private:
 	bool m_parent_loop_detected;
 	libsinsp::state::stl_container_table_adapter<decltype(m_args)> m_args_table_adapter;
 	libsinsp::state::stl_container_table_adapter<decltype(m_env)> m_env_table_adapter;
+	libsinsp::state::stl_container_table_adapter<
+	        decltype(m_cgroups),
+	        libsinsp::state::pair_table_entry_adapter<std::string, std::string>>
+	        m_cgroups_table_adapter;
 };
 
 /*@}*/

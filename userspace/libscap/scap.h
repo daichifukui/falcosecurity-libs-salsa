@@ -102,7 +102,7 @@ struct scap_vtable;
 // and handle the result
 //
 #define SCAP_MINIMUM_DRIVER_API_VERSION PPM_API_VERSION(8, 0, 0)
-#define SCAP_MINIMUM_DRIVER_SCHEMA_VERSION PPM_API_VERSION(2, 0, 0)
+#define SCAP_MINIMUM_DRIVER_SCHEMA_VERSION PPM_API_VERSION(3, 5, 0)
 
 //
 // This is the dimension we used before introducing the variable buffer size.
@@ -254,6 +254,7 @@ typedef struct scap_threadinfo {
 	uint64_t ptid;   ///< The id of the thread that created this thread.
 	uint64_t sid;    ///< The session id of the process containing this thread.
 	uint64_t vpgid;  ///< The process group of this thread, as seen from its current pid namespace
+	uint64_t pgid;   ///< The process group of this thread, as seen from host pid namespace
 	char comm[SCAP_MAX_PATH_SIZE + 1];     ///< Command name (e.g. "top")
 	char exe[SCAP_MAX_PATH_SIZE + 1];      ///< argv[0] (e.g. "sshd: user@pts/4")
 	char exepath[SCAP_MAX_PATH_SIZE + 1];  ///< full executable path
@@ -854,7 +855,27 @@ int32_t scap_event_encode_params_v(struct scap_sized_buffer event_buf,
                                    ppm_event_code event_type,
                                    uint32_t n,
                                    va_list args);
-
+bool scap_compare_events(scap_evt* curr, scap_evt* expected, char* error);
+scap_evt* scap_create_event_v(char* error,
+                              uint64_t ts,
+                              uint64_t tid,
+                              ppm_event_code event_type,
+                              uint32_t n,
+                              va_list args);
+scap_evt* scap_create_event(char* error,
+                            uint64_t ts,
+                            uint64_t tid,
+                            ppm_event_code event_type,
+                            uint32_t n,
+                            ...);
+typedef enum scap_print_info {
+	PRINT_HEADER = 0,
+	PRINT_HEADER_LENGTHS,
+	PRINT_FULL,
+} scap_print_info;
+void scap_print_event(scap_evt* ev, scap_print_info i);
+int get_enter_event_fd_location(ppm_event_code etype);
+int get_exit_event_fd_location(ppm_event_code etype);
 /*@}*/
 
 ///////////////////////////////////////////////////////////////////////////////
