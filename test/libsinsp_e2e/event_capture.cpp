@@ -24,197 +24,138 @@ limitations under the License.
 #include <libscap/scap_engines.h>
 #include <libsinsp/sinsp_cycledumper.h>
 #include <unistd.h>
+#include <sys/eventfd.h>
 
-std::string event_capture::m_engine_string = KMOD_ENGINE;
-std::string event_capture::m_engine_path = "";
-unsigned long event_capture::m_buffer_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM;
-bool event_capture::inspector_ok = false;
+std::string event_capture::s_engine_string = KMOD_ENGINE;
+std::string event_capture::s_engine_path;
+unsigned long event_capture::s_buffer_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM * 4;
 
-concurrent_object_handle<sinsp> event_capture::get_inspector_handle() {
-	return {get_inspector(), m_inspector_mutex};
+event_capture::event_capture(captured_event_callback_t captured_event_callback,
+                             before_open_t before_open,
+                             before_capture_t before_capture,
+                             after_capture_t after_capture,
+                             event_filter_t filter,
+                             uint32_t max_thread_table_size,
+                             uint64_t thread_timeout_ns,
+                             uint64_t inactive_thread_scan_time_ns) {
+	m_captured_event_callback = std::move(captured_event_callback);
+	m_before_open = std::move(before_open);
+	m_before_capture = std::move(before_capture);
+	m_after_capture = std::move(after_capture);
+	m_filter = std::move(filter);
+
+	m_eventfd = -1;
+	m_leaving = false;
+
+	m_inspector = std::make_unique<sinsp>();
+	m_inspector->m_thread_manager->set_max_thread_table_size(max_thread_table_size);
+	m_inspector->m_thread_timeout_ns = thread_timeout_ns;
+	m_inspector->set_auto_threads_purging_interval_s(inactive_thread_scan_time_ns);
+	m_inspector->set_auto_threads_purging(false);
+	m_inspector->set_debug_mode(true);
+	m_inspector->set_hostname_and_port_resolution_mode(false);
+
+	m_param.m_inspector = m_inspector.get();
 }
 
-void event_capture::init_inspector() {
-	get_inspector()->m_thread_manager->set_max_thread_table_size(m_max_thread_table_size);
-	get_inspector()->m_thread_timeout_ns = m_thread_timeout_ns;
-	get_inspector()->set_auto_threads_purging_interval_s(m_inactive_thread_scan_time_ns);
-	get_inspector()->set_auto_threads_purging(false);
+void event_capture::start(bool dump, libsinsp::events::set<ppm_sc_code>& sc_set) {
+	m_eventfd = eventfd(0, EFD_NONBLOCK);
 
-	get_inspector()->set_get_procs_cpu_from_driver(true);
-
-	ASSERT_FALSE(get_inspector()->is_capture());
-	ASSERT_FALSE(get_inspector()->is_live());
-	ASSERT_FALSE(get_inspector()->is_nodriver());
-
-	try {
-		if(m_mode == SINSP_MODE_NODRIVER) {
-			get_inspector()->open_nodriver();
-		} else {
-			open_engine(event_capture::get_engine(), {});
+	// To avoid back-pressure on the eventfd reads, do not attach them.
+	if(sc_set.empty()) {
+		for(int i = 0; i < PPM_SC_MAX; i++) {
+			auto sc_code = (ppm_sc_code)i;
+			if(sc_code != PPM_SC_READ && sc_code != PPM_SC_READV) {
+				sc_set.insert(sc_code);
+			}
 		}
-	} catch(sinsp_exception& e) {
-		m_start_failed = true;
-		m_start_failure_message =
-		        "couldn't open inspector (maybe driver hasn't been loaded yet?) err=" +
-		        get_inspector()->getlasterr() + " exception=" + e.what();
-		{
-			m_capture_started = true;
-			m_condition_started.notify_one();
-		}
-		return;
+	}
+	m_before_open(m_inspector.get());
+	open_engine(event_capture::get_engine(), sc_set);
+
+	const ::testing::TestInfo* const test_info =
+	        ::testing::UnitTest::GetInstance()->current_test_info();
+	if(dump) {
+		auto dump_filename = std::string(LIBSINSP_TEST_CAPTURES_PATH) +
+		                     test_info->test_case_name() + "_" + test_info->name() + ".scap";
+		m_dumper = std::make_unique<sinsp_cycledumper>(m_inspector.get(),
+		                                               dump_filename.c_str(),
+		                                               0,
+		                                               0,
+		                                               0,
+		                                               0,
+		                                               true);
 	}
 
-	get_inspector()->set_debug_mode(true);
-	get_inspector()->set_hostname_and_port_resolution_mode(false);
+	m_before_capture(m_inspector.get());
+	m_inspector->start_capture();
+}
+
+void event_capture::stop() {
+	close(m_eventfd);
+	m_inspector->stop_capture();
+	m_after_capture(m_inspector.get());
+	if(m_dumper != nullptr) {
+		m_dumper->close();
+	}
+	m_inspector->close();
 }
 
 void event_capture::capture() {
-	const ::testing::TestInfo* const test_info =
-	        ::testing::UnitTest::GetInstance()->current_test_info();
-	std::unique_ptr<sinsp_cycledumper> dumper;
-	{
-		std::scoped_lock init_lock(m_inspector_mutex, m_object_state_mutex);
-
-		if(!inspector_ok) {
-			init_inspector();
-			if(!m_start_failed) {
-				inspector_ok = true;
-			} else {
-				std::cerr << m_start_failure_message << std::endl;
-				return;
-			}
-		}
-
-		m_param.m_inspector = get_inspector();
-
-		m_before_open(get_inspector());
-
-		get_inspector()->start_capture();
-		if(m_mode != SINSP_MODE_NODRIVER) {
-			m_dump_filename = std::string(LIBSINSP_TEST_CAPTURES_PATH) +
-			                  test_info->test_case_name() + "_" + test_info->name() + ".scap";
-			dumper = std::make_unique<sinsp_cycledumper>(get_inspector(),
-			                                             m_dump_filename.c_str(),
-			                                             0,
-			                                             0,
-			                                             0,
-			                                             0,
-			                                             true);
-		}
-	}  // End init synchronized section
-
-	bool signaled_start = false;
 	sinsp_evt* event;
 	bool result = true;
 	int32_t next_result = SCAP_SUCCESS;
-	while(!m_capture_stopped && result && !::testing::Test::HasFatalFailure()) {
-		{
-			std::scoped_lock inspector_next_lock(m_inspector_mutex);
-			next_result = get_inspector()->next(&event);
-		}
-		if(SCAP_SUCCESS == next_result) {
-			result = handle_event(event);
-			if(m_mode != SINSP_MODE_NODRIVER && m_dump) {
-				dumper->dump(event);
-			}
-		}
-		if(!signaled_start) {
-			signaled_start = true;
-			m_capture_started = true;
-			m_condition_started.notify_one();
-		}
-	}
 
-	if(m_mode != SINSP_MODE_NODRIVER) {
-		uint32_t n_timeouts = 0;
-		while(result && !::testing::Test::HasFatalFailure()) {
-			{
-				std::scoped_lock inspector_next_lock(m_inspector_mutex);
-				next_result = get_inspector()->next(&event);
-			}
-			if(next_result == SCAP_TIMEOUT) {
-				n_timeouts++;
-
-				if(n_timeouts < m_max_timeouts) {
-					continue;
-				} else {
-					break;
-				}
-			}
-
-			if(next_result == SCAP_FILTERED_EVENT) {
-				continue;
-			}
-			if(next_result != SCAP_SUCCESS) {
-				break;
-			}
-			if(m_dump) {
-				dumper->dump(event);
+	/*
+	 * Loop until:
+	 * * test has non fatal failures
+	 * * handle_event returns true
+	 * * we weren't asked to leave from eventfd and we received !SCAP_SUCCESS
+	 */
+	while(result && !::testing::Test::HasFatalFailure()) {
+		handle_eventfd_request();
+		next_result = m_inspector->next(&event);
+		if(next_result == SCAP_FILTERED_EVENT) {
+			continue;
+		}
+		if(next_result == SCAP_SUCCESS) {
+			if(m_dumper != nullptr) {
+				m_dumper->dump(event);
 			}
 			result = handle_event(event);
+		} else if(m_leaving) {
+			break;
 		}
-		{
-			std::scoped_lock inspector_next_lock(m_inspector_mutex);
-			while(SCAP_SUCCESS == get_inspector()->next(&event)) {
-				// just consume the remaining events
+	}
+
+	/*
+	 * Second loop to empty the buffers from all the generated events:
+	 * * loop until SCAP_TIMEOUT is received.
+	 */
+	result = true;
+	while(result) {
+		next_result = m_inspector->next(&event);
+		if(next_result == SCAP_SUCCESS) {
+			if(m_dumper != nullptr) {
+				m_dumper->dump(event);
 			}
+			result = handle_event(event);
+		} else if(next_result == SCAP_TIMEOUT) {
+			break;
 		}
 	}
 
-	{  // Begin teardown synchronized section
-		std::scoped_lock teardown_lock(m_inspector_mutex, m_object_state_mutex);
-		m_before_close(get_inspector());
-
-		get_inspector()->stop_capture();
-		if(m_mode != SINSP_MODE_NODRIVER) {
-			dumper->close();
-		}
-
-		m_capture_stopped = true;
-		m_condition_stopped.notify_one();
-	}  // End teardown synchronized section
-}
-
-void event_capture::stop_capture() {
-	{
-		std::scoped_lock init_lock(m_inspector_mutex, m_object_state_mutex);
-		m_capture_stopped = true;
-		m_condition_stopped.notify_one();
-	}
-}
-
-void event_capture::wait_for_capture_start() {
-	std::unique_lock<std::mutex> lock(m_object_state_mutex);
-	m_condition_started.wait(lock, [this]() { return m_capture_started; });
-}
-
-void event_capture::wait_for_capture_stop() {
-	std::unique_lock<std::mutex> lock(m_object_state_mutex);
-	m_condition_stopped.wait(lock, [this]() { return m_capture_stopped; });
-}
-
-void event_capture::re_read_dump_file() {
-	try {
-		sinsp inspector;
-		sinsp_evt* event;
-
-		inspector.open_savefile(m_dump_filename);
-		uint32_t res;
-		do {
-			res = inspector.next(&event);
-		} while(res == SCAP_SUCCESS);
-		ASSERT_EQ((int)SCAP_EOF, (int)res);
-	} catch(sinsp_exception& e) {
-		FAIL() << "caught exception " << e.what();
-	}
+	auto capture_stats_str = capture_stats(m_inspector.get());
+	std::cout << capture_stats_str << "\n";
 }
 
 bool event_capture::handle_event(sinsp_evt* event) {
-	std::unique_lock<std::mutex> object_state_lock(m_object_state_mutex);
-	if(::testing::Test::HasNonfatalFailure()) {
-		return true;
-	}
 	bool res = true;
+
+	if(::testing::Test::HasNonfatalFailure()) {
+		return res;
+	}
+
 	if(m_filter(event)) {
 		try {
 			m_param.m_evt = event;
@@ -223,13 +164,40 @@ bool event_capture::handle_event(sinsp_evt* event) {
 			res = false;
 		}
 	}
-	if(!m_capture_continue()) {
-		return false;
-	}
 	if(!res || ::testing::Test::HasNonfatalFailure()) {
-		std::cerr << "failed on event " << event->get_num() << std::endl;
+		std::cerr << "failed on event " << event->get_num() << '\n';
 	}
 	return res;
+}
+
+// Returns true if any request has been satisfied
+bool event_capture::handle_eventfd_request() {
+	eventfd_t req;
+	int ret = eventfd_read(m_eventfd, &req);
+	if(ret == 0) {
+		// manage request
+		switch(req) {
+		case EVENTFD_SIGNAL_STOP:
+			m_inspector->stop_capture();
+			m_leaving = true;
+			return true;
+		default:
+			break;
+		}
+	}
+	return false;
+}
+
+std::string event_capture::capture_stats(sinsp* inspector) {
+	scap_stats st;
+	inspector->get_capture_stats(&st);
+
+	std::stringstream ss;
+
+	ss << "capture stats: dropped=" << st.n_drops << " buf=" << st.n_drops_buffer
+	   << " pf=" << st.n_drops_pf << " bug=" << st.n_drops_bug;
+
+	return ss.str();
 }
 
 void event_capture::open_engine(const std::string& engine_string,
@@ -238,43 +206,46 @@ void event_capture::open_engine(const std::string& engine_string,
 	}
 #ifdef HAS_ENGINE_KMOD
 	else if(!engine_string.compare(KMOD_ENGINE)) {
-		get_inspector()->open_kmod(m_buffer_dim);
+		m_inspector->open_kmod(s_buffer_dim, events_sc_codes);
 	}
 #endif
 #ifdef HAS_ENGINE_BPF
 	else if(!engine_string.compare(BPF_ENGINE)) {
 		if(event_capture::get_engine().empty()) {
 			std::cerr << "You must specify the path to the bpf probe if you use the 'bpf' engine"
-			          << std::endl;
+			          << '\n';
 			exit(EXIT_FAILURE);
 		}
-		get_inspector()->open_bpf(event_capture::get_engine_path().c_str(), m_buffer_dim);
+		m_inspector->open_bpf(event_capture::get_engine_path(), s_buffer_dim, events_sc_codes);
 	}
 #endif
 #ifdef HAS_ENGINE_MODERN_BPF
 	else if(!engine_string.compare(MODERN_BPF_ENGINE)) {
-		get_inspector()->open_modern_bpf(m_buffer_dim);
+		m_inspector->open_modern_bpf(s_buffer_dim,
+		                             DEFAULT_CPU_FOR_EACH_BUFFER,
+		                             true,
+		                             events_sc_codes);
 	}
 #endif
 	else {
-		std::cerr << "Unknown engine" << std::endl;
+		std::cerr << "Unknown engine" << '\n';
 		exit(EXIT_FAILURE);
 	}
 }
 
 void event_capture::set_engine(const std::string& engine_string, const std::string& engine_path) {
-	m_engine_string = engine_string;
-	m_engine_path = engine_path;
+	s_engine_string = engine_string;
+	s_engine_path = engine_path;
 }
 
 void event_capture::set_buffer_dim(const unsigned long& dim) {
-	m_buffer_dim = dim;
+	s_buffer_dim = dim;
 }
 
 const std::string& event_capture::get_engine() {
-	return m_engine_string;
+	return s_engine_string;
 }
 
 const std::string& event_capture::get_engine_path() {
-	return m_engine_path;
+	return s_engine_path;
 }

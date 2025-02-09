@@ -18,8 +18,6 @@ limitations under the License.
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <stdio.h>
-#include <string.h>
 #include <strings.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -30,6 +28,9 @@ limitations under the License.
 #include <sys/socket.h>
 #include <sys/uio.h>
 
+#include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <sstream>
@@ -51,6 +52,19 @@ limitations under the License.
 #include <cassert>
 
 using namespace std;
+
+bool is_cgroupv2_mounted() {
+	constexpr const char* mounts_file = "/proc/mounts";
+	constexpr const char cgroup_v2_prefix[] = "cgroup2 ";
+	std::ifstream mounts_file_handle(mounts_file);
+	std::string line;
+	while(std::getline(mounts_file_handle, line)) {
+		if(line.rfind(cgroup_v2_prefix, 0) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
 
 void proc_mgmt(const vector<string>& args) {
 	auto filename = args.at(0).c_str();
@@ -83,7 +97,7 @@ void mmap_test(const vector<string>& args) {
 	munmap(p, 1003520);
 	printf("%d\n", errno2);
 	fflush(stdout);
-	printf("%u\n", p);
+	printf("%p\n", p);
 	fflush(stdout);
 }
 
@@ -307,7 +321,12 @@ void pgid_test(const vector<string>& args) {
 }
 
 bool custom_container_set_cgroup() {
-	string cpu_cgroup = "/sys/fs/cgroup/cpu/custom_container_foo";
+	std::string cpu_cgroup;
+	if(is_cgroupv2_mounted()) {
+		cpu_cgroup = "/sys/fs/cgroup/system.slice/custom_container_foo";
+	} else {
+		cpu_cgroup = "/sys/fs/cgroup/cpu/custom_container_foo";
+	}
 	struct stat s;
 
 	if(stat(cpu_cgroup.c_str(), &s) < 0) {
@@ -532,10 +551,13 @@ void custom_container(const vector<string>& args) {
 	}
 }
 
-bool cri_container_set_cgroup() {
-	string cpu_cgroup =
-	        "/sys/fs/cgroup/cpu/docker/"
-	        "aec4c703604b4504df03108eef12e8256870eca8aabcb251855a35bf4f0337f1";
+bool _cri_container_set_cgroup(const std::string& id) {
+	std::string cpu_cgroup;
+	if(is_cgroupv2_mounted()) {
+		cpu_cgroup = "/sys/fs/cgroup/system.slice/" + id;
+	} else {
+		cpu_cgroup = "/sys/fs/cgroup/cpu/docker/" + id;
+	}
 	struct stat s;
 
 	if(stat(cpu_cgroup.c_str(), &s) < 0) {
@@ -573,6 +595,11 @@ bool cri_container_set_cgroup() {
 	return true;
 }
 
+bool cri_container_set_cgroup() {
+	return _cri_container_set_cgroup(
+	        "aec4c703604b4504df03108eef12e8256870eca8aabcb251855a35bf4f0337f1");
+}
+
 void cri_container_simple(char* const exargs[]) {
 	signal(SIGCHLD, SIG_IGN);
 	pid_t pid = fork();
@@ -593,9 +620,15 @@ void cri_container_simple(char* const exargs[]) {
 	}
 }
 
-void cri_container_echo(const vector<string>& args) {
-	if(!cri_container_set_cgroup()) {
-		return;
+void cri_container_echo(const std::vector<std::string>& args) {
+	if(args.size() == 1) {
+		if(!_cri_container_set_cgroup(args.at(0))) {
+			return;
+		}
+	} else {
+		if(!cri_container_set_cgroup()) {
+			return;
+		}
 	}
 
 	char* const exargs[] = {(char*)"/bin/echo", (char*)"-n", nullptr};
@@ -647,9 +680,9 @@ const unordered_map<string, function<void(const vector<string>&)>> func_map = {
 	         tcp_client client(inet_addr(args.at(0).c_str()),
 	                           iot,
 	                           args.at(2),
-	                           str_to_bool(args.at(3)),
-	                           stoi(args.at(4)),
-	                           str_to_bool(args.at(5)));
+	                           stoi(args.at(3)),
+	                           str_to_bool(args.at(4)));
+	         client.init();
 	         client.run();
          }},
         {"tcp_server",
@@ -659,9 +692,9 @@ const unordered_map<string, function<void(const vector<string>&)>> func_map = {
 	         tcp_server server(iot,
 	                           str_to_bool(args.at(1)),
 	                           str_to_bool(args.at(2)),
-	                           str_to_bool(args.at(3)),
-	                           stoi(args.at(4)),
-	                           str_to_bool(args.at(5)));
+	                           stoi(args.at(3)),
+	                           str_to_bool(args.at(4)));
+	         server.init();
 	         server.run();
          }},
         {"pread_pwrite", pread_pwrite},

@@ -407,28 +407,30 @@ FILLER(sys_read_e, true) {
 }
 
 FILLER(sys_read_x, true) {
-	unsigned long bufsize;
-	unsigned long val;
-	long retval;
-	int res;
-
 	/* Parameter 1: res (type: PT_ERRNO) */
-	retval = bpf_syscall_get_retval(data->ctx);
-	res = bpf_push_s64_to_ring(data, (int64_t)retval);
+	long retval = bpf_syscall_get_retval(data->ctx);
+	int res = bpf_push_s64_to_ring(data, (int64_t)retval);
 	CHECK_RES(res);
 
-	if(retval < 0) {
-		/* Parameter 2: data (type: PT_BYTEBUF) */
-		return bpf_push_empty_param(data);
-	}
-
-	val = bpf_syscall_get_argument(data, 1);
-	bufsize = retval;
+	// We will use it for dynamic snaplen calculation and we will push it also to the buffer.
+	data->fd = bpf_syscall_get_argument(data, 0);
 
 	/* Parameter 2: data (type: PT_BYTEBUF) */
-	data->fd = bpf_syscall_get_argument(data, 0);
-	return __bpf_val_to_ring(data, val, bufsize, PT_BYTEBUF, -1, true, USER);
-	;
+	if(retval > 0) {
+		unsigned long val = bpf_syscall_get_argument(data, 1);
+		res = __bpf_val_to_ring(data, val, retval, PT_BYTEBUF, -1, true, USER);
+	} else {
+		res = bpf_push_empty_param(data);
+	}
+	CHECK_RES(res);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	res = bpf_push_s64_to_ring(data, (int64_t)data->fd);
+	CHECK_RES(res);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	size_t size = bpf_syscall_get_argument(data, 2);
+	return bpf_push_u32_to_ring(data, size);
 }
 
 FILLER(sys_write_e, true) {
@@ -473,11 +475,11 @@ static __always_inline int bpf_poll_parse_fds(struct filler_data *data, bool ent
 	nfds = bpf_syscall_get_argument(data, 1);
 	fds = (struct pollfd *)data->tmp_scratch;
 	read_size = nfds * sizeof(struct pollfd);
+
+	val = bpf_syscall_get_argument(data, 0);
 	if(read_size > SCRATCH_SIZE_MAX) {
 		return PPM_FAILURE_FRAME_SCRATCH_MAP_FULL;
 	}
-
-	val = bpf_syscall_get_argument(data, 0);
 	/* We don't want to discard the whole event if the pointer is null.
 	 * Setting `nfds = 0` we will just push to userspace the number of fds read,
 	 * in this case `0`.
@@ -2818,8 +2820,16 @@ FILLER(execve_extra_tail_2, true) {
 	} else {
 		res = bpf_push_empty_param(data);
 	}
+	CHECK_RES(res);
 
-	return res;
+	/* Parameter 29: pgid (type: PT_PID) */
+	res = bpf_push_pgid(data, task);
+	CHECK_RES(res);
+
+	/* Parameter 30: egid (type: PT_GID) */
+	struct cred *cred = (struct cred *)_READ(task->cred);
+	kgid_t egid = _READ(cred->egid);
+	return bpf_push_u32_to_ring(data, egid.val);
 }
 
 FILLER(sys_accept4_e, true) {
@@ -3931,18 +3941,15 @@ FILLER(sys_socket_bind_x, true) {
 	uint16_t size = 0;
 	int err = 0;
 	long retval;
+	int32_t fd;
 	int res;
 
-	/*
-	 * res
-	 */
+	/* Parameter 1: res (type: PT_ERRNO) */
 	retval = bpf_syscall_get_retval(data->ctx);
 	res = bpf_push_s64_to_ring(data, retval);
 	CHECK_RES(res);
 
-	/*
-	 * addr
-	 */
+	/* Parameter 2: addr (type: PT_SOCKADDR) */
 	usrsockaddr = (struct sockaddr __user *)bpf_syscall_get_argument(data, 1);
 	val = bpf_syscall_get_argument(data, 2);
 
@@ -3964,8 +3971,11 @@ FILLER(sys_socket_bind_x, true) {
 	 */
 	data->curarg_already_on_frame = true;
 	res = bpf_val_to_ring_len(data, 0, size);
+	CHECK_RES(res);
 
-	return res;
+	/* Parameter 3: fd (type: PT_FD) */
+	fd = bpf_syscall_get_argument(data, 0);
+	return bpf_push_s64_to_ring(data, (int64_t)fd);
 }
 
 static __always_inline int f_sys_recv_x_common(struct filler_data *data, long retval) {
@@ -4123,6 +4133,22 @@ FILLER(sys_listen_e, true) {
 	return bpf_push_s32_to_ring(data, (int32_t)backlog);
 }
 
+FILLER(sys_listen_x, true) {
+	/* Parameter 1: res (type: PT_ERRNO) */
+	long retval = bpf_syscall_get_retval(data->ctx);
+	int res = bpf_push_s64_to_ring(data, (int64_t)retval);
+	CHECK_RES(res);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	int32_t fd = (int32_t)bpf_syscall_get_argument(data, 0);
+	res = bpf_push_s64_to_ring(data, (int64_t)fd);
+	CHECK_RES(res);
+
+	/* Parameter 3: backlog (type: PT_INT32) */
+	int32_t backlog = (int32_t)bpf_syscall_get_argument(data, 1);
+	return bpf_push_s32_to_ring(data, (int32_t)backlog);
+}
+
 FILLER(sys_recvmsg_e, true) {
 	/* Parameter 1: fd (type: PT_FD) */
 	int32_t fd = (int32_t)bpf_syscall_get_argument(data, 0);
@@ -4251,6 +4277,147 @@ FILLER(sys_recvmsg_x_2, true) {
 	return res;
 }
 
+FILLER(sys_recvmmsg_x, true) {
+	const struct iovec *iov;
+	struct mmsghdr mmh;
+	unsigned long iovcnt;
+	unsigned long val;
+	int res;
+	int fd = bpf_syscall_get_argument(data, 0);
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	long retval = bpf_syscall_get_retval(data->ctx);
+
+	/* If the syscall fails we are not able to collect reliable params
+	 * so we return empty ones.
+	 */
+	if(retval < 0) {
+		res = bpf_push_s64_to_ring(data, retval);
+		CHECK_RES(res);
+
+		/* Parameter 2: fd (type: PT_FD) */
+		res = bpf_push_s64_to_ring(data, fd);
+		CHECK_RES(res);
+
+		/* Parameter 3: size (type: PT_UINT32) */
+		res = bpf_push_u32_to_ring(data, 0);
+		CHECK_RES(res);
+
+		/* Parameter 4: data (type: PT_BYTEBUF) */
+		res = bpf_push_empty_param(data);
+		CHECK_RES(res);
+
+		/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+		res = bpf_push_empty_param(data);
+		CHECK_RES(res);
+
+		/* Parameter 6: msg_control (type: PT_BYTEBUF) */
+		return bpf_push_empty_param(data);
+	}
+
+	/*
+	 * Retrieve the message header
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	if(bpf_probe_read_user(&mmh, sizeof(mmh), (void *)val))
+		return PPM_FAILURE_INVALID_USER_MEMORY;
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	res = bpf_push_s64_to_ring(data, mmh.msg_len);
+	CHECK_RES(res);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	res = bpf_push_s64_to_ring(data, fd);
+	CHECK_RES(res);
+
+	/*
+	 * data and size
+	 */
+	iov = (const struct iovec *)mmh.msg_hdr.msg_iov;
+	iovcnt = mmh.msg_hdr.msg_iovlen;
+
+	/* Parameter 3: size (type: PT_UINT32) */
+	/* Parameter 4: data (type: PT_BYTEBUF) */
+	res = bpf_parse_readv_writev_bufs(data, iov, iovcnt, mmh.msg_len, PRB_FLAG_PUSH_ALL);
+	CHECK_RES(res);
+
+	bpf_tail_call(data->ctx, &tail_map, PPM_FILLER_sys_recvmmsg_x_2);
+	bpf_printk("Can't tail call f_sys_recvmsg_x_2 filler\n");
+	return PPM_FAILURE_BUG;
+}
+
+FILLER(sys_recvmmsg_x_2, true) {
+	struct sockaddr *usrsockaddr;
+	struct mmsghdr mmh;
+	unsigned long val;
+	uint16_t size = 0;
+	long retval;
+	int addrlen;
+	int res;
+	int fd;
+
+	retval = bpf_syscall_get_retval(data->ctx);
+
+	/*
+	 * tuple and msg_control
+	 */
+
+	/*
+	 * Retrieve the message header
+	 */
+	val = bpf_syscall_get_argument(data, 1);
+	if(bpf_probe_read_user(&mmh, sizeof(mmh), (void *)val))
+		return PPM_FAILURE_INVALID_USER_MEMORY;
+
+	/*
+	 * Get the address
+	 */
+	usrsockaddr = (struct sockaddr *)mmh.msg_hdr.msg_name;
+	addrlen = mmh.msg_hdr.msg_namelen;
+
+	if(usrsockaddr && addrlen != 0) {
+		/*
+		 * Copy the address
+		 */
+		res = bpf_addr_to_kernel(usrsockaddr, addrlen, (struct sockaddr *)data->tmp_scratch);
+
+		if(res >= 0) {
+			fd = bpf_syscall_get_argument(data, 0);
+
+			/*
+			 * Convert the fd into socket endpoint information
+			 */
+			size = bpf_fd_to_socktuple(data,
+			                           fd,
+			                           (struct sockaddr *)data->tmp_scratch,
+			                           addrlen,
+			                           true,
+			                           true,
+			                           data->tmp_scratch + sizeof(struct sockaddr_storage));
+		}
+	}
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	data->curarg_already_on_frame = true;
+	res = __bpf_val_to_ring(data, 0, size, PT_SOCKTUPLE, -1, false, KERNEL);
+	CHECK_RES(res);
+
+	/* Parameter 6: msg_control (type: PT_BYTEBUF) */
+	if(mmh.msg_hdr.msg_control != NULL) {
+		res = __bpf_val_to_ring(data,
+		                        (unsigned long)mmh.msg_hdr.msg_control,
+		                        mmh.msg_hdr.msg_controllen,
+		                        PT_BYTEBUF,
+		                        -1,
+		                        false,
+		                        USER);
+	} else {
+		res = bpf_push_empty_param(data);
+	}
+
+	return res;
+}
+
 FILLER(sys_sendmsg_e, true) {
 	struct sockaddr *usrsockaddr;
 	const struct iovec *iov;
@@ -4340,6 +4507,98 @@ FILLER(sys_sendmsg_x, true) {
 	                                  iovcnt,
 	                                  retval,
 	                                  PRB_FLAG_PUSH_DATA | PRB_FLAG_IS_WRITE);
+
+	return res;
+}
+
+FILLER(sys_sendmmsg_x, true) {
+	struct sockaddr *usrsockaddr;
+	struct mmsghdr mmh = {0};
+	struct mmsghdr *mmh_ptr;
+	unsigned long vlen;
+	unsigned long val;
+	uint16_t size = 0;
+	int addrlen;
+	int err = 0;
+	int res;
+	long retval = bpf_syscall_get_retval(data->ctx);
+	int fd = bpf_syscall_get_argument(data, 0);
+
+	if(retval < 0) {
+		/* Parameter 1: res (type: PT_ERRNO) */
+		res = bpf_push_s64_to_ring(data, retval);
+		CHECK_RES(res);
+
+		/* Parameter 2: fd (type: PT_BYTEBUF) */
+		res = bpf_push_s64_to_ring(data, fd);
+		CHECK_RES(res);
+
+		/* Parameter 3: size (type: PT_UINT32) */
+		bpf_push_u32_to_ring(data, 0);
+		CHECK_RES(res);
+
+		/* Parameter 4: data (type: PT_BYTEBUF) */
+		bpf_push_empty_param(data);
+		CHECK_RES(res);
+
+		/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+		return bpf_push_empty_param(data);
+	}
+
+	mmh_ptr = (struct mmsghdr *)bpf_syscall_get_argument(data, 1);
+	vlen = bpf_syscall_get_argument(data, 2);
+
+	/* Retrieve the message header */
+	if(bpf_probe_read_user(&mmh, sizeof(mmh), (void *)(mmh_ptr))) {
+		return PPM_FAILURE_INVALID_USER_MEMORY;
+	}
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	res = bpf_push_s64_to_ring(data, mmh.msg_len);
+	CHECK_RES(res);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	res = bpf_push_s64_to_ring(data, fd);
+	CHECK_RES(res);
+
+	/* Parameter 3: size (type: PT_UINT32) */
+	/* Parameter 4: data (type: PT_BYTEBUF) */
+	const struct iovec *iov = (const struct iovec *)mmh.msg_hdr.msg_iov;
+	unsigned long iovcnt = mmh.msg_hdr.msg_iovlen;
+
+	res = bpf_parse_readv_writev_bufs(data,
+	                                  iov,
+	                                  iovcnt,
+	                                  mmh.msg_len,
+	                                  PRB_FLAG_PUSH_ALL | PRB_FLAG_IS_WRITE);
+	CHECK_RES(res);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	usrsockaddr = (struct sockaddr *)mmh.msg_hdr.msg_name;
+	addrlen = mmh.msg_hdr.msg_namelen;
+
+	if(usrsockaddr && addrlen != 0) {
+		/*
+		 * Copy the address
+		 */
+		err = bpf_addr_to_kernel(usrsockaddr, addrlen, (struct sockaddr *)data->tmp_scratch);
+
+		if(err >= 0) {
+			/*
+			 * Convert the fd into socket endpoint information
+			 */
+			size = bpf_fd_to_socktuple(data,
+			                           fd,
+			                           (struct sockaddr *)data->tmp_scratch,
+			                           addrlen,
+			                           true,
+			                           false,
+			                           data->tmp_scratch + sizeof(struct sockaddr_storage));
+		}
+
+		data->curarg_already_on_frame = true;
+		res = __bpf_val_to_ring(data, 0, size, PT_SOCKTUPLE, -1, false, KERNEL);
+	}
 
 	return res;
 }
@@ -4668,11 +4927,9 @@ FILLER(sys_semop_x, true) {
 }
 
 FILLER(sys_socket_x, true) {
-	long retval;
-	int res;
-
-	retval = bpf_syscall_get_retval(data->ctx);
-	res = bpf_push_s64_to_ring(data, retval);
+	/* Parameter 1: fd (type: PT_FD)*/
+	long retval = bpf_syscall_get_retval(data->ctx);
+	int res = bpf_push_s64_to_ring(data, retval);
 	CHECK_RES(res);
 
 	if(retval >= 0 && !data->settings->socket_file_ops) {
@@ -4685,7 +4942,19 @@ FILLER(sys_socket_x, true) {
 		}
 	}
 
-	return res;
+	/* Parameter 2: domain (type: PT_ENUMFLAGS32) */
+	uint8_t domain = (uint8_t)bpf_syscall_get_argument(data, 0);
+	res = bpf_push_u32_to_ring(data, domain);
+	CHECK_RES(res);
+
+	/* Parameter 3: type (type: PT_UINT32) */
+	uint32_t type = (uint32_t)bpf_syscall_get_argument(data, 1);
+	res = bpf_push_u32_to_ring(data, type);
+	CHECK_RES(res);
+
+	/* Parameter 4: proto (type: PT_UINT32) */
+	uint32_t proto = (uint32_t)bpf_syscall_get_argument(data, 2);
+	return bpf_push_u32_to_ring(data, proto);
 }
 
 FILLER(sys_flock_e, true) {
@@ -4747,6 +5016,44 @@ FILLER(sys_pread64_e, true) {
 	/*
 	 * pos
 	 */
+	val = bpf_syscall_get_argument(data, 3);
+	return bpf_push_u64_to_ring(data, val);
+}
+
+FILLER(sys_pread64_x, true) {
+// This is due to the `pos` parameter
+#ifndef CAPTURE_64BIT_ARGS_SINGLE_REGISTER
+#error Implement this
+#endif
+	unsigned long val = 0;
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	long retval = bpf_syscall_get_retval(data->ctx);
+	int res = bpf_push_s64_to_ring(data, (int64_t)retval);
+	CHECK_RES(res);
+
+	// We will use it for dynamic snaplen calculation and we will push it also to the buffer.
+	data->fd = bpf_syscall_get_argument(data, 0);
+
+	/* Parameter 2: data (type: PT_BYTEBUF) */
+	if(retval > 0) {
+		val = bpf_syscall_get_argument(data, 1);
+		res = __bpf_val_to_ring(data, val, retval, PT_BYTEBUF, -1, true, USER);
+	} else {
+		res = bpf_push_empty_param(data);
+	}
+	CHECK_RES(res);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	res = bpf_push_s64_to_ring(data, (int64_t)data->fd);
+	CHECK_RES(res);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	size_t size = bpf_syscall_get_argument(data, 2);
+	res = bpf_push_u32_to_ring(data, size);
+	CHECK_RES(res);
+
+	/* Parameter 5: pos (type: PT_UINT64) */
 	val = bpf_syscall_get_argument(data, 3);
 	return bpf_push_u64_to_ring(data, val);
 }
@@ -6551,7 +6858,7 @@ FILLER(sched_prog_exec_4, false) {
 	 * PT_ABSTIME) */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
 	time.tv_sec = _READ(inode->i_ctime_sec);
-	time.tv_nsec = _READ((inode->i_ctime_nsec);
+	time.tv_nsec = _READ(inode->i_ctime_nsec);
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 	time = _READ(inode->__i_ctime);
 #else
@@ -6595,8 +6902,16 @@ FILLER(sched_prog_exec_5, false) {
 	} else {
 		res = bpf_push_empty_param(data);
 	}
+	CHECK_RES(res);
 
-	return res;
+	/* Parameter 29: pgid (type: PT_PID) */
+	res = bpf_push_pgid(data, task);
+	CHECK_RES(res);
+
+	/* Parameter 30: egid (type: PT_GID) */
+	struct cred *cred = (struct cred *)_READ(task->cred);
+	kgid_t egid = _READ(cred->egid);
+	return bpf_push_u32_to_ring(data, egid.val);
 }
 
 #endif

@@ -33,11 +33,14 @@ public:
 	virtual void notify_new_container(const sinsp_container_info& container_info,
 	                                  sinsp_threadinfo* tinfo = nullptr) = 0;
 
-	virtual bool should_lookup(const std::string& container_id, sinsp_container_type ctype) = 0;
+	virtual bool should_lookup(const std::string& container_id,
+	                           sinsp_container_type ctype,
+	                           size_t engine_index = 0) = 0;
 
 	virtual void set_lookup_status(const std::string& container_id,
 	                               sinsp_container_type ctype,
-	                               sinsp_container_lookup::state state) = 0;
+	                               sinsp_container_lookup::state state,
+	                               size_t engine_index = 0) = 0;
 
 	/**
 	 * Get a container from the cache.

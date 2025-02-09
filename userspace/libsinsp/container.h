@@ -21,6 +21,7 @@ limitations under the License.
 #include <functional>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 #include <libscap/scap.h>
 
@@ -210,27 +211,37 @@ public:
 	 */
 	void set_lookup_status(const std::string& container_id,
 	                       sinsp_container_type ctype,
-	                       sinsp_container_lookup::state state) override {
-		m_lookups[container_id][ctype] = state;
+	                       sinsp_container_lookup::state state,
+	                       size_t engine_index = 0) override {
+		m_lookups[container_id][ctype][engine_index] = state;
 	}
 
 	/**
 	 * \brief do we want to start a new lookup for container metadata?
 	 * @param container_id the container id we want to look up
 	 * @param ctype the container engine that is doing the lookup
+	 * @param engine_index index of container engine in case of multiple
+	 * engines per container type
 	 * @return true if there's no lookup in progress and we're free to start
 	 * a new one, false otherwise
 	 *
-	 * This method effectively checks if m_lookups[container_id][ctype]
+	 * This method effectively checks if m_lookups[container_id][ctype][engine_index]
 	 * exists, without creating unnecessary map entries along the way.
 	 */
-	bool should_lookup(const std::string& container_id, sinsp_container_type ctype) override {
+	bool should_lookup(const std::string& container_id,
+	                   sinsp_container_type ctype,
+	                   size_t engine_index = 0) override {
 		auto container_lookups = m_lookups.find(container_id);
 		if(container_lookups == m_lookups.end()) {
 			return true;
 		}
 		auto engine_lookup = container_lookups->second.find(ctype);
-		return engine_lookup == container_lookups->second.end();
+		if(engine_lookup == container_lookups->second.end()) {
+			return true;
+		}
+
+		auto engine_index_lookup = engine_lookup->second.find(engine_index);
+		return engine_index_lookup == engine_lookup->second.end();
 	}
 
 	/**
@@ -254,16 +265,20 @@ private:
 
 	std::list<std::shared_ptr<libsinsp::container_engine::container_engine_base>>
 	        m_container_engines;
+
+	// Map container types to vectors of engines
 	std::map<sinsp_container_type,
-	         std::shared_ptr<libsinsp::container_engine::container_engine_base>>
+	         std::vector<std::shared_ptr<libsinsp::container_engine::container_engine_base>>>
 	        m_container_engine_by_type;
 
 	sinsp* m_inspector;
 	std::shared_ptr<sinsp_stats_v2> m_sinsp_stats_v2;
 	libsinsp::Mutex<std::unordered_map<std::string, std::shared_ptr<const sinsp_container_info>>>
 	        m_containers;
-	std::unordered_map<std::string,
-	                   std::unordered_map<sinsp_container_type, sinsp_container_lookup::state>>
+	std::unordered_map<
+	        std::string,
+	        std::unordered_map<sinsp_container_type,
+	                           std::unordered_map<size_t, sinsp_container_lookup::state>>>
 	        m_lookups;
 	std::list<new_container_cb> m_new_callbacks;
 	std::list<remove_container_cb> m_remove_callbacks;

@@ -73,7 +73,6 @@ limitations under the License.
 #include <libsinsp/metrics_collector.h>
 #include <libsinsp/threadinfo.h>
 #include <libsinsp/tuples.h>
-#include <libsinsp/user.h>
 #include <libsinsp/utils.h>
 
 #include <list>
@@ -83,6 +82,7 @@ limitations under the License.
 #include <string>
 #include <unordered_set>
 #include <vector>
+#include <queue>
 
 #define ONE_SECOND_IN_NS 1000000000LL
 
@@ -91,6 +91,7 @@ class sinsp_filter;
 class sinsp_plugin;
 class sinsp_plugin_manager;
 class sinsp_observer;
+class sinsp_usergroup_manager;
 
 /*!
   \brief The user agent string to use for any libsinsp connection, can be changed at compile time
@@ -271,18 +272,12 @@ public:
 	  creating them can increase the startup time. Moreover, they contain
 	  information that could be privacy sensitive.
 
-	  \param user_details if set to false, no extended user information will be
-	  stored in sinsp_threadinfo, only user id/group id will be available. By
-	  default thread information is enriched with the full set of user
-	  information, i.e. name, homedir, shell, group name. The parameter
-	  controls this behavior, an can be used to reduce memory footprint.
-
 	  \note default behavior is import_users=true, user_details=true
 
 	  @throws a sinsp_exception containing the error string is thrown in case
 	   of failure.
 	*/
-	void set_import_users(bool import_users, bool user_details = true);
+	void set_import_users(bool import_users);
 
 	/*!
 	  \brief temporarily pauses event capture.
@@ -336,7 +331,7 @@ public:
 		return m_internal_flt_ast;
 	}
 
-	bool run_filters_on_evt(sinsp_evt* evt);
+	bool run_filters_on_evt(sinsp_evt* evt) const;
 
 	/*!
 	  \brief This method can be used to specify a function to collect the library
@@ -739,11 +734,6 @@ public:
 	inline bool is_debug_enabled() const { return m_isdebug_enabled; }
 
 	/*!
-	  \brief Returns true if extended user information is collected.
-	*/
-	inline bool is_user_details_enabled() { return m_usergroup_manager.m_user_details_enabled; }
-
-	/*!
 	  \brief Set a flag indicating if the command line requested to show container information.
 
 	  \param set true if the command line argument is set to show container information
@@ -1073,7 +1063,7 @@ public:
 
 	sinsp_container_manager m_container_manager;
 
-	sinsp_usergroup_manager m_usergroup_manager;
+	std::unique_ptr<sinsp_usergroup_manager> m_usergroup_manager;
 
 	//
 	// True if the command line argument is set to show container information
@@ -1212,10 +1202,6 @@ public:
 	uint64_t m_proc_scan_timeout_ms;
 	uint64_t m_proc_scan_log_interval_ms;
 
-	// Any thread with a comm in this set will not have its events
-	// returned in sinsp::next()
-	std::set<std::string> m_suppressed_comms;
-
 	libsinsp::sinsp_suppress m_suppress;
 
 	//
@@ -1256,6 +1242,8 @@ public:
 	std::shared_ptr<libsinsp::state::table_registry> m_table_registry;
 
 	sinsp_observer* m_observer{nullptr};
+
+	std::queue<std::function<void(sinsp_observer* observer, sinsp_evt* evt)>> m_post_process_cbs{};
 
 	bool m_inited;
 	static std::atomic<int> instance_count;

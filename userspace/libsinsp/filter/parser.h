@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2023 The Falco Authors.
+Copyright (C) 2025 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -64,12 +64,17 @@ class RE2;
 //     UnaryOperator       ::= 'exists'
 //     NumOperator         ::= '<=' | '<' | '>=' | '>'
 //     StrOperator         ::= '==' | '=' | '!='
-//                             | 'glob ' | 'iglob '
-//                             | 'contains ' | 'icontains ' | 'bcontains '
-//                             | 'startswith ' | 'bstartswith ' | 'endswith '
-//     ListOperator        ::= 'intersects' | 'in' | 'pmatch'
+//                             | 'bcontains ' | 'bstartswith '
+//                             | 'contains '
+//                             | 'endswith '
+//                             | 'glob '
+//                             | 'icontains '
+//                             | 'iglob '
+//                             | 'startswith '
+//                             | 'regex '
+//     ListOperator        ::= 'in' | 'intersects' | 'pmatch'
 //     FieldTransformerVal    ::= 'val('
-//     FieldTransformerType   ::= 'tolower(' | 'toupper(' | 'b64(' | 'basename('
+//     FieldTransformerType   ::= 'tolower(' | 'toupper(' | 'b64(' | 'basename(' | 'len('
 //
 // Tokens (Regular Expressions):
 //     Identifier          ::= [a-zA-Z]+[a-zA-Z0-9_]*
@@ -178,6 +183,7 @@ private:
 	inline bool lex_helper_rgx(const re2::RE2& rgx);
 	inline bool lex_helper_str(const std::string& str);
 	inline bool lex_helper_str_list(const std::vector<std::string>& list);
+	inline bool lex_helper_operator_list(const std::vector<std::string>& list);
 	inline const char* cursor();
 	inline std::string trim_str(std::string str);
 

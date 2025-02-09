@@ -139,6 +139,8 @@ Json::Value sinsp_filter_check::rawval_to_json(uint8_t* rawval,
 
 	case PT_L4PROTO:  // This can be resolved in the future
 	case PT_UINT8:
+	case PT_FLAGS8:
+	case PT_ENUMFLAGS8:
 		if(print_format == PF_DEC || print_format == PF_ID) {
 			return *(uint8_t*)rawval;
 		} else if(print_format == PF_OCT || print_format == PF_HEX) {
@@ -150,6 +152,8 @@ Json::Value sinsp_filter_check::rawval_to_json(uint8_t* rawval,
 
 	case PT_PORT:  // This can be resolved in the future
 	case PT_UINT16:
+	case PT_FLAGS16:
+	case PT_ENUMFLAGS16:
 		if(print_format == PF_DEC || print_format == PF_ID) {
 			return *(uint16_t*)rawval;
 		} else if(print_format == PF_OCT || print_format == PF_HEX) {
@@ -160,6 +164,10 @@ Json::Value sinsp_filter_check::rawval_to_json(uint8_t* rawval,
 		}
 
 	case PT_UINT32:
+	case PT_FLAGS32:
+	case PT_ENUMFLAGS32:
+	case PT_UID:
+	case PT_GID:
 		if(print_format == PF_DEC || print_format == PF_ID) {
 			return *(uint32_t*)rawval;
 		} else if(print_format == PF_OCT || print_format == PF_HEX) {
@@ -292,12 +300,14 @@ char* sinsp_filter_check::rawval_to_string(uint8_t* rawval,
 		return m_getpropertystr_storage.data();
 	case PT_L4PROTO:  // This can be resolved in the future
 	case PT_UINT8:
+	case PT_FLAGS8:
+	case PT_ENUMFLAGS8:
 		if(print_format == PF_OCT) {
 			prfmt = (char*)"%" PRIo8;
 		} else if(print_format == PF_DEC || print_format == PF_ID) {
 			prfmt = (char*)"%" PRIu8;
 		} else if(print_format == PF_HEX) {
-			prfmt = (char*)"%" PRIu8;
+			prfmt = (char*)"%" PRIX8;
 		} else {
 			ASSERT(false);
 			return NULL;
@@ -311,12 +321,14 @@ char* sinsp_filter_check::rawval_to_string(uint8_t* rawval,
 		return m_getpropertystr_storage.data();
 	case PT_PORT:  // This can be resolved in the future
 	case PT_UINT16:
+	case PT_FLAGS16:
+	case PT_ENUMFLAGS16:
 		if(print_format == PF_OCT) {
 			prfmt = (char*)"%" PRIo16;
 		} else if(print_format == PF_DEC || print_format == PF_ID) {
 			prfmt = (char*)"%" PRIu16;
 		} else if(print_format == PF_HEX) {
-			prfmt = (char*)"%" PRIu16;
+			prfmt = (char*)"%" PRIX16;
 		} else {
 			ASSERT(false);
 			return NULL;
@@ -329,12 +341,16 @@ char* sinsp_filter_check::rawval_to_string(uint8_t* rawval,
 		         rawval_cast<uint16_t>(rawval));
 		return m_getpropertystr_storage.data();
 	case PT_UINT32:
+	case PT_FLAGS32:
+	case PT_ENUMFLAGS32:
+	case PT_UID:
+	case PT_GID:
 		if(print_format == PF_OCT) {
 			prfmt = (char*)"%" PRIo32;
 		} else if(print_format == PF_DEC || print_format == PF_ID) {
 			prfmt = (char*)"%" PRIu32;
 		} else if(print_format == PF_HEX) {
-			prfmt = (char*)"%" PRIu32;
+			prfmt = (char*)"%" PRIX32;
 		} else {
 			ASSERT(false);
 			return NULL;
@@ -448,7 +464,7 @@ char* sinsp_filter_check::tostring(sinsp_evt* evt) {
 	}
 
 	auto ftype = get_transformed_field_info()->m_type;
-	if(m_field->m_flags & EPF_IS_LIST) {
+	if(get_transformed_field_info()->m_flags & EPF_IS_LIST) {
 		std::string res = "(";
 		for(auto& val : m_extracted_values) {
 			if(res.size() > 1) {
@@ -478,7 +494,7 @@ Json::Value sinsp_filter_check::tojson(sinsp_evt* evt) {
 		}
 
 		auto ftype = get_transformed_field_info()->m_type;
-		if(m_field->m_flags & EPF_IS_LIST) {
+		if(get_transformed_field_info()->m_flags & EPF_IS_LIST) {
 			for(auto& val : m_extracted_values) {
 				jsonval.append(rawval_to_json(val.ptr, ftype, m_field->m_print_format, val.len));
 			}
@@ -1044,12 +1060,13 @@ void sinsp_filter_check::add_transformer(filter_transformer_type trtype) {
 
 	// apply type transformation, both as a feasibility check and
 	// as an information to be returned later on
-	sinsp_filter_transformer tr(trtype);
-	if(!tr.transform_type(m_transformed_field->m_type)) {
+	auto tr = sinsp_filter_transformer_factory::create_transformer(trtype);
+	if(!tr->transform_type(m_transformed_field->m_type, m_transformed_field->m_flags)) {
 		throw sinsp_exception("can't add field transformer: type '" +
 		                      std::string(param_type_to_string(m_transformed_field->m_type)) +
 		                      "' is not supported by '" + filter_transformer_type_str(trtype) +
-		                      "' transformer applied on field '" +
+		                      "' transformer applied on " +
+		                      (m_transformed_field->is_list() ? "list " : "") + "field '" +
 		                      std::string(get_field_info()->m_name) + "'");
 	}
 
@@ -1062,9 +1079,11 @@ void sinsp_filter_check::add_transformer(filter_transformer_type trtype) {
 }
 
 bool sinsp_filter_check::apply_transformers(std::vector<extract_value_t>& values) {
-	auto type = get_field_info()->m_type;
+	const filtercheck_field_info* field_info = get_field_info();
+	auto field_type = field_info->m_type;
+	auto field_flags = field_info->m_flags;
 	for(auto& tr : m_transformers) {
-		if(!tr.transform_values(values, type)) {
+		if(!tr->transform_values(values, field_type, field_flags)) {
 			return false;
 		}
 	}

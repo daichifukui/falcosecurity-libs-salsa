@@ -22,6 +22,7 @@ limitations under the License.
 
 #include <libscap/scap.h>
 #include <libsinsp/sinsp.h>
+#include <libsinsp/user.h>
 #include <libsinsp/filterchecks.h>
 #include <libscap/strl.h>
 #include <libsinsp_test_var.h>
@@ -33,6 +34,53 @@ limitations under the License.
 #define INIT_TID 1
 #define INIT_PID INIT_TID
 #define INIT_PTID 0
+
+namespace sinsp_test_input {
+struct open_params {
+	static constexpr int64_t default_fd = 4;
+	static constexpr const char* default_path = "/home/file.txt";
+	// Used for some filter checks
+	static constexpr const char* default_directory = "/home";
+	static constexpr const char* default_filename = "file.txt";
+
+	int64_t fd = default_fd;
+	const char* path = default_path;
+	uint32_t flags = 0;
+	uint32_t mode = 0;
+	uint32_t dev = 0;
+	uint64_t ino = 0;
+};
+
+struct socket_params {
+	static constexpr int64_t default_fd = 4;
+
+	int64_t fd = default_fd;
+	uint32_t domain = PPM_AF_INET;
+	uint32_t type = SOCK_STREAM;
+	uint32_t proto = 0;
+
+	socket_params() {
+		domain = PPM_AF_INET;
+		type = SOCK_STREAM;
+		proto = 0;
+	};
+
+	socket_params(uint32_t d, uint32_t t): domain(d), type(t) {
+		domain = d;
+		type = t;
+		proto = 0;
+	};
+};
+
+struct fd_info_fields {
+	std::optional<int64_t> fd_num = std::nullopt;
+	std::optional<std::string> fd_name = std::nullopt;
+	std::optional<std::string> fd_name_raw = std::nullopt;
+	std::optional<std::string> fd_directory = std::nullopt;
+	std::optional<std::string> fd_filename = std::nullopt;
+};
+
+}  // namespace sinsp_test_input
 
 class sinsp_with_test_input : public ::testing::Test {
 protected:
@@ -186,11 +234,16 @@ protected:
 	        const std::string& pathname = "/bin/test-exe",
 	        const std::string& comm = "test-exe",
 	        const std::string& resolved_kernel_path = "/bin/test-exe",
-	        const std::vector<std::string>& cgroup_vec = {});
+	        const std::vector<std::string>& cgroup_vec = {},
+	        int64_t pgid = 0);
 	void remove_thread(int64_t tid_to_remove, int64_t reaper_tid);
 	sinsp_evt* generate_proc_exit_event(int64_t tid_to_remove, int64_t reaper_tid);
 	sinsp_evt* generate_random_event(int64_t tid_caller = INIT_TID);
 	sinsp_evt* generate_getcwd_failed_entry_event(int64_t tid_caller = INIT_TID);
+	sinsp_evt* generate_open_x_event(sinsp_test_input::open_params params = {},
+	                                 int64_t tid_caller = INIT_TID);
+	sinsp_evt* generate_socket_events(sinsp_test_input::socket_params params = {},
+	                                  int64_t tid_caller = INIT_TID);
 
 	//=============================== PROCESS GENERATION ===========================
 
@@ -260,6 +313,9 @@ protected:
 	                 std::shared_ptr<sinsp_filter_cache_factory> cachef = nullptr);
 	bool filter_compiles(std::string_view filter_str);
 	bool filter_compiles(std::string_view filter_str, filter_check_list&);
+
+	void assert_return_value(sinsp_evt* evt, int64_t expected_retval);
+	void assert_fd_fields(sinsp_evt* evt, sinsp_test_input::fd_info_fields fields = {});
 
 	sinsp_evt* next_event();
 
