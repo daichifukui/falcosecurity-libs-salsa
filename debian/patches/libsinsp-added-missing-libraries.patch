@@ -1,11 +1,8 @@
-diff --git a/userspace/libsinsp/CMakeLists.txt b/userspace/libsinsp/CMakeLists.txt
-index be4ca47..f5df46d 100644
---- a/userspace/libsinsp/CMakeLists.txt
-+++ b/userspace/libsinsp/CMakeLists.txt
-@@ -160,12 +160,16 @@ endif()
- set_sinsp_target_properties(sinsp)
- 
- target_link_libraries(
+Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
+===================================================================
+--- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
++++ falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
+@@ -175,6 +175,10 @@ target_link_libraries(
  	sinsp
  	PUBLIC scap
  	PRIVATE "${CURL_LIBRARIES}" "${JSONCPP_LIB}" "${RE2_LIB}"
@@ -15,7 +12,4 @@ index be4ca47..f5df46d 100644
 +                -labsl_synchronization
  )
  
- set(SINSP_PKGCONFIG_LIBRARIES scap "${ZLIB_LIB}" "${CURL_LIBRARIES}" "${JSONCPP_LIB}" "${RE2_LIB}")
- 
  if(NOT EMSCRIPTEN)
- 	target_link_libraries(
