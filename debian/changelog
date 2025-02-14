@@ -1,4 +1,4 @@
-falcosecurity-libs (0.20.0-1) UNRELEASED; urgency=medium
+falcosecurity-libs (0.20.0-1) unstable; urgency=medium
 
   * New upstream release
   * Kernel module builds in Linux 6.13 (Closes: #1093098)
