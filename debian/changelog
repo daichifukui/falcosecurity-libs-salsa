@@ -1,6 +1,7 @@
 falcosecurity-libs (0.20.0-1) UNRELEASED; urgency=medium
 
   * New upstream release
+  * Kernel module builds in Linux 6.13 (Closes: #1093098)
 
  -- Dima Kogan <dkogan@debian.org>  Mon, 10 Feb 2025 23:04:02 -0800
 
