@@ -5,3 +5,4 @@ test-suite-uses-32bit-friendly-types.patch
 libsinsp-added-missing-libraries.patch
 added-missing-linkages-for-libsinsp-unittest.patch
 kernel-module-builds-in-6.13.patch
+dkms.conf-updates.patch

@@ -1,0 +1,15 @@
+Author: Andreas Beckmann <anbe@debian.org>
+Description: dkms.conf: declare BUILD_EXCLUSIVE_KERNEL_MIN="2.6.33"
+
+--- a/driver/dkms.conf.in
++++ b/driver/dkms.conf.in
+@@ -1,5 +1,9 @@
+ PACKAGE_NAME="@DRIVER_PACKAGE_NAME@"
+ PACKAGE_VERSION="@DRIVER_VERSION@"
++
++# 'struct mmsghdr' was introduced in Linux v2.6.33
++BUILD_EXCLUSIVE_KERNEL_MIN="2.6.33"
++
+ BUILT_MODULE_NAME[0]="@DRIVER_NAME@"
+ DEST_MODULE_LOCATION[0]="/kernel/extra"
+ AUTOINSTALL="yes"
