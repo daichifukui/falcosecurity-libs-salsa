@@ -1,3 +1,10 @@
+falcosecurity-libs (0.20.0-2) unstable; urgency=medium
+
+  * updated libraries for unit-test-libsinsp to link with (Closes:
+    #1100341)
+
+ -- Dima Kogan <dkogan@debian.org>  Sun, 06 Apr 2025 16:36:57 -0700
+
 falcosecurity-libs (0.20.0-1) unstable; urgency=medium
 
   * New upstream release
