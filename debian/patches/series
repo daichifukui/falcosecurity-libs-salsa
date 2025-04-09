@@ -6,3 +6,5 @@ libsinsp-added-missing-libraries.patch
 added-missing-linkages-for-libsinsp-unittest.patch
 kernel-module-builds-in-6.13.patch
 dkms.conf-updates.patch
+PR-2337-0001-fix-userspace-libsinsp-fixed-flt_cast-impl-for-big-e.patch
+PR-2337-0002-fix-userspace-libsinsp-avoid-copying-past-end-of-dat.patch
