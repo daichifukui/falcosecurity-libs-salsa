@@ -1,3 +1,9 @@
+falcosecurity-libs (0.20.0-3) unstable; urgency=medium
+
+  * Imported patches to fix FTBFS on s390x (Closes: #1100342)
+
+ -- Dima Kogan <dkogan@debian.org>  Wed, 09 Apr 2025 08:59:51 -0700
+
 falcosecurity-libs (0.20.0-2) unstable; urgency=medium
 
   * updated libraries for unit-test-libsinsp to link with (Closes:
