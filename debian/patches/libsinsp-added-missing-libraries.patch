@@ -2,12 +2,11 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
 ===================================================================
 --- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
 +++ falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
-@@ -175,6 +175,10 @@ target_link_libraries(
+@@ -175,6 +175,9 @@ target_link_libraries(
  	sinsp
  	PUBLIC scap
  	PRIVATE "${CURL_LIBRARIES}" "${JSONCPP_LIB}" "${RE2_LIB}"
 +                -lprotobuf
-+                "${LUAJIT_LIB}"
 +                -lgrpc++
 +                -labsl_synchronization
  )
