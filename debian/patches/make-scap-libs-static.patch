@@ -1,0 +1,24 @@
+Description: scap_event_schema, scap_platform are static
+ Currently the build doesn't set the proper NEEDED tags in users of these
+ libraries, which makes lintian complain. Making these static makes this not
+ matter. Thanks to Eugene San <eugenesan@gmail.com>
+--- a/userspace/libscap/CMakeLists.txt
++++ b/userspace/libscap/CMakeLists.txt
+@@ -94,6 +94,7 @@
+ 
+ add_library(
+ 	scap_event_schema
++	STATIC
+ 	scap_event.c
+ 	ppm_sc_names.c
+ 	scap_print_event.c
+--- a/userspace/libscap/linux/CMakeLists.txt
++++ b/userspace/libscap/linux/CMakeLists.txt
+@@ -14,6 +14,7 @@
+ #
+ add_library(
+ 	scap_platform
++	STATIC
+ 	scap_linux_platform.c
+ 	scap_linux_hostinfo_platform.c
+ 	scap_procs.c
