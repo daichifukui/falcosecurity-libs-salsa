@@ -2,13 +2,13 @@ Index: falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
 ===================================================================
 --- falcosecurity-libs.orig/userspace/libsinsp/CMakeLists.txt
 +++ falcosecurity-libs/userspace/libsinsp/CMakeLists.txt
-@@ -175,6 +175,9 @@ target_link_libraries(
+@@ -126,6 +126,9 @@ target_link_libraries(
  	sinsp
  	PUBLIC scap
- 	PRIVATE "${CURL_LIBRARIES}" "${JSONCPP_LIB}" "${RE2_LIB}"
+ 	PRIVATE "${JSONCPP_LIB}" "${RE2_LIB}"
 +                -lprotobuf
 +                -lgrpc++
 +                -labsl_synchronization
  )
  
- if(NOT EMSCRIPTEN)
+ set(SINSP_PKGCONFIG_REQUIRES jsoncpp)
