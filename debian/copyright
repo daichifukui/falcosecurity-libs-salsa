@@ -4,7 +4,7 @@ Upstream-Contact: https://falco.org
 Source: https://github.com/falcosecurity/libs
 
 Files: *
-Copyright: 2021-2023 The Falco Authors
+Copyright: 2021-2026 The Falco Authors
 License: Apache-2.0
 
 Files: debian/*
@@ -12,7 +12,7 @@ Copyright: 2022-2023 Dima Kogan <dkogan@debian.org>
 License: Apache-2.0
 
 Files: driver/*
-Copyright: 2021-2023 The Falco Authors
+Copyright: 2021-2026 The Falco Authors
 License: MIT
 
 Files: driver/ppm_syscall.h
