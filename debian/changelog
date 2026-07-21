@@ -1,3 +1,9 @@
+falcosecurity-libs (0.23.2-1) experimental; urgency=medium
+
+  * New upstream version 0.23.2
+
+ -- Dima Kogan <dkogan@debian.org>  Tue, 21 Jul 2026 08:21:52 -0700
+
 falcosecurity-libs (0.20.0-4) unstable; urgency=medium
 
   * Removed Build-Depends: liblua... Not needed here
