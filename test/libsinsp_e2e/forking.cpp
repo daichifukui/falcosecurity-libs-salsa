@@ -167,8 +167,7 @@ TEST_F(sys_call_test, forking_while_scap_stopped) {
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
 
-		if(e->get_type() == PPME_SCHEDSWITCH_1_E || e->get_type() == PPME_SCHEDSWITCH_6_E ||
-		   e->get_type() == PPME_PROCINFO_E) {
+		if(e->get_type() == PPME_SCHEDSWITCH_6_E || e->get_type() == PPME_PROCINFO_E) {
 			return;
 		}
 
@@ -176,7 +175,7 @@ TEST_F(sys_call_test, forking_while_scap_stopped) {
 		// In both cases, the process should exist
 		//
 		if(e->get_tid() == ptid && !parent_exists) {
-			sinsp_threadinfo* ti = e->get_thread_info(false);
+			sinsp_threadinfo* ti = e->get_thread_info();
 			if(ti) {
 				parent_exists = true;
 			}
@@ -185,7 +184,7 @@ TEST_F(sys_call_test, forking_while_scap_stopped) {
 		}
 
 		if(e->get_tid() == ctid && !child_exists) {
-			sinsp_threadinfo* ti = e->get_thread_info(false);
+			sinsp_threadinfo* ti = e->get_thread_info();
 			if(ti) {
 				child_exists = true;
 			}
@@ -209,11 +208,7 @@ TEST_F(sys_call_test, forking_process_expired) {
 	// FILTER
 	//
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		if(evt->get_type() == PPME_SYSCALL_NANOSLEEP_E ||
-		   evt->get_type() == PPME_SYSCALL_NANOSLEEP_X) {
-			return evt->get_tid() == ptid;
-		}
-		return false;
+		return evt->get_type() == PPME_SYSCALL_NANOSLEEP_X && evt->get_tid() == ptid;
 	};
 
 	//
@@ -233,7 +228,7 @@ TEST_F(sys_call_test, forking_process_expired) {
 				//
 				// Wait 10 seconds. During this time, the process should NOT be removed
 				//
-				struct timespec req = {0};
+				struct timespec req {};
 				req.tv_sec = 1;
 				req.tv_nsec = 0;
 
@@ -252,22 +247,12 @@ TEST_F(sys_call_test, forking_process_expired) {
 	// OUTPUT VALDATION
 	//
 	captured_event_callback_t callback = [&](const callback_param& param) {
-		sinsp_evt* e = param.m_evt;
 		if(!sleep_caught) {
-			if(e->get_type() == PPME_SYSCALL_NANOSLEEP_E) {
-				//
-				// The child should exist
-				//
-				sinsp_threadinfo* ti = param.m_inspector->get_thread_ref(ctid, false, true).get();
-				EXPECT_NE((sinsp_threadinfo*)NULL, ti);
-			} else if(e->get_type() == PPME_SYSCALL_NANOSLEEP_X) {
-				//
-				// The child should exist
-				//
-				sinsp_threadinfo* ti = param.m_inspector->get_thread_ref(ctid, false, true).get();
-				EXPECT_NE((sinsp_threadinfo*)NULL, ti);
-				sleep_caught = true;
-			}
+			// The child should exist.
+			const auto& thread_manager = param.m_inspector->m_thread_manager;
+			sinsp_threadinfo* ti = thread_manager->find_thread(ctid, true).get();
+			EXPECT_NE((sinsp_threadinfo*)NULL, ti);
+			sleep_caught = true;
 		}
 	};
 
@@ -399,7 +384,7 @@ TEST_F(sys_call_test, DISABLED_forking_clone_fs) {
 		sinsp_evt* e = param.m_evt;
 		if(e->get_type() == PPME_SYSCALL_CLONE_20_X && callnum == 0) {
 			uint64_t res = std::stoll(e->get_param_value_str("res", false));
-			sinsp_threadinfo* ti = e->get_thread_info(false);
+			sinsp_threadinfo* ti = e->get_thread_info();
 
 			if(ti->get_comm() != "libsinsp_e2e_te") {
 				return;
@@ -419,18 +404,8 @@ TEST_F(sys_call_test, DISABLED_forking_clone_fs) {
 			if(drflags == std::stol(e->get_param_value_str("flags", false))) {
 				callnum++;
 			}
-		} else if(e->get_type() == PPME_SYSCALL_CLOSE_E) {
-			sinsp_threadinfo* ti = e->get_thread_info(false);
-
-			if(ti->m_tid == ptid || ti->m_tid == child_tid) {
-				int64_t clfd = std::stoll(e->get_param_value_str("fd", false));
-
-				if(clfd == prfd) {
-					callnum++;
-				}
-			}
 		} else if(e->get_type() == PPME_SYSCALL_CLOSE_X) {
-			sinsp_threadinfo* ti = e->get_thread_info(false);
+			sinsp_threadinfo* ti = e->get_thread_info();
 
 			if(callnum < 3) {
 				return;
@@ -451,12 +426,15 @@ TEST_F(sys_call_test, DISABLED_forking_clone_fs) {
 				EXPECT_EQ(0, res);
 			}
 
-			callnum++;
+			int64_t clfd = std::stoll(e->get_param_value_str("fd", false));
+			if(clfd == prfd) {
+				callnum++;
+			}
 		}
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(callnum, 4);
+	EXPECT_EQ(callnum, 3);
 }
 
 TEST_F(sys_call_test, forking_clone_nofs) {
@@ -529,7 +507,7 @@ TEST_F(sys_call_test, forking_clone_nofs) {
 		sinsp_evt* e = param.m_evt;
 		if(e->get_type() == PPME_SYSCALL_CLONE_20_X && callnum == 0) {
 			uint64_t res = std::stoull(e->get_param_value_str("res", false));
-			sinsp_threadinfo* ti = e->get_thread_info(false);
+			sinsp_threadinfo* ti = e->get_thread_info();
 
 			if(ti->get_comm() != "libsinsp_e2e_te") {
 				return;
@@ -549,20 +527,10 @@ TEST_F(sys_call_test, forking_clone_nofs) {
 			if(drflags == std::stol(e->get_param_value_str("flags", false))) {
 				callnum++;
 			}
-		} else if(e->get_type() == PPME_SYSCALL_CLOSE_E) {
-			sinsp_threadinfo* ti = e->get_thread_info(false);
-
-			if(ti->m_tid == ptid || ti->m_tid == ctid) {
-				int64_t clfd = std::stoll(e->get_param_value_str("fd", false));
-
-				if(clfd == prfd) {
-					callnum++;
-				}
-			}
 		} else if(e->get_type() == PPME_SYSCALL_CLOSE_X) {
-			sinsp_threadinfo* ti = e->get_thread_info(false);
+			sinsp_threadinfo* ti = e->get_thread_info();
 
-			if(callnum < 3) {
+			if(callnum < 1) {
 				return;
 			}
 
@@ -574,7 +542,11 @@ TEST_F(sys_call_test, forking_clone_nofs) {
 				EXPECT_EQ(0, res);
 			}
 
-			callnum++;
+			int64_t clfd = std::stoll(e->get_param_value_str("fd", false));
+
+			if(clfd == prfd) {
+				callnum++;
+			}
 		}
 	};
 
@@ -589,7 +561,7 @@ TEST_F(sys_call_test, forking_clone_nofs) {
 		                   cleanup);
 	});
 
-	EXPECT_EQ(callnum, 4);
+	EXPECT_EQ(callnum, 3);
 }
 
 static int clone_callback_2(void* arg) {
@@ -656,7 +628,7 @@ TEST_F(sys_call_test, forking_clone_cwd) {
 		sinsp_evt* e = param.m_evt;
 		if(e->get_type() == PPME_SYSCALL_CLONE_20_X) {
 			uint64_t res = std::stoull(e->get_param_value_str("res", false));
-			sinsp_threadinfo* ti = e->get_thread_info(false);
+			sinsp_threadinfo* ti = e->get_thread_info();
 			if(ti->get_comm() != "libsinsp_e2e_te") {
 				return;
 			}
@@ -671,8 +643,8 @@ TEST_F(sys_call_test, forking_clone_cwd) {
 			EXPECT_EQ("libsinsp_e2e_te", ti->get_comm());
 			EXPECT_EQ(drflags, std::stol(e->get_param_value_str("flags", false)));
 			callnum++;
-		} else if(e->get_type() == PPME_SYSCALL_GETCWD_E) {
-			sinsp_threadinfo* ti = e->get_thread_info(false);
+		} else if(e->get_type() == PPME_SYSCALL_GETCWD_X) {
+			sinsp_threadinfo* ti = e->get_thread_info();
 
 			if(ti->m_tid == ptid) {
 				if(callnum > 1) {
@@ -758,8 +730,8 @@ TEST_F(sys_call_test, forking_main_thread_exit) {
 			}
 		} else if(param.m_evt->get_type() == PPME_PROCEXIT_1_E && param.m_evt->get_tid() == cpid) {
 			++callnum;
-		} else if(param.m_evt->get_type() == PPME_SYSCALL_READ_E) {
-			if(memcmp(&fd, param.m_evt->get_param(0)->m_val, sizeof(fd)) == 0) {
+		} else if(param.m_evt->get_type() == PPME_SYSCALL_READ_X) {
+			if(memcmp(&fd, param.m_evt->get_param(2)->data(), sizeof(fd)) == 0) {
 				EXPECT_EQ("<f>/etc/passwd", param.m_evt->get_param_value_str("fd"));
 				++callnum;
 			}
@@ -1007,9 +979,7 @@ TEST_F(sys_call_test, remove_stale_thread_clone_exit) {
 		sinsp_threadinfo* tinfo = e->get_thread_info();
 		ASSERT_TRUE((tinfo != NULL));
 
-		if((etype == PPME_SYSCALL_CLONE_11_X || etype == PPME_SYSCALL_CLONE_16_X ||
-		    etype == PPME_SYSCALL_CLONE_17_X || etype == PPME_SYSCALL_CLONE_20_X) &&
-		   e->get_direction() == SCAP_ED_OUT) {
+		if((etype == PPME_SYSCALL_CLONE_20_X) && e->get_direction() == SCAP_ED_OUT) {
 			++clones_seen;
 		}
 

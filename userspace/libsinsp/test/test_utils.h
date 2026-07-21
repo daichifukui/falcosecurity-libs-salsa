@@ -40,6 +40,8 @@ limitations under the License.
 #define DEFAULT_IPV4_FDNAME "172.40.111.222:54321->142.251.111.147:443"
 #define DEFAULT_IPV6_FDNAME "::1:54321->2001:4860:4860::8888:443"
 
+#define DEFAULT_UNIX_SOCKET_PATH_STRING "/tmp/socket.sock"
+
 #define DEFAULT_IP_STRING_SIZE 100
 
 #if defined(__linux__)
@@ -131,4 +133,5 @@ void print_bytes(uint8_t* buf, size_t size);
 
 std::string describe_string(const char* nullable_string);
 
+std::vector<uint8_t> pack_ptrace_pair(uint8_t type, uint64_t addr);
 }  // namespace test_utils

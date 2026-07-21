@@ -93,12 +93,12 @@ int32_t scap_fd_handle_pipe(struct scap_proclist *proclist,
 	strlcpy(fdi->info.fname, link_name, sizeof(fdi->info.fname));
 
 	fdi->ino = ino;
-	proclist->m_proc_callback(proclist->m_proc_callback_context,
-	                          error,
-	                          tinfo->tid,
-	                          tinfo,
-	                          fdi,
-	                          NULL);
+	proclist->m_callbacks.m_proc_entry_cb(proclist->m_callbacks.m_callback_context,
+	                                      error,
+	                                      tinfo->tid,
+	                                      tinfo,
+	                                      fdi,
+	                                      NULL);
 	return SCAP_SUCCESS;
 }
 
@@ -318,12 +318,12 @@ int32_t scap_fd_handle_regular_file(struct scap_proclist *proclist,
 		strlcpy(fdi->info.fname, link_name, sizeof(fdi->info.fname));
 	}
 
-	proclist->m_proc_callback(proclist->m_proc_callback_context,
-	                          error,
-	                          tinfo->tid,
-	                          tinfo,
-	                          fdi,
-	                          NULL);
+	proclist->m_callbacks.m_proc_entry_cb(proclist->m_callbacks.m_callback_context,
+	                                      error,
+	                                      tinfo->tid,
+	                                      tinfo,
+	                                      fdi,
+	                                      NULL);
 	return SCAP_SUCCESS;
 }
 
@@ -349,8 +349,7 @@ int32_t scap_fd_handle_socket(struct scap_proclist *proclist,
 		if(sockets == NULL) {
 			sockets = malloc(sizeof(struct scap_ns_socket_list));
 			if(sockets == NULL) {
-				snprintf(error, SCAP_LASTERR_SIZE, "sockets allocation error");
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "sockets allocation error");
 			}
 			sockets->net_ns = net_ns;
 			sockets->sockets = NULL;
@@ -358,15 +357,13 @@ int32_t scap_fd_handle_socket(struct scap_proclist *proclist,
 
 			HASH_ADD_INT64(*sockets_by_ns, net_ns, sockets);
 			if(uth_status != SCAP_SUCCESS) {
-				snprintf(error, SCAP_LASTERR_SIZE, "socket list allocation error");
 				free(sockets);
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "socket list allocation error");
 			}
 
 			if(scap_fd_read_sockets(procdir, sockets, fd_error) == SCAP_FAILURE) {
-				snprintf(error, SCAP_LASTERR_SIZE, "Cannot read sockets (%s)", fd_error);
 				sockets->sockets = NULL;
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "Cannot read sockets (%s)", fd_error);
 			}
 		}
 	}
@@ -384,12 +381,12 @@ int32_t scap_fd_handle_socket(struct scap_proclist *proclist,
 	if(1 != sscanf(link_name, "socket:[%" PRIi64 "]", &ino)) {
 		// it's a kind of socket, but we don't support it right now
 		fdi->type = SCAP_FD_UNSUPPORTED;
-		proclist->m_proc_callback(proclist->m_proc_callback_context,
-		                          error,
-		                          tinfo->tid,
-		                          tinfo,
-		                          fdi,
-		                          NULL);
+		proclist->m_callbacks.m_proc_entry_cb(proclist->m_callbacks.m_callback_context,
+		                                      error,
+		                                      tinfo->tid,
+		                                      tinfo,
+		                                      fdi,
+		                                      NULL);
 		return SCAP_SUCCESS;
 	}
 
@@ -401,12 +398,12 @@ int32_t scap_fd_handle_socket(struct scap_proclist *proclist,
 		memcpy(&(fdi->info), &(tfdi->info), sizeof(fdi->info));
 		fdi->ino = ino;
 		fdi->type = tfdi->type;
-		proclist->m_proc_callback(proclist->m_proc_callback_context,
-		                          error,
-		                          tinfo->tid,
-		                          tinfo,
-		                          fdi,
-		                          NULL);
+		proclist->m_callbacks.m_proc_entry_cb(proclist->m_callbacks.m_callback_context,
+		                                      error,
+		                                      tinfo->tid,
+		                                      tinfo,
+		                                      fdi,
+		                                      NULL);
 	}
 	return SCAP_SUCCESS;
 }
@@ -436,9 +433,8 @@ int32_t scap_fd_read_unix_sockets_from_proc_fs(const char *filename,
 		}
 		scap_fdinfo *fdinfo = malloc(sizeof(scap_fdinfo));
 		if(fdinfo == NULL) {
-			snprintf(error, SCAP_LASTERR_SIZE, "fdinfo allocation error");
 			fclose(f);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "fdinfo allocation error");
 		}
 		fdinfo->type = SCAP_FD_UNIX_SOCK;
 
@@ -518,10 +514,9 @@ int32_t scap_fd_read_unix_sockets_from_proc_fs(const char *filename,
 
 		HASH_ADD_INT64((*sockets), ino, fdinfo);
 		if(uth_status != SCAP_SUCCESS) {
-			snprintf(error, SCAP_LASTERR_SIZE, "unix socket allocation error");
 			fclose(f);
 			free(fdinfo);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "unix socket allocation error");
 		}
 	}
 	fclose(f);
@@ -555,9 +550,8 @@ int32_t scap_fd_read_netlink_sockets_from_proc_fs(const char *filename,
 		}
 		scap_fdinfo *fdinfo = malloc(sizeof(scap_fdinfo));
 		if(fdinfo == NULL) {
-			snprintf(error, SCAP_LASTERR_SIZE, "fdinfo allocation error");
 			fclose(f);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "fdinfo allocation error");
 		}
 		memset(fdinfo, 0, sizeof(scap_fdinfo));
 		fdinfo->type = SCAP_FD_UNIX_SOCK;
@@ -649,10 +643,9 @@ int32_t scap_fd_read_netlink_sockets_from_proc_fs(const char *filename,
 
 		HASH_ADD_INT64((*sockets), ino, fdinfo);
 		if(uth_status != SCAP_SUCCESS) {
-			snprintf(error, SCAP_LASTERR_SIZE, "netlink socket allocation error");
 			fclose(f);
 			free(fdinfo);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "netlink socket allocation error");
 		}
 	}
 	fclose(f);
@@ -675,8 +668,7 @@ int32_t scap_fd_read_ipv4_sockets_from_proc_fs(const char *dir,
 
 	scan_buf = (char *)malloc(SOCKET_SCAN_BUFFER_SIZE);
 	if(scan_buf == NULL) {
-		snprintf(error, SCAP_LASTERR_SIZE, "scan_buf allocation error");
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "scan_buf allocation error");
 	}
 
 	f = fopen(dir, "r");
@@ -766,7 +758,7 @@ int32_t scap_fd_read_ipv4_sockets_from_proc_fs(const char *dir,
 					break;
 				}
 
-				while(*scan_pos == ' ' && scan_pos < scan_end) {
+				while(scan_pos < scan_end && *scan_pos == ' ') {
 					scan_pos++;
 				}
 
@@ -810,7 +802,7 @@ int32_t scap_fd_read_ipv4_sockets_from_proc_fs(const char *dir,
 
 			if(uth_status != SCAP_SUCCESS) {
 				uth_status = SCAP_FAILURE;
-				snprintf(error, SCAP_LASTERR_SIZE, "ipv4 socket allocation error");
+				scap_errprintf(error, 0, "ipv4 socket allocation error");
 				free(fdinfo);
 				break;
 			}
@@ -844,8 +836,7 @@ int32_t scap_fd_read_ipv6_sockets_from_proc_fs(char *dir,
 
 	scan_buf = (char *)malloc(SOCKET_SCAN_BUFFER_SIZE);
 	if(scan_buf == NULL) {
-		snprintf(error, SCAP_LASTERR_SIZE, "scan_buf allocation error");
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "scan_buf allocation error");
 	}
 
 	f = fopen(dir, "r");
@@ -974,7 +965,7 @@ int32_t scap_fd_read_ipv6_sockets_from_proc_fs(char *dir,
 					break;
 				}
 
-				while(*scan_pos == ' ' && scan_pos < scan_end) {
+				while(scan_pos < scan_end && *scan_pos == ' ') {
 					scan_pos++;
 				}
 
@@ -1021,7 +1012,7 @@ int32_t scap_fd_read_ipv6_sockets_from_proc_fs(char *dir,
 
 			if(uth_status != SCAP_SUCCESS) {
 				uth_status = SCAP_FAILURE;
-				snprintf(error, SCAP_LASTERR_SIZE, "ipv6 socket allocation error");
+				return scap_errprintf(error, 0, "ipv6 socket allocation error");
 				break;
 			}
 
@@ -1056,40 +1047,35 @@ int32_t scap_fd_read_sockets(char *procdir, struct scap_ns_socket_list *sockets,
 	if(scap_fd_read_ipv4_sockets_from_proc_fs(filename, SCAP_L4_TCP, &sockets->sockets, err_buf) ==
 	   SCAP_FAILURE) {
 		scap_fd_free_table(&sockets->sockets);
-		snprintf(error, SCAP_LASTERR_SIZE, "Could not read ipv4 tcp sockets (%s)", err_buf);
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "Could not read ipv4 tcp sockets (%s)", err_buf);
 	}
 
 	snprintf(filename, sizeof(filename), "%sudp", netroot);
 	if(scap_fd_read_ipv4_sockets_from_proc_fs(filename, SCAP_L4_UDP, &sockets->sockets, err_buf) ==
 	   SCAP_FAILURE) {
 		scap_fd_free_table(&sockets->sockets);
-		snprintf(error, SCAP_LASTERR_SIZE, "Could not read ipv4 udp sockets (%s)", err_buf);
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "Could not read ipv4 udp sockets (%s)", err_buf);
 	}
 
 	snprintf(filename, sizeof(filename), "%sraw", netroot);
 	if(scap_fd_read_ipv4_sockets_from_proc_fs(filename, SCAP_L4_RAW, &sockets->sockets, err_buf) ==
 	   SCAP_FAILURE) {
 		scap_fd_free_table(&sockets->sockets);
-		snprintf(error, SCAP_LASTERR_SIZE, "Could not read ipv4 raw sockets (%s)", err_buf);
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "Could not read ipv4 raw sockets (%s)", err_buf);
 	}
 
 	snprintf(filename, sizeof(filename), "%sunix", netroot);
 	if(scap_fd_read_unix_sockets_from_proc_fs(filename, &sockets->sockets, err_buf) ==
 	   SCAP_FAILURE) {
 		scap_fd_free_table(&sockets->sockets);
-		snprintf(error, SCAP_LASTERR_SIZE, "Could not read unix sockets (%s)", err_buf);
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "Could not read unix sockets (%s)", err_buf);
 	}
 
 	snprintf(filename, sizeof(filename), "%snetlink", netroot);
 	if(scap_fd_read_netlink_sockets_from_proc_fs(filename, &sockets->sockets, err_buf) ==
 	   SCAP_FAILURE) {
 		scap_fd_free_table(&sockets->sockets);
-		snprintf(error, SCAP_LASTERR_SIZE, "Could not read netlink sockets (%s)", err_buf);
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "Could not read netlink sockets (%s)", err_buf);
 	}
 
 	snprintf(filename, sizeof(filename), "%stcp6", netroot);
@@ -1100,8 +1086,7 @@ int32_t scap_fd_read_sockets(char *procdir, struct scap_ns_socket_list *sockets,
 		                                          &sockets->sockets,
 		                                          err_buf) == SCAP_FAILURE) {
 			scap_fd_free_table(&sockets->sockets);
-			snprintf(error, SCAP_LASTERR_SIZE, "Could not read ipv6 tcp sockets (%s)", err_buf);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "Could not read ipv6 tcp sockets (%s)", err_buf);
 		}
 
 		snprintf(filename, sizeof(filename), "%sudp6", netroot);
@@ -1110,8 +1095,7 @@ int32_t scap_fd_read_sockets(char *procdir, struct scap_ns_socket_list *sockets,
 		                                          &sockets->sockets,
 		                                          err_buf) == SCAP_FAILURE) {
 			scap_fd_free_table(&sockets->sockets);
-			snprintf(error, SCAP_LASTERR_SIZE, "Could not read ipv6 udp sockets (%s)", err_buf);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "Could not read ipv6 udp sockets (%s)", err_buf);
 		}
 
 		snprintf(filename, sizeof(filename), "%sraw6", netroot);
@@ -1120,8 +1104,7 @@ int32_t scap_fd_read_sockets(char *procdir, struct scap_ns_socket_list *sockets,
 		                                          &sockets->sockets,
 		                                          err_buf) == SCAP_FAILURE) {
 			scap_fd_free_table(&sockets->sockets);
-			snprintf(error, SCAP_LASTERR_SIZE, "Could not read ipv6 raw sockets (%s)", err_buf);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "Could not read ipv6 raw sockets (%s)", err_buf);
 		}
 	}
 
@@ -1156,6 +1139,48 @@ char *decode_st_mode(struct stat *sb) {
 		break;
 	}
 }
+
+static int32_t handle_file(struct scap_proclist *proclist,
+                           char *f_name,
+                           scap_threadinfo *tinfo,
+                           scap_fdinfo *fdi,
+                           char *procdir,
+                           struct stat const *const sb,
+                           uint64_t const net_ns,
+                           struct scap_ns_socket_list **sockets_by_ns,
+                           char *error) {
+	switch(sb->st_mode & S_IFMT) {
+	case S_IFIFO:
+		fdi->type = SCAP_FD_FIFO;
+		return scap_fd_handle_pipe(proclist, f_name, tinfo, fdi, error);
+	case S_IFREG:
+	case S_IFBLK:
+	case S_IFCHR:
+	case S_IFLNK:
+		fdi->type = SCAP_FD_FILE_V2;
+		fdi->ino = sb->st_ino;
+		return scap_fd_handle_regular_file(proclist, f_name, tinfo, fdi, procdir, error);
+	case S_IFDIR:
+		fdi->type = SCAP_FD_DIRECTORY;
+		fdi->ino = sb->st_ino;
+		return scap_fd_handle_regular_file(proclist, f_name, tinfo, fdi, procdir, error);
+	case S_IFSOCK:
+		fdi->type = SCAP_FD_UNKNOWN;
+		return scap_fd_handle_socket(proclist,
+		                             f_name,
+		                             tinfo,
+		                             fdi,
+		                             procdir,
+		                             net_ns,
+		                             sockets_by_ns,
+		                             error);
+	default:
+		fdi->type = SCAP_FD_UNSUPPORTED;
+		fdi->ino = sb->st_ino;
+		return scap_fd_handle_regular_file(proclist, f_name, tinfo, fdi, procdir, error);
+	}
+}
+
 //
 // Scan the directory containing the fd's of a proc /proc/x/fd
 //
@@ -1171,44 +1196,36 @@ int32_t scap_fd_scan_fd_dir(struct scap_linux_platform *linux_platform,
 	int32_t res = SCAP_SUCCESS;
 	char fd_dir_name[SCAP_MAX_PATH_SIZE];
 	char f_name[SCAP_MAX_PATH_SIZE];
-	char link_name[SCAP_MAX_PATH_SIZE];
 	struct stat sb;
 	uint64_t fd;
 	scap_fdinfo fdi = {};
 	uint64_t net_ns;
-	ssize_t r;
 	uint32_t fd_added = 0;
 
 	if(num_fds_ret != NULL) {
 		*num_fds_ret = 0;
 	}
 
-	snprintf(fd_dir_name, SCAP_MAX_PATH_SIZE, "%sfd", procdir);
+	snprintf(fd_dir_name, sizeof(fd_dir_name), "%sfd", procdir);
 	dir_p = opendir(fd_dir_name);
 	if(dir_p == NULL) {
-		snprintf(error, SCAP_LASTERR_SIZE, "error opening the directory %s", fd_dir_name);
+		scap_errprintf(error, 0, "error opening the directory %s", fd_dir_name);
 		return SCAP_NOTFOUND;
 	}
 
-	//
-	// Get the network namespace of the process
-	//
+	// Get the network namespace of the process.
 	snprintf(f_name, sizeof(f_name), "%sns/net", procdir);
-	r = readlink(f_name, link_name, sizeof(link_name) - 1);
-	if(r <= 0) {
-		//
-		// No network namespace available. Assume global
-		//
+	if(stat(f_name, &sb) == -1) {
+		// Assume default network namespace.
 		net_ns = 0;
 	} else {
-		link_name[r] = '\0';
-		sscanf(link_name, "net:[%" PRIi64 "]", &net_ns);
+		net_ns = sb.st_ino;
 	}
 
 	while((dir_entry_p = readdir(dir_p)) != NULL &&
 	      (linux_platform->m_fd_lookup_limit == 0 ||
 	       fd_added < linux_platform->m_fd_lookup_limit)) {
-		snprintf(f_name, SCAP_MAX_PATH_SIZE, "%s/%s", fd_dir_name, dir_entry_p->d_name);
+		snprintf(f_name, sizeof(f_name), "%s/%s", fd_dir_name, dir_entry_p->d_name);
 
 		if(-1 == stat(f_name, &sb) || 1 != sscanf(dir_entry_p->d_name, "%" PRIu64, &fd)) {
 			continue;
@@ -1216,52 +1233,17 @@ int32_t scap_fd_scan_fd_dir(struct scap_linux_platform *linux_platform,
 		fdi.fd = fd;
 
 		// In no driver mode to limit cpu usage we just parse sockets
-		// because we are interested only on them
+		// because we are interested only on them.
 		if(linux_platform->m_minimal_scan && !S_ISSOCK(sb.st_mode)) {
 			continue;
 		}
 
-		switch(sb.st_mode & S_IFMT) {
-		case S_IFIFO:
-			fdi.type = SCAP_FD_FIFO;
-			res = scap_fd_handle_pipe(proclist, f_name, tinfo, &fdi, error);
-			break;
-		case S_IFREG:
-		case S_IFBLK:
-		case S_IFCHR:
-		case S_IFLNK:
-			fdi.type = SCAP_FD_FILE_V2;
-			fdi.ino = sb.st_ino;
-			res = scap_fd_handle_regular_file(proclist, f_name, tinfo, &fdi, procdir, error);
-			break;
-		case S_IFDIR:
-			fdi.type = SCAP_FD_DIRECTORY;
-			fdi.ino = sb.st_ino;
-			res = scap_fd_handle_regular_file(proclist, f_name, tinfo, &fdi, procdir, error);
-			break;
-		case S_IFSOCK:
-			fdi.type = SCAP_FD_UNKNOWN;
-			res = scap_fd_handle_socket(proclist,
-			                            f_name,
-			                            tinfo,
-			                            &fdi,
-			                            procdir,
-			                            net_ns,
-			                            sockets_by_ns,
-			                            error);
-			break;
-		default:
-			fdi.type = SCAP_FD_UNSUPPORTED;
-			fdi.ino = sb.st_ino;
-			res = scap_fd_handle_regular_file(proclist, f_name, tinfo, &fdi, procdir, error);
+		if(handle_file(proclist, f_name, tinfo, &fdi, procdir, &sb, net_ns, sockets_by_ns, error) !=
+		   SCAP_SUCCESS) {
 			break;
 		}
 
-		if(SCAP_SUCCESS != res) {
-			break;
-		} else {
-			++fd_added;
-		}
+		++fd_added;
 	}
 	closedir(dir_p);
 
@@ -1270,4 +1252,42 @@ int32_t scap_fd_scan_fd_dir(struct scap_linux_platform *linux_platform,
 	}
 
 	return res;
+}
+
+int32_t scap_fd_get_fdinfo(struct scap_linux_platform const *const linux_platform,
+                           struct scap_proclist *proclist,
+                           char *procdir,
+                           scap_threadinfo *tinfo,
+                           int const fd,
+                           struct scap_ns_socket_list **sockets_by_ns,
+                           char *error) {
+	char f_name[SCAP_MAX_PATH_SIZE];
+	struct stat sb;
+	uint64_t net_ns;
+	scap_fdinfo fdi = {};
+
+	// Get the network namespace of the process.
+	snprintf(f_name, sizeof(f_name), "%sns/net", procdir);
+	if(stat(f_name, &sb) == -1) {
+		// Assume default network namespace.
+		net_ns = 0;
+	} else {
+		net_ns = sb.st_ino;
+	}
+
+	// Get file descriptor stat.
+	snprintf(f_name, sizeof(f_name), "%sfd/%d", procdir, fd);
+	if(stat(f_name, &sb) == -1) {
+		scap_errprintf(error, 0, "error getting file status for %s", f_name);
+		return SCAP_NOTFOUND;
+	}
+	fdi.fd = fd;
+
+	// In no driver mode to limit cpu usage we just parse sockets
+	// because we are interested only on them.
+	if(linux_platform->m_minimal_scan && !S_ISSOCK(sb.st_mode)) {
+		return SCAP_SUCCESS;
+	}
+
+	return handle_file(proclist, f_name, tinfo, &fdi, procdir, &sb, net_ns, sockets_by_ns, error);
 }

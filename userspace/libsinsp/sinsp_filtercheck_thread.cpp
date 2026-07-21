@@ -134,13 +134,30 @@ static const filtercheck_field_info sinsp_filter_check_thread_fields[] = {
          "filters and matches any of the process ancestors. For instance, you can use "
          "`proc.aname=bash` to match any process ancestor whose name is `bash`."},
         {PT_CHARBUF,
-         EPF_NONE,
+         EPF_ARG_ALLOWED,
          PF_NA,
          "proc.args",
          "Arguments",
          "The arguments passed on the command line when starting the process generating the event "
          "excluding argv[0] (truncated after 4096 bytes). This field is collected from the "
-         "syscalls args or, as a fallback, extracted from /proc/PID/cmdline."},
+         "system call arguments, or as a fallback, extracted from /proc/PID/cmdline, can be "
+         "accessed by specifying proc.args[INDEX], e.g., proc.args[0] or proc.args[1]. The "
+         "indexing is zero-based, meaning proc.args[0] refers to the first command-line argument "
+         "passed, rather than argv[0]."},
+        {PT_CHARBUF,
+         EPF_ARG_ALLOWED,
+         PF_NA,
+         "proc.aargs",
+         "Ancestor Arguments",
+         "The arguments passed on the command line when starting the process generating the event "
+         "for a specific process ancestor. You can access different levels of ancestors by using "
+         "indices. For example, proc.aargs[1] retrieves the arguments passed on the command line "
+         "of the parent process, proc.aargs[2] retrieves the proc.args of the grandparent process, "
+         "and so on. The current process's arguments passed on the command line can be obtained "
+         "using proc.aargs[0]. When used without any arguments, proc.aargs is applicable only in "
+         "filters and matches any of the process ancestors. For instance, you can use `proc.aargs "
+         "contains base64` to match any process ancestor whose arguments passed on the command "
+         "line contains the term base64."},
         {PT_CHARBUF,
          EPF_NONE,
          PF_NA,
@@ -505,24 +522,6 @@ static const filtercheck_field_info sinsp_filter_check_thread_fields[] = {
          "thread.cap_effective",
          "Effective capabilities",
          "The effective capabilities set"},
-        {PT_BOOL,
-         EPF_NONE,
-         PF_NA,
-         "proc.is_container_healthcheck",
-         "Process Is Container Healthcheck",
-         "'true' if this process is running as a part of the container's health check."},
-        {PT_BOOL,
-         EPF_NONE,
-         PF_NA,
-         "proc.is_container_liveness_probe",
-         "Process Is Container Liveness",
-         "'true' if this process is running as a part of the container's liveness probe."},
-        {PT_BOOL,
-         EPF_NONE,
-         PF_NA,
-         "proc.is_container_readiness_probe",
-         "Process Is Container Readiness",
-         "'true' if this process is running as a part of the container's readiness probe."},
         {PT_UINT64,
          EPF_NONE,
          PF_DEC,
@@ -753,7 +752,22 @@ int32_t sinsp_filter_check_thread::extract_arg(std::string_view fldname,
 	// 'arg' and 'resarg' are handled in a custom way
 	//
 	if(m_field_id == TYPE_APID || m_field_id == TYPE_ANAME || m_field_id == TYPE_AEXE ||
-	   m_field_id == TYPE_AEXEPATH || m_field_id == TYPE_ACMDLINE) {
+	   m_field_id == TYPE_AEXEPATH || m_field_id == TYPE_ACMDLINE || m_field_id == TYPE_ARGS) {
+		if(val.size() > fldname.size() && val.at(fldname.size()) == '[') {
+			parsed_len = val.find(']');
+			if(parsed_len == std::string::npos) {
+				throw sinsp_exception("the field '" + string(fldname) +
+				                      "' requires an argument but ']' is not found");
+			}
+			string numstr(val.substr(fldname.size() + 1, parsed_len - fldname.size() - 1));
+			m_argid = sinsp_numparser::parsed32(numstr);
+			parsed_len++;
+		} else {
+			throw sinsp_exception("filter syntax error: " + string(val));
+		}
+	} else if(m_field_id == TYPE_AARGS) {
+		// Separate statement in order to expand future usage
+		// to proc.aargs[1][3]; allow for indexed ancestor args access
 		if(val.size() > fldname.size() && val.at(fldname.size()) == '[') {
 			parsed_len = val.find(']');
 			if(parsed_len == std::string::npos) {
@@ -822,10 +836,8 @@ int32_t sinsp_filter_check_thread::parse_field_name(std::string_view val,
 		try {
 			res = extract_arg("proc.apid", val, NULL);
 		} catch(...) {
-			if(val == "proc.apid") {
-				m_argid = -1;
-				res = (int32_t)val.size();
-			}
+			m_argid = -1;
+			res = static_cast<int32_t>(std::size("proc.apid")) - 1;
 		}
 
 		return res;
@@ -838,10 +850,8 @@ int32_t sinsp_filter_check_thread::parse_field_name(std::string_view val,
 		try {
 			res = extract_arg("proc.aname", val, NULL);
 		} catch(...) {
-			if(val == "proc.aname") {
-				m_argid = -1;
-				res = (int32_t)val.size();
-			}
+			m_argid = -1;
+			res = static_cast<int32_t>(std::size("proc.aname")) - 1;
 		}
 
 		return res;
@@ -854,10 +864,8 @@ int32_t sinsp_filter_check_thread::parse_field_name(std::string_view val,
 		try {
 			res = extract_arg("proc.aexepath", val, NULL);
 		} catch(...) {
-			if(val == "proc.aexepath") {
-				m_argid = -1;
-				res = (int32_t)val.size();
-			}
+			m_argid = -1;
+			res = static_cast<int32_t>(std::size("proc.aexepath")) - 1;
 		}
 
 		return res;
@@ -873,10 +881,8 @@ int32_t sinsp_filter_check_thread::parse_field_name(std::string_view val,
 		try {
 			res = extract_arg("proc.aexe", val, NULL);
 		} catch(...) {
-			if(val == "proc.aexe") {
-				m_argid = -1;
-				res = (int32_t)val.size();
-			}
+			m_argid = -1;
+			res = static_cast<int32_t>(std::size("proc.aexe")) - 1;
 		}
 
 		return res;
@@ -889,10 +895,22 @@ int32_t sinsp_filter_check_thread::parse_field_name(std::string_view val,
 		try {
 			res = extract_arg("proc.acmdline", val, NULL);
 		} catch(...) {
-			if(val == "proc.acmdline") {
-				m_argid = -1;
-				res = (int32_t)val.size();
-			}
+			m_argid = -1;
+			res = static_cast<int32_t>(std::size("proc.acmdline")) - 1;
+		}
+
+		return res;
+	} else if(STR_MATCH("proc.aargs")) {
+		m_field_id = TYPE_AARGS;
+		m_field = &m_info->m_fields[m_field_id];
+
+		int32_t res = 0;
+
+		try {
+			res = extract_arg("proc.aargs", val, NULL);
+		} catch(...) {
+			m_argid = -1;
+			res = static_cast<int32_t>(std::size("proc.aargs")) - 1;
 		}
 
 		return res;
@@ -905,10 +923,22 @@ int32_t sinsp_filter_check_thread::parse_field_name(std::string_view val,
 		try {
 			res = extract_arg("proc.env", val, NULL);
 		} catch(...) {
-			if(val == "proc.env") {
-				m_argname.clear();
-				res = (int32_t)val.size();
-			}
+			m_argname.clear();
+			res = static_cast<int32_t>(std::size("proc.env")) - 1;
+		}
+
+		return res;
+	} else if(STR_MATCH("proc.args")) {
+		m_field_id = TYPE_ARGS;
+		m_field = &m_info->m_fields[m_field_id];
+
+		int32_t res = 0;
+
+		try {
+			res = extract_arg("proc.args", val, NULL);
+		} catch(...) {
+			m_argid = -1;
+			res = static_cast<int32_t>(std::size("proc.args")) - 1;
 		}
 
 		return res;
@@ -921,11 +951,9 @@ int32_t sinsp_filter_check_thread::parse_field_name(std::string_view val,
 		try {
 			res = extract_arg("proc.aenv", val, NULL);
 		} catch(...) {
-			if(val == "proc.aenv") {
-				m_argname.clear();
-				m_argid = -1;
-				res = (int32_t)val.size();
-			}
+			m_argname.clear();
+			m_argid = -1;
+			res = static_cast<int32_t>(std::size("proc.aenv")) - 1;
 		}
 
 		return res;
@@ -1073,37 +1101,43 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 	case TYPE_VPGID:
 		RETURN_EXTRACT_VAR(tinfo->m_vpgid);
 	case TYPE_SID_NAME:
-		m_tstr = tinfo->get_ancestor_field_as_string(
+		m_tstr = m_inspector->m_thread_manager->get_ancestor_field_as_string(
+		        tinfo,
 		        [](sinsp_threadinfo* t) { return t->m_sid; },
 		        [](sinsp_threadinfo* t) { return t->get_comm(); },
 		        true);
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_SID_EXE:
-		m_tstr = tinfo->get_ancestor_field_as_string(
+		m_tstr = m_inspector->m_thread_manager->get_ancestor_field_as_string(
+		        tinfo,
 		        [](sinsp_threadinfo* t) { return t->m_sid; },
 		        [](sinsp_threadinfo* t) { return t->get_exe(); },
 		        true);
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_SID_EXEPATH:
-		m_tstr = tinfo->get_ancestor_field_as_string(
+		m_tstr = m_inspector->m_thread_manager->get_ancestor_field_as_string(
+		        tinfo,
 		        [](sinsp_threadinfo* t) { return t->m_sid; },
 		        [](sinsp_threadinfo* t) { return t->get_exepath(); },
 		        true);
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_VPGID_NAME:
-		m_tstr = tinfo->get_ancestor_field_as_string(
+		m_tstr = m_inspector->m_thread_manager->get_ancestor_field_as_string(
+		        tinfo,
 		        [](sinsp_threadinfo* t) { return t->m_vpgid; },
 		        [](sinsp_threadinfo* t) { return t->get_comm(); },
 		        true);
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_VPGID_EXE:
-		m_tstr = tinfo->get_ancestor_field_as_string(
+		m_tstr = m_inspector->m_thread_manager->get_ancestor_field_as_string(
+		        tinfo,
 		        [](sinsp_threadinfo* t) { return t->m_vpgid; },
 		        [](sinsp_threadinfo* t) { return t->get_exe(); },
 		        true);
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_VPGID_EXEPATH:
-		m_tstr = tinfo->get_ancestor_field_as_string(
+		m_tstr = m_inspector->m_thread_manager->get_ancestor_field_as_string(
+		        tinfo,
 		        [](sinsp_threadinfo* t) { return t->m_vpgid; },
 		        [](sinsp_threadinfo* t) { return t->get_exepath(); },
 		        true);
@@ -1122,16 +1156,25 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 	case TYPE_ARGS: {
 		m_tstr.clear();
 
-		uint32_t j;
-		uint32_t nargs = (uint32_t)tinfo->m_args.size();
-
-		for(j = 0; j < nargs; j++) {
-			m_tstr += tinfo->m_args[j];
-			if(j < nargs - 1) {
-				m_tstr += ' ';
+		if(m_argid >= 0) {
+			if(static_cast<uint32_t>(m_argid) < (uint32_t)tinfo->m_args.size()) {
+				m_tstr = tinfo->m_args[m_argid];
 			}
+		} else {
+			sinsp_threadinfo::populate_args(m_tstr, tinfo);
 		}
 
+		RETURN_EXTRACT_STRING(m_tstr);
+	}
+	case TYPE_AARGS: {
+		m_tstr.clear();
+
+		sinsp_threadinfo* mt = m_inspector->m_thread_manager->get_ancestor_process(*tinfo, m_argid);
+		if(!mt) {
+			return NULL;
+		}
+
+		sinsp_threadinfo::populate_args(m_tstr, mt);
 		RETURN_EXTRACT_STRING(m_tstr);
 	}
 	case TYPE_ENV: {
@@ -1172,8 +1215,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 			for(int32_t j = 0; j < 20; j++)  // up to 20 levels, but realistically we will exit way
 			                                 // before given the mt nullptr check
 			{
-				mt = mt->get_parent_thread();
-
+				mt = m_inspector->m_thread_manager->find_thread(mt->m_ptid, true).get();
 				if(mt == NULL) {
 					break;
 				}
@@ -1187,8 +1229,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		} else if(m_argid > 0) {
 			// start parent lineage traversal
 			for(int32_t j = 0; j < m_argid; j++) {
-				mt = mt->get_parent_thread();
-
+				mt = m_inspector->m_thread_manager->find_thread(mt->m_ptid, true).get();
 				if(mt == NULL) {
 					return NULL;
 				}
@@ -1234,24 +1275,21 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		m_val.u32 = (uint32_t)tinfo->is_main_thread();
 		RETURN_EXTRACT_VAR(m_val.u32);
 	case TYPE_EXECTIME: {
-		m_val.u64 = 0;
-		uint16_t etype = evt->get_type();
-
-		if(etype == PPME_SCHEDSWITCH_1_E || etype == PPME_SCHEDSWITCH_6_E) {
+		if(const auto etype = evt->get_type(); etype == PPME_SCHEDSWITCH_6_E) {
 			m_val.u64 = extract_exectime(evt);
+		} else {
+			m_val.u64 = 0;
 		}
-
 		RETURN_EXTRACT_VAR(m_val.u64);
 	}
 	case TYPE_TOTEXECTIME: {
-		m_val.u64 = 0;
-		uint16_t etype = evt->get_type();
-
-		if(etype == PPME_SCHEDSWITCH_1_E || etype == PPME_SCHEDSWITCH_6_E) {
+		if(const auto etype = evt->get_type(); etype == PPME_SCHEDSWITCH_6_E) {
 			m_val.u64 = extract_exectime(evt);
+		} else {
+			m_val.u64 = 0;
 		}
 
-		sinsp_threadinfo* tinfo = evt->get_thread_info(false);
+		sinsp_threadinfo* tinfo = evt->get_thread_info();
 
 		if(tinfo != NULL) {
 			uint64_t ptot = 0;
@@ -1264,7 +1302,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		}
 	}
 	case TYPE_PPID: {
-		sinsp_threadinfo* mt = tinfo->get_ancestor_process();
+		sinsp_threadinfo* mt = m_inspector->m_thread_manager->get_ancestor_process(*tinfo);
 		if(!mt) {
 			return NULL;
 		}
@@ -1275,7 +1313,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_VAR(mt->m_pid);
 	}
 	case TYPE_PNAME: {
-		sinsp_threadinfo* ptinfo = tinfo->get_ancestor_process();
+		sinsp_threadinfo* ptinfo = m_inspector->m_thread_manager->get_ancestor_process(*tinfo);
 		if(!ptinfo) {
 			return NULL;
 		}
@@ -1284,7 +1322,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_STRING(m_tstr);
 	}
 	case TYPE_PCMDLINE: {
-		sinsp_threadinfo* ptinfo = tinfo->get_ancestor_process();
+		sinsp_threadinfo* ptinfo = m_inspector->m_thread_manager->get_ancestor_process(*tinfo);
 		if(!ptinfo) {
 			return NULL;
 		}
@@ -1293,7 +1331,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_STRING(m_tstr);
 	}
 	case TYPE_ACMDLINE: {
-		sinsp_threadinfo* mt = tinfo->get_ancestor_process(m_argid);
+		sinsp_threadinfo* mt = m_inspector->m_thread_manager->get_ancestor_process(*tinfo, m_argid);
 		if(!mt) {
 			return NULL;
 		}
@@ -1302,7 +1340,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_STRING(m_tstr);
 	}
 	case TYPE_APID: {
-		sinsp_threadinfo* mt = tinfo->get_ancestor_process(m_argid);
+		sinsp_threadinfo* mt = m_inspector->m_thread_manager->get_ancestor_process(*tinfo, m_argid);
 		if(!mt) {
 			return NULL;
 		}
@@ -1313,7 +1351,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_VAR(mt->m_pid);
 	}
 	case TYPE_ANAME: {
-		sinsp_threadinfo* mt = tinfo->get_ancestor_process(m_argid);
+		sinsp_threadinfo* mt = m_inspector->m_thread_manager->get_ancestor_process(*tinfo, m_argid);
 		if(!mt) {
 			return NULL;
 		}
@@ -1322,7 +1360,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_STRING(m_tstr);
 	}
 	case TYPE_PEXE: {
-		sinsp_threadinfo* ptinfo = tinfo->get_ancestor_process();
+		sinsp_threadinfo* ptinfo = m_inspector->m_thread_manager->get_ancestor_process(*tinfo);
 		if(!ptinfo) {
 			return NULL;
 		}
@@ -1331,7 +1369,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_STRING(m_tstr);
 	}
 	case TYPE_AEXE: {
-		sinsp_threadinfo* mt = tinfo->get_ancestor_process(m_argid);
+		sinsp_threadinfo* mt = m_inspector->m_thread_manager->get_ancestor_process(*tinfo, m_argid);
 		if(!mt) {
 			return NULL;
 		}
@@ -1340,7 +1378,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_STRING(m_tstr);
 	}
 	case TYPE_PEXEPATH: {
-		sinsp_threadinfo* ptinfo = tinfo->get_ancestor_process();
+		sinsp_threadinfo* ptinfo = m_inspector->m_thread_manager->get_ancestor_process(*tinfo);
 		if(!ptinfo) {
 			return NULL;
 		}
@@ -1349,7 +1387,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_STRING(m_tstr);
 	}
 	case TYPE_AEXEPATH: {
-		sinsp_threadinfo* mt = tinfo->get_ancestor_process(m_argid);
+		sinsp_threadinfo* mt = m_inspector->m_thread_manager->get_ancestor_process(*tinfo, m_argid);
 		if(!mt) {
 			return NULL;
 		}
@@ -1371,7 +1409,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 			}
 		}
 
-		sinsp_threadinfo::visitor_func_t check_thread_for_shell = [&res](sinsp_threadinfo* pt) {
+		sinsp_thread_manager::visitor_func_t check_thread_for_shell = [&res](sinsp_threadinfo* pt) {
 			size_t len = pt->m_comm.size();
 
 			if(len >= 2 && pt->m_comm[len - 2] == 's' && pt->m_comm[len - 1] == 'h') {
@@ -1385,7 +1423,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		check_thread_for_shell(mt);
 
 		// Then check all its parents to see if they are shells
-		mt->traverse_parent_state(check_thread_for_shell);
+		m_inspector->m_thread_manager->traverse_parent_state(*mt, check_thread_for_shell);
 
 		RETURN_EXTRACT_PTR(res);
 	}
@@ -1399,7 +1437,7 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		}
 	}
 	case TYPE_PPID_DURATION: {
-		sinsp_threadinfo* ptinfo = tinfo->get_ancestor_process();
+		sinsp_threadinfo* ptinfo = m_inspector->m_thread_manager->get_ancestor_process(*tinfo);
 		if(!ptinfo) {
 			return NULL;
 		}
@@ -1519,15 +1557,6 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 	case TYPE_NAMETID:
 		m_tstr = tinfo->get_comm() + to_string(evt->get_tid());
 		RETURN_EXTRACT_STRING(m_tstr);
-	case TYPE_IS_CONTAINER_HEALTHCHECK:
-		m_val.u32 = (tinfo->m_category == sinsp_threadinfo::CAT_HEALTHCHECK);
-		RETURN_EXTRACT_VAR(m_val.u32);
-	case TYPE_IS_CONTAINER_LIVENESS_PROBE:
-		m_val.u32 = (tinfo->m_category == sinsp_threadinfo::CAT_LIVENESS_PROBE);
-		RETURN_EXTRACT_VAR(m_val.u32);
-	case TYPE_IS_CONTAINER_READINESS_PROBE:
-		m_val.u32 = (tinfo->m_category == sinsp_threadinfo::CAT_READINESS_PROBE);
-		RETURN_EXTRACT_VAR(m_val.u32);
 	case TYPE_IS_EXE_WRITABLE:
 		m_val.u32 = tinfo->m_exe_writable;
 		RETURN_EXTRACT_VAR(m_val.u32);
@@ -1570,7 +1599,8 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_VAR(m_val.u64);
 	}
 	case TYPE_PVPID: {
-		sinsp_threadinfo* ptinfo = m_inspector->get_thread_ref(tinfo->m_ptid, false, true).get();
+		sinsp_threadinfo* ptinfo =
+		        m_inspector->m_thread_manager->find_thread(tinfo->m_ptid, true).get();
 
 		if(ptinfo != NULL) {
 			RETURN_EXTRACT_VAR(ptinfo->m_vpid);
@@ -1615,7 +1645,8 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 		}
 		RETURN_EXTRACT_VAR(tinfo->m_clone_ts);
 	case TYPE_PPID_CLONE_TS: {
-		sinsp_threadinfo* ptinfo = m_inspector->get_thread_ref(tinfo->m_ptid, false, true).get();
+		sinsp_threadinfo* ptinfo =
+		        m_inspector->m_thread_manager->find_thread(tinfo->m_ptid, true).get();
 
 		if(ptinfo != NULL) {
 			RETURN_EXTRACT_VAR(ptinfo->m_clone_ts);
@@ -1670,17 +1701,20 @@ uint8_t* sinsp_filter_check_thread::extract_single(sinsp_evt* evt,
 	case TYPE_PGID:
 		RETURN_EXTRACT_VAR(tinfo->m_pgid);
 	case TYPE_PGID_NAME:
-		m_tstr = tinfo->get_ancestor_field_as_string(
+		m_tstr = m_inspector->m_thread_manager->get_ancestor_field_as_string(
+		        tinfo,
 		        [](sinsp_threadinfo* t) { return t->m_pgid; },
 		        [](sinsp_threadinfo* t) { return t->get_comm(); });
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_PGID_EXE:
-		m_tstr = tinfo->get_ancestor_field_as_string(
+		m_tstr = m_inspector->m_thread_manager->get_ancestor_field_as_string(
+		        tinfo,
 		        [](sinsp_threadinfo* t) { return t->m_pgid; },
 		        [](sinsp_threadinfo* t) { return t->get_exe(); });
 		RETURN_EXTRACT_STRING(m_tstr);
 	case TYPE_PGID_EXEPATH:
-		m_tstr = tinfo->get_ancestor_field_as_string(
+		m_tstr = m_inspector->m_thread_manager->get_ancestor_field_as_string(
+		        tinfo,
 		        [](sinsp_threadinfo* t) { return t->m_pgid; },
 		        [](sinsp_threadinfo* t) { return t->get_exepath(); });
 		RETURN_EXTRACT_STRING(m_tstr);
@@ -1716,7 +1750,7 @@ bool sinsp_filter_check_thread::compare_full_apid(sinsp_evt* evt) {
 	// No id specified, search in all of the ancestors
 	//
 	bool found = false;
-	sinsp_threadinfo::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
+	sinsp_thread_manager::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
 		bool res;
 
 		res = compare_rhs(m_cmpop, PT_PID, &pt->m_pid);
@@ -1731,7 +1765,7 @@ bool sinsp_filter_check_thread::compare_full_apid(sinsp_evt* evt) {
 		return true;
 	};
 
-	mt->traverse_parent_state(visitor);
+	m_inspector->m_thread_manager->traverse_parent_state(*mt, visitor);
 
 	return found;
 }
@@ -1759,7 +1793,7 @@ bool sinsp_filter_check_thread::compare_full_aname(sinsp_evt* evt) {
 	// No id specified, search in all of the ancestors
 	//
 	bool found = false;
-	sinsp_threadinfo::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
+	sinsp_thread_manager::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
 		bool res;
 
 		res = compare_rhs(m_cmpop, PT_CHARBUF, (void*)pt->m_comm.c_str());
@@ -1774,7 +1808,7 @@ bool sinsp_filter_check_thread::compare_full_aname(sinsp_evt* evt) {
 		return true;
 	};
 
-	mt->traverse_parent_state(visitor);
+	m_inspector->m_thread_manager->traverse_parent_state(*mt, visitor);
 
 	return found;
 }
@@ -1802,7 +1836,7 @@ bool sinsp_filter_check_thread::compare_full_aexe(sinsp_evt* evt) {
 	// No id specified, search in all of the ancestors
 	//
 	bool found = false;
-	sinsp_threadinfo::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
+	sinsp_thread_manager::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
 		bool res;
 
 		res = compare_rhs(m_cmpop, PT_CHARBUF, (void*)pt->m_exe.c_str());
@@ -1817,7 +1851,7 @@ bool sinsp_filter_check_thread::compare_full_aexe(sinsp_evt* evt) {
 		return true;
 	};
 
-	mt->traverse_parent_state(visitor);
+	m_inspector->m_thread_manager->traverse_parent_state(*mt, visitor);
 
 	return found;
 }
@@ -1845,7 +1879,7 @@ bool sinsp_filter_check_thread::compare_full_aexepath(sinsp_evt* evt) {
 	// No id specified, search in all of the ancestors
 	//
 	bool found = false;
-	sinsp_threadinfo::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
+	sinsp_thread_manager::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
 		bool res;
 
 		res = compare_rhs(m_cmpop, PT_CHARBUF, (void*)pt->m_exepath.c_str());
@@ -1860,7 +1894,7 @@ bool sinsp_filter_check_thread::compare_full_aexepath(sinsp_evt* evt) {
 		return true;
 	};
 
-	mt->traverse_parent_state(visitor);
+	m_inspector->m_thread_manager->traverse_parent_state(*mt, visitor);
 
 	return found;
 }
@@ -1888,7 +1922,7 @@ bool sinsp_filter_check_thread::compare_full_acmdline(sinsp_evt* evt) {
 	// No id specified, search in all of the ancestors
 	//
 	bool found = false;
-	sinsp_threadinfo::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
+	sinsp_thread_manager::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
 		bool res;
 		std::string cmdline;
 		sinsp_threadinfo::populate_cmdline(cmdline, pt);
@@ -1905,7 +1939,7 @@ bool sinsp_filter_check_thread::compare_full_acmdline(sinsp_evt* evt) {
 		return true;
 	};
 
-	mt->traverse_parent_state(visitor);
+	m_inspector->m_thread_manager->traverse_parent_state(*mt, visitor);
 
 	return found;
 }
@@ -1933,7 +1967,7 @@ bool sinsp_filter_check_thread::compare_full_aenv(sinsp_evt* evt) {
 	// No id specified, search in all of the ancestors
 	//
 	bool found = false;
-	sinsp_threadinfo::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
+	sinsp_thread_manager::visitor_func_t visitor = [this, &found](sinsp_threadinfo* pt) {
 		std::string full_env = pt->concatenate_all_env();
 		bool res = compare_rhs(m_cmpop, PT_CHARBUF, (void*)full_env.c_str());
 
@@ -1947,7 +1981,7 @@ bool sinsp_filter_check_thread::compare_full_aenv(sinsp_evt* evt) {
 		return true;
 	};
 
-	mt->traverse_parent_state(visitor);
+	m_inspector->m_thread_manager->traverse_parent_state(*mt, visitor);
 
 	return found;
 }

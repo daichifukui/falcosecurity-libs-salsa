@@ -25,10 +25,6 @@ limitations under the License.
 #include <libsinsp/filterchecks.h>
 #include <libscap/strl.h>
 
-#if !defined(_WIN32) && !defined(MINIMAL_BUILD) && !defined(__EMSCRIPTEN__)
-#include <curl/curl.h>
-#endif
-
 #ifndef _WIN32
 #include <climits>
 #include <cstdlib>
@@ -38,6 +34,7 @@ limitations under the License.
 #endif
 #include <fnmatch.h>
 #include <netdb.h>
+#include <cinttypes>
 #include <string>
 #include <sys/ioctl.h>
 #include <sys/time.h>
@@ -73,9 +70,21 @@ sinsp_initializer g_initializer;
 //
 sinsp_initializer::sinsp_initializer() {
 	//
-	// Init the event tables
+	// Init the event table
+	// NOTE: when async plugins are registered,
+	// each generated async event name will be appended
+	// to this table with name == async event name.
+	// Thus, if you want to only loop over event_table events,
+	// you gotta loop up to PPM_EVENT_MAX.
+	// The only helper method that iterates over ALL events (async events too)
+	// is libsinsp::events::names_to_event_set().
+	// This allows mapping async events names to PPME_ASYNCEVENT_E.
+	// Of course, m_event_size will increase accordingly.
 	//
-	g_infotables.m_event_info = scap_get_event_info_table();
+	memcpy(g_infotables.m_event_info,
+	       scap_get_event_info_table(),
+	       PPM_EVENT_MAX * sizeof(ppm_event_info));
+	g_infotables.m_event_size = PPM_EVENT_MAX;
 
 	//
 	// Init the logger
@@ -473,7 +482,7 @@ bool sinsp_utils::sockinfo_to_str(sinsp_sockinfo* sinfo,
 			addr.m_fields.m_dip = sinfo->m_ipv4info.m_fields.m_dip;
 			addr.m_fields.m_dport = sinfo->m_ipv4info.m_fields.m_dport;
 			addr.m_fields.m_l4proto = sinfo->m_ipv4info.m_fields.m_l4proto;
-			std::string straddr = ipv4tuple_to_string(&addr, resolve);
+			std::string straddr = ipv4tuple_to_string(addr, resolve);
 			snprintf(targetbuf, targetbuf_size, "%s", straddr.c_str());
 		} else if(sinfo->m_ipv4info.m_fields.m_l4proto == SCAP_L4_ICMP ||
 		          sinfo->m_ipv4info.m_fields.m_l4proto == SCAP_L4_RAW) {
@@ -506,7 +515,7 @@ bool sinsp_utils::sockinfo_to_str(sinsp_sockinfo* sinfo,
 				memcpy(&addr.m_fields.m_dip, dip, sizeof(uint32_t));
 				addr.m_fields.m_dport = sinfo->m_ipv4info.m_fields.m_dport;
 				addr.m_fields.m_l4proto = sinfo->m_ipv4info.m_fields.m_l4proto;
-				std::string straddr = ipv4tuple_to_string(&addr, resolve);
+				std::string straddr = ipv4tuple_to_string(addr, resolve);
 				snprintf(targetbuf, targetbuf_size, "%s", straddr.c_str());
 				return true;
 			} else {
@@ -729,7 +738,7 @@ std::string sinsp_utils::concatenate_paths(std::string_view path1, std::string_v
 	return std::string(fullpath);
 }
 
-bool sinsp_utils::is_ipv4_mapped_ipv6(uint8_t* paddr) {
+bool sinsp_utils::is_ipv4_mapped_ipv6(const uint8_t* paddr) {
 	if(paddr[0] == 0 && paddr[1] == 0 && paddr[2] == 0 && paddr[3] == 0 && paddr[4] == 0 &&
 	   paddr[5] == 0 && paddr[6] == 0 && paddr[7] == 0 && paddr[8] == 0 && paddr[9] == 0 &&
 	   ((paddr[10] == 0xff && paddr[11] == 0xff) ||  // A real IPv4 address
@@ -785,60 +794,6 @@ bool sinsp_utils::glob_match(const char* pattern,
 	int flags = case_insensitive ? FNM_CASEFOLD : 0;
 	return fnmatch(pattern, string, flags) == 0;
 #endif
-}
-
-void sinsp_utils::split_container_image(const std::string& image,
-                                        std::string& hostname,
-                                        std::string& port,
-                                        std::string& name,
-                                        std::string& tag,
-                                        std::string& digest,
-                                        bool split_repo) {
-	auto split = [](const std::string& src,
-	                std::string& part1,
-	                std::string& part2,
-	                const std::string& sep) {
-		size_t pos = src.find(sep);
-		if(pos != std::string::npos) {
-			part1 = src.substr(0, pos);
-			part2 = src.substr(pos + 1);
-			return true;
-		}
-		return false;
-	};
-
-	std::string hostport, rem, rem2, repo;
-
-	hostname = port = name = tag = digest = "";
-
-	if(split(image, hostport, rem, "/")) {
-		repo = hostport + "/";
-		if(!split(hostport, hostname, port, ":")) {
-			hostname = hostport;
-			port = "";
-		}
-	} else {
-		hostname = "";
-		port = "";
-		rem = image;
-	}
-
-	if(split(rem, rem2, digest, "@")) {
-		if(!split(rem2, name, tag, ":")) {
-			name = rem2;
-			tag = "";
-		}
-	} else {
-		digest = "";
-		if(!split(rem, name, tag, ":")) {
-			name = rem;
-			tag = "";
-		}
-	}
-
-	if(!split_repo) {
-		name = repo + name;
-	}
 }
 
 static int32_t gmt2local(time_t t) {
@@ -1026,7 +981,7 @@ std::string sinsp_gethostname() {
 ///////////////////////////////////////////////////////////////////////////////
 // tuples to string
 ///////////////////////////////////////////////////////////////////////////////
-std::string port_to_string(uint16_t port, uint8_t l4proto, bool resolve) {
+std::string port_to_string(const uint16_t port, const uint8_t l4proto, const bool resolve) {
 	std::string ret = "";
 	if(resolve) {
 		std::string proto = "";
@@ -1037,8 +992,9 @@ std::string port_to_string(uint16_t port, uint8_t l4proto, bool resolve) {
 		}
 
 		// `port` is saved with network byte order
-		struct servent* res;
-		res = getservbyport(ntohs(port), (proto != "") ? proto.c_str() : NULL);  // best effort!
+		struct servent* res =
+		        getservbyport(ntohs(port),
+		                      (proto != "") ? proto.c_str() : nullptr);  // best effort!
 		if(res) {
 			ret = res->s_name;
 		} else {
@@ -1051,9 +1007,9 @@ std::string port_to_string(uint16_t port, uint8_t l4proto, bool resolve) {
 	return ret;
 }
 
-std::string ipv4serveraddr_to_string(ipv4serverinfo* addr, bool resolve) {
+std::string ipv4serveraddr_to_string(const ipv4serverinfo& addr, const bool resolve) {
 	char buf[50];
-	uint8_t* ip = (uint8_t*)&addr->m_ip;
+	const auto ip = reinterpret_cast<const uint8_t*>(&addr.m_ip);
 
 	// IP address is in network byte order regardless of host endianness
 	snprintf(buf,
@@ -1063,56 +1019,52 @@ std::string ipv4serveraddr_to_string(ipv4serverinfo* addr, bool resolve) {
 	         ip[1],
 	         ip[2],
 	         ip[3],
-	         port_to_string(addr->m_port, addr->m_l4proto, resolve).c_str());
+	         port_to_string(addr.m_port, addr.m_l4proto, resolve).c_str());
 
 	return std::string(buf);
 }
 
-std::string ipv4tuple_to_string(ipv4tuple* tuple, bool resolve) {
-	char buf[100];
-
+std::string ipv4tuple_to_string(const ipv4tuple& tuple, const bool resolve) {
 	ipv4serverinfo info;
 
-	info.m_ip = tuple->m_fields.m_sip;
-	info.m_port = tuple->m_fields.m_sport;
-	info.m_l4proto = tuple->m_fields.m_l4proto;
-	std::string source = ipv4serveraddr_to_string(&info, resolve);
+	info.m_ip = tuple.m_fields.m_sip;
+	info.m_port = tuple.m_fields.m_sport;
+	info.m_l4proto = tuple.m_fields.m_l4proto;
+	const auto source = ipv4serveraddr_to_string(info, resolve);
 
-	info.m_ip = tuple->m_fields.m_dip;
-	info.m_port = tuple->m_fields.m_dport;
-	info.m_l4proto = tuple->m_fields.m_l4proto;
-	std::string dest = ipv4serveraddr_to_string(&info, resolve);
+	info.m_ip = tuple.m_fields.m_dip;
+	info.m_port = tuple.m_fields.m_dport;
+	info.m_l4proto = tuple.m_fields.m_l4proto;
+	const auto dest = ipv4serveraddr_to_string(info, resolve);
 
+	char buf[100];
 	snprintf(buf, sizeof(buf), "%s->%s", source.c_str(), dest.c_str());
-
 	return std::string(buf);
 }
 
-std::string ipv6serveraddr_to_string(ipv6serverinfo* addr, bool resolve) {
-	char address[100];
-	char buf[200];
-
-	if(NULL == inet_ntop(AF_INET6, addr->m_ip.m_b, address, 100)) {
+std::string ipv6serveraddr_to_string(const ipv6serverinfo& addr, const bool resolve) {
+	char address[INET6_ADDRSTRLEN];
+	if(!inet_ntop(AF_INET6, addr.m_ip.m_b, address, INET6_ADDRSTRLEN)) {
 		return std::string();
 	}
 
+	char buf[200];
 	snprintf(buf,
 	         200,
 	         "%s:%s",
 	         address,
-	         port_to_string(addr->m_port, addr->m_l4proto, resolve).c_str());
-
+	         port_to_string(addr.m_port, addr.m_l4proto, resolve).c_str());
 	return std::string(buf);
 }
 
-std::string ipv6tuple_to_string(ipv6tuple* tuple, bool resolve) {
+std::string ipv6tuple_to_string(const ipv6tuple& tuple, const bool resolve) {
 	char source_address[INET6_ADDRSTRLEN];
-	if(NULL == inet_ntop(AF_INET6, tuple->m_fields.m_sip.m_b, source_address, 100)) {
+	if(!inet_ntop(AF_INET6, tuple.m_fields.m_sip.m_b, source_address, INET6_ADDRSTRLEN)) {
 		return std::string();
 	}
 
 	char destination_address[INET6_ADDRSTRLEN];
-	if(NULL == inet_ntop(AF_INET6, tuple->m_fields.m_dip.m_b, destination_address, 100)) {
+	if(!inet_ntop(AF_INET6, tuple.m_fields.m_dip.m_b, destination_address, INET6_ADDRSTRLEN)) {
 		return std::string();
 	}
 
@@ -1121,9 +1073,9 @@ std::string ipv6tuple_to_string(ipv6tuple* tuple, bool resolve) {
 	         sizeof(buf),
 	         "%s:%s->%s:%s",
 	         source_address,
-	         port_to_string(tuple->m_fields.m_sport, tuple->m_fields.m_l4proto, resolve).c_str(),
+	         port_to_string(tuple.m_fields.m_sport, tuple.m_fields.m_l4proto, resolve).c_str(),
 	         destination_address,
-	         port_to_string(tuple->m_fields.m_dport, tuple->m_fields.m_l4proto, resolve).c_str());
+	         port_to_string(tuple.m_fields.m_dport, tuple.m_fields.m_l4proto, resolve).c_str());
 
 	return std::string(buf);
 }

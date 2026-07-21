@@ -17,7 +17,7 @@ TEST(SyscallExit, socketcall_socketX) {
 
 	/*=============================== TRIGGER SYSCALL  ===========================*/
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = -1;
 	args[1] = -1;
 	args[2] = -1;
@@ -72,12 +72,21 @@ TEST(SyscallExit, socketcall_socketX) {
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	/* Parameter 1: res (type: PT_ERRNO)*/
+	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)errno_value);
+
+	/* Parameter 2: domain (type: PT_ENUMFLAGS32) */
+	evt_test->assert_numeric_param(2, (uint32_t)PPM_AF_UNSPEC);
+
+	/* Parameter 3: type (type: PT_UINT32) */
+	evt_test->assert_numeric_param(3, (uint32_t)-1);
+
+	/* Parameter 4: proto (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)-1);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(1);
+	evt_test->assert_num_params_pushed(4);
 }
 #endif
 
@@ -95,7 +104,7 @@ TEST(SyscallExit, socketcall_bindX) {
 	sockaddr_in server_addr;
 	evt_test->server_fill_sockaddr_in(&server_addr);
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = server_socket_fd;
 	args[1] = (unsigned long)&server_addr;
 	args[2] = sizeof(server_addr);
@@ -131,9 +140,12 @@ TEST(SyscallExit, socketcall_bindX) {
 	/* Parameter 2: addr (type: PT_SOCKADDR) */
 	evt_test->assert_addr_info_inet_param(2, PPM_AF_INET, IPV4_SERVER, IPV4_PORT_SERVER_STRING);
 
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)server_socket_fd);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(3);
 }
 
 TEST(SyscallExit, socketcall_connectX) {
@@ -164,7 +176,7 @@ TEST(SyscallExit, socketcall_connectX) {
 
 	/* With `SOCK_DGRAM` the `connect` will not perform a connection this is why the syscall doesn't
 	 * fail. */
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = client_socket_fd;
 	args[1] = (unsigned long)&server_addr;
 	args[2] = sizeof(server_addr);
@@ -208,9 +220,12 @@ TEST(SyscallExit, socketcall_connectX) {
 	/* Parameter 3: fd (type: PT_FD) */
 	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
 
+	/* Parameter 4: addr (type: PT_SOCKADDR) */
+	evt_test->assert_addr_info_inet_param(4, PPM_AF_INET, IPV4_SERVER, IPV4_PORT_SERVER_STRING);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(4);
 }
 #endif
 
@@ -228,13 +243,16 @@ TEST(SyscallExit, socketcall_recvmmsgX) {
 	int flags = 0;
 	struct timespec *timeout = NULL;
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)msg;
 	args[2] = vlen;
 	args[3] = flags;
 	args[4] = (unsigned long)timeout;
 	assert_syscall_state(SYSCALL_FAILURE, "recvmmsg", syscall(__NR_socketcall, SYS_RECVMMSG, args));
+
+	/* This is the errno value we expect from the `recvmmsg` call. */
+	int64_t errno_value = -EBADF;
 
 	/*=============================== TRIGGER SYSCALL  ===========================*/
 
@@ -252,11 +270,27 @@ TEST(SyscallExit, socketcall_recvmmsgX) {
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	// Here we have no parameters to assert.
+	/* Parameter 1: res (type: PT_ERRNO) */
+	evt_test->assert_numeric_param(1, (int64_t)errno_value);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(2, (int64_t)mock_fd);
+
+	/* Parameter 3: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(3, (uint32_t)vlen);
+
+	/* Parameter 4: data (type: PT_BYTEBUF) */
+	evt_test->assert_empty_param(4);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_empty_param(5);
+
+	/* Parameter 6: msg_control (type: PT_BYTEBUF) */
+	evt_test->assert_empty_param(6);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(0);
+	evt_test->assert_num_params_pushed(6);
 }
 #endif
 
@@ -273,12 +307,15 @@ TEST(SyscallExit, socketcall_sendmmsgX) {
 	uint32_t vlen = 0;
 	int flags = 0;
 
-	unsigned long args[4] = {0};
+	unsigned long args[4]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)msg;
 	args[2] = vlen;
 	args[3] = flags;
 	assert_syscall_state(SYSCALL_FAILURE, "sendmmsg", syscall(__NR_socketcall, SYS_SENDMMSG, args));
+
+	/* This is the errno value we expect from the `sendmmsg` call. */
+	int64_t errno_value = -EBADF;
 
 	/*=============================== TRIGGER SYSCALL  ===========================*/
 
@@ -296,11 +333,24 @@ TEST(SyscallExit, socketcall_sendmmsgX) {
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	// Here we have no parameters to assert.
+	/* Parameter 1: res (type: PT_ERRNO) */
+	evt_test->assert_numeric_param(1, (int64_t)errno_value);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(2, (int64_t)mock_fd);
+
+	/* Parameter 3: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(3, (uint32_t)vlen);
+
+	/* Parameter 4: data (type: PT_BYTEBUF) */
+	evt_test->assert_empty_param(4);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_empty_param(5);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(0);
+	evt_test->assert_num_params_pushed(5);
 }
 #endif
 
@@ -314,7 +364,7 @@ TEST(SyscallExit, socketcall_shutdownX) {
 	int32_t invalid_fd = -1;
 	int how = SHUT_RD;
 
-	unsigned long args[2] = {0};
+	unsigned long args[2]{};
 	args[0] = invalid_fd;
 	args[1] = how;
 	assert_syscall_state(SYSCALL_FAILURE, "shutdown", syscall(__NR_socketcall, SYS_SHUTDOWN, args));
@@ -336,12 +386,18 @@ TEST(SyscallExit, socketcall_shutdownX) {
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	/* Parameter 1: ret (type: PT_FD)*/
+	/* Parameter 1: ret (type: PT_FD) */
 	evt_test->assert_numeric_param(1, (int64_t)errno_value);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(2, (int64_t)invalid_fd);
+
+	/* Parameter 3: how (type: PT_ENUMFLAGS8) */
+	evt_test->assert_numeric_param(3, (uint8_t)PPM_SHUT_RD);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(1);
+	evt_test->assert_num_params_pushed(3);
 }
 
 #if defined(__NR_accept) || defined(__s390x__)
@@ -378,7 +434,7 @@ TEST(SyscallExit, socketcall_acceptX_INET) {
 	                                        &server_addr);
 
 	/* We don't want to get any info about the connected socket so `addr` and `addrlen` are NULL. */
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = server_socket_fd;
 	args[1] = (unsigned long)NULL;
 	args[2] = (unsigned long)NULL;
@@ -432,9 +488,22 @@ TEST(SyscallExit, socketcall_acceptX_INET) {
 	/* Parameter 5: queuemax (type: PT_UINT32) */
 	evt_test->assert_numeric_param(5, (uint32_t)QUEUE_LENGTH);
 
-	/*=============================== ASSERT PARAMETERS  ===========================*/
+#ifdef __s390x__
+	/* Under s390x we use accept4 instead of accept, and we collect the flags parameter for it.
+	   However, The kmod/bpf can correctly handle accept also on s390x (see also above) */
+	if(evt_test->is_kmod_engine() || evt_test->is_bpf_engine()) {
+		evt_test->assert_num_params_pushed(5);
+	} else {
+		/* accept4 is used */
+		/* Parameter 6: flags (type: PT_FLAGS32) */
+		/* Right now `flags` are not supported so we will catch always `0` */
+		evt_test->assert_numeric_param(6, (uint32_t)0);
 
+		evt_test->assert_num_params_pushed(6);
+	}
+#else
 	evt_test->assert_num_params_pushed(5);
+#endif
 }
 
 TEST(SyscallExit, socketcall_acceptX_INET6) {
@@ -466,7 +535,7 @@ TEST(SyscallExit, socketcall_acceptX_INET6) {
 	                                        &server_addr);
 
 	/* We don't want to get any info about the connected socket so `addr` and `addrlen` are NULL. */
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = server_socket_fd;
 	args[1] = (unsigned long)NULL;
 	args[2] = (unsigned long)NULL;
@@ -522,7 +591,22 @@ TEST(SyscallExit, socketcall_acceptX_INET6) {
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
+#ifdef __s390x__
+	/* Under s390x we use accept4 instead of accept, and we collect the flags parameter for it.
+	   However, The kmod/bpf can correctly handle accept also on s390x (see also above) */
+	if(evt_test->is_kmod_engine() || evt_test->is_bpf_engine()) {
+		evt_test->assert_num_params_pushed(5);
+	} else {
+		/* accept4 is used */
+		/* Parameter 6: flags (type: PT_FLAGS32) */
+		/* Right now `flags` are not supported so we will catch always `0` */
+		evt_test->assert_numeric_param(6, (uint32_t)0);
+
+		evt_test->assert_num_params_pushed(6);
+	}
+#else
 	evt_test->assert_num_params_pushed(5);
+#endif
 }
 
 #ifdef __NR_unlinkat
@@ -549,13 +633,13 @@ TEST(SyscallExit, socketcall_acceptX_UNIX) {
 	int32_t server_socket_fd = 0;
 	struct sockaddr_un client_addr = {};
 	struct sockaddr_un server_addr = {};
-	evt_test->connect_unix_client_to_server(&client_socket_fd,
-	                                        &client_addr,
-	                                        &server_socket_fd,
-	                                        &server_addr);
+	evt_test->connect_unix_tcp_client_to_server(&client_socket_fd,
+	                                            &client_addr,
+	                                            &server_socket_fd,
+	                                            &server_addr);
 
 	/* We don't want to get any info about the connected socket so `addr` and `addrlen` are NULL. */
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = server_socket_fd;
 	args[1] = (unsigned long)NULL;
 	args[2] = (unsigned long)NULL;
@@ -606,9 +690,22 @@ TEST(SyscallExit, socketcall_acceptX_UNIX) {
 	/* Parameter 5: queuemax (type: PT_UINT32) */
 	evt_test->assert_numeric_param(5, (uint32_t)QUEUE_LENGTH);
 
-	/*=============================== ASSERT PARAMETERS  ===========================*/
+#ifdef __s390x__
+	/* Under s390x we use accept4 instead of accept, and we collect the flags parameter for it.
+	   However, The kmod/bpf can correctly handle accept also on s390x (see also above) */
+	if(evt_test->is_kmod_engine() || evt_test->is_bpf_engine()) {
+		evt_test->assert_num_params_pushed(5);
+	} else {
+		/* accept4 is used */
+		/* Parameter 6: flags (type: PT_FLAGS32) */
+		/* Right now `flags` are not supported so we will catch always `0` */
+		evt_test->assert_numeric_param(6, (uint32_t)0);
 
+		evt_test->assert_num_params_pushed(6);
+	}
+#else
 	evt_test->assert_num_params_pushed(5);
+#endif
 }
 #endif /* __NR_unlinkat */
 
@@ -635,7 +732,7 @@ TEST(SyscallExit, socketcall_acceptX_failure) {
 	sockaddr *addr = NULL;
 	socklen_t *addrlen = NULL;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)addr;
 	args[2] = (unsigned long)addrlen;
@@ -673,9 +770,22 @@ TEST(SyscallExit, socketcall_acceptX_failure) {
 	/* Parameter 5: queuemax (type: PT_UINT32) */
 	evt_test->assert_numeric_param(5, (uint32_t)0);
 
-	/*=============================== ASSERT PARAMETERS  ===========================*/
+#ifdef __s390x__
+	/* Under s390x we use accept4 instead of accept, and we collect the flags parameter for it.
+	   However, The kmod/bpf can correctly handle accept also on s390x (see also above) */
+	if(evt_test->is_kmod_engine() || evt_test->is_bpf_engine()) {
+		evt_test->assert_num_params_pushed(5);
+	} else {
+		/* accept4 is used */
+		/* Parameter 6: flags (type: PT_FLAGS32) */
+		/* Right now `flags` are not supported so we will catch always `0` */
+		evt_test->assert_numeric_param(6, (uint32_t)0);
 
+		evt_test->assert_num_params_pushed(6);
+	}
+#else
 	evt_test->assert_num_params_pushed(5);
+#endif
 }
 #endif
 #endif /* __NR_accept || __s390x__ */
@@ -705,7 +815,7 @@ TEST(SyscallExit, socketcall_accept4X_INET) {
 	socklen_t *addrlen = NULL;
 	int flags = 0;
 
-	unsigned long args[4] = {0};
+	unsigned long args[4]{};
 	args[0] = server_socket_fd;
 	args[1] = (unsigned long)addr;
 	args[2] = (unsigned long)addrlen;
@@ -760,9 +870,13 @@ TEST(SyscallExit, socketcall_accept4X_INET) {
 	/* Parameter 5: queuemax (type: PT_UINT32) */
 	evt_test->assert_numeric_param(5, (uint32_t)QUEUE_LENGTH);
 
+	/* Parameter 6: flags (type: PT_FLAGS32) */
+	/* Right now `flags` are not supported so we will catch always `0` */
+	evt_test->assert_numeric_param(6, (uint32_t)0);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(5);
+	evt_test->assert_num_params_pushed(6);
 }
 
 TEST(SyscallExit, socketcall_accept4X_INET6) {
@@ -786,7 +900,7 @@ TEST(SyscallExit, socketcall_accept4X_INET6) {
 	socklen_t *addrlen = NULL;
 	int flags = 0;
 
-	unsigned long args[4] = {0};
+	unsigned long args[4]{};
 	args[0] = server_socket_fd;
 	args[1] = (unsigned long)addr;
 	args[2] = (unsigned long)addrlen;
@@ -841,9 +955,13 @@ TEST(SyscallExit, socketcall_accept4X_INET6) {
 	/* Parameter 5: queuemax (type: PT_UINT32) */
 	evt_test->assert_numeric_param(5, (uint32_t)QUEUE_LENGTH);
 
+	/* Parameter 6: flags (type: PT_FLAGS32) */
+	/* Right now `flags` are not supported so we will catch always `0` */
+	evt_test->assert_numeric_param(6, (uint32_t)0);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(5);
+	evt_test->assert_num_params_pushed(6);
 }
 
 #ifdef __NR_unlinkat
@@ -858,17 +976,17 @@ TEST(SyscallExit, socketcall_accept4X_UNIX) {
 	int32_t server_socket_fd = 0;
 	struct sockaddr_un client_addr = {};
 	struct sockaddr_un server_addr = {};
-	evt_test->connect_unix_client_to_server(&client_socket_fd,
-	                                        &client_addr,
-	                                        &server_socket_fd,
-	                                        &server_addr);
+	evt_test->connect_unix_tcp_client_to_server(&client_socket_fd,
+	                                            &client_addr,
+	                                            &server_socket_fd,
+	                                            &server_addr);
 
 	/* We don't want to get any info about the connected socket so `addr` and `addrlen` are NULL. */
 	sockaddr *addr = NULL;
 	socklen_t *addrlen = NULL;
 	int flags = 0;
 
-	unsigned long args[4] = {0};
+	unsigned long args[4]{};
 	args[0] = server_socket_fd;
 	args[1] = (unsigned long)addr;
 	args[2] = (unsigned long)addrlen;
@@ -920,9 +1038,13 @@ TEST(SyscallExit, socketcall_accept4X_UNIX) {
 	/* Parameter 5: queuemax (type: PT_UINT32) */
 	evt_test->assert_numeric_param(5, (uint32_t)QUEUE_LENGTH);
 
+	/* Parameter 6: flags (type: PT_FLAGS32) */
+	/* Right now `flags` are not supported so we will catch always `0` */
+	evt_test->assert_numeric_param(6, (uint32_t)0);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(5);
+	evt_test->assert_num_params_pushed(6);
 }
 #endif /* __NR_unlinkat */
 
@@ -938,7 +1060,7 @@ TEST(SyscallExit, socketcall_accept4X_failure) {
 	socklen_t *addrlen = NULL;
 	int flags = 0;
 
-	unsigned long args[4] = {0};
+	unsigned long args[4]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)addr;
 	args[2] = (unsigned long)addrlen;
@@ -977,9 +1099,13 @@ TEST(SyscallExit, socketcall_accept4X_failure) {
 	/* Parameter 5: queuemax (type: PT_UINT32) */
 	evt_test->assert_numeric_param(5, (uint32_t)0);
 
+	/* Parameter 6: flags (type: PT_FLAGS32) */
+	/* Right now `flags` are not supported so we will catch always `0` */
+	evt_test->assert_numeric_param(6, (uint32_t)0);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(5);
+	evt_test->assert_num_params_pushed(6);
 }
 #endif
 
@@ -994,7 +1120,7 @@ TEST(SyscallExit, socketcall_listenX) {
 	int32_t socket_fd = 2;
 	int backlog = 3;
 
-	unsigned long args[2] = {0};
+	unsigned long args[2]{};
 	args[0] = socket_fd;
 	args[1] = backlog;
 	assert_syscall_state(SYSCALL_FAILURE, "listen", syscall(__NR_socketcall, SYS_LISTEN, args));
@@ -1016,12 +1142,18 @@ TEST(SyscallExit, socketcall_listenX) {
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	/* Parameter 1: fd (type: PT_FD) */
+	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)errno_value);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(2, (int64_t)socket_fd);
+
+	/* Parameter 3: backlog (type: PT_INT32) */
+	evt_test->assert_numeric_param(3, (int32_t)backlog);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(1);
+	evt_test->assert_num_params_pushed(3);
 }
 #endif
 
@@ -1072,7 +1204,7 @@ TEST(SyscallExit, socketcall_recvfromX_no_snaplen) {
 	sockaddr_in src_addr = {};
 	socklen_t addrlen = sizeof(src_addr);
 
-	unsigned long args[6] = {0};
+	unsigned long args[6]{};
 	args[0] = connected_socket_fd;
 	args[1] = (unsigned long)received_data;
 	args[2] = received_data_len;
@@ -1123,9 +1255,15 @@ TEST(SyscallExit, socketcall_recvfromX_no_snaplen) {
 	                                  IPV4_PORT_CLIENT_STRING,
 	                                  IPV4_PORT_SERVER_STRING);
 
+	/* Parameter 4: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(4, (int64_t)connected_socket_fd);
+
+	/* Parameter 5: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(5, received_data_len);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(5);
 }
 
 TEST(SyscallExit, socketcall_recvfromX_snaplen) {
@@ -1166,7 +1304,7 @@ TEST(SyscallExit, socketcall_recvfromX_snaplen) {
 	sockaddr_in src_addr = {};
 	socklen_t addrlen = sizeof(src_addr);
 
-	unsigned long args[6] = {0};
+	unsigned long args[6]{};
 	args[0] = connected_socket_fd;
 	args[1] = (unsigned long)received_data;
 	args[2] = received_data_len;
@@ -1217,9 +1355,15 @@ TEST(SyscallExit, socketcall_recvfromX_snaplen) {
 	                                  IPV4_PORT_CLIENT_STRING,
 	                                  IPV4_PORT_SERVER_STRING);
 
+	/* Parameter 4: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(4, (int64_t)connected_socket_fd);
+
+	/* Parameter 5: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(5, received_data_len);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(5);
 }
 #endif
 
@@ -1237,7 +1381,7 @@ TEST(SyscallExit, socketcall_recvfromX_fail) {
 	sockaddr *src_addr = NULL;
 	socklen_t *addrlen = NULL;
 
-	unsigned long args[6] = {0};
+	unsigned long args[6]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)received_data;
 	args[2] = received_data_len;
@@ -1273,9 +1417,15 @@ TEST(SyscallExit, socketcall_recvfromX_fail) {
 	/* Parameter 3: tuple (type: PT_SOCKTUPLE) */
 	evt_test->assert_empty_param(3);
 
+	/* Parameter 4: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(4, (int64_t)mock_fd);
+
+	/* Parameter 5: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(5, received_data_len);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(5);
 }
 
 #endif
@@ -1296,7 +1446,7 @@ TEST(SyscallExit, socketcall_socketpairX_success) {
 	int protocol = 0;
 	int32_t fd[2];
 
-	unsigned long args[4] = {0};
+	unsigned long args[4]{};
 	args[0] = domain;
 	args[1] = type;
 	args[2] = protocol;
@@ -1325,26 +1475,35 @@ TEST(SyscallExit, socketcall_socketpairX_success) {
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	/* Parameter 1: res (type: PT_ERRNO)*/
+	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)0);
 
-	/* Parameter 2: fd1 (type: PT_FD)*/
+	/* Parameter 2: fd1 (type: PT_FD) */
 	evt_test->assert_numeric_param(2, (int64_t)fd[0]);
 
-	/* Parameter 3: fd2 (type: PT_FD)*/
+	/* Parameter 3: fd2 (type: PT_FD) */
 	evt_test->assert_numeric_param(3, (int64_t)fd[1]);
 
-	/* Parameter 4: source (type: PT_UINT64)*/
+	/* Parameter 4: source (type: PT_UINT64) */
 	/* Here we have a kernel pointer, we don't know the exact value. */
 	evt_test->assert_numeric_param(4, (uint64_t)0, NOT_EQUAL);
 
-	/* Parameter 5: peer (type: PT_UINT64)*/
+	/* Parameter 5: peer (type: PT_UINT64) */
 	/* Here we have a kernel pointer, we don't know the exact value. */
 	evt_test->assert_numeric_param(5, (uint64_t)0, NOT_EQUAL);
 
+	/* Parameter 6: domain (type: PT_ENUMFLAGS32) */
+	evt_test->assert_numeric_param(6, (uint32_t)PPM_AF_LOCAL);
+
+	/* Parameter 7: type (type: PT_UINT32) */
+	evt_test->assert_numeric_param(7, (uint32_t)type);
+
+	/* Parameter 8: proto (type: PT_UINT32) */
+	evt_test->assert_numeric_param(8, (uint32_t)protocol);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(5);
+	evt_test->assert_num_params_pushed(8);
 }
 
 TEST(SyscallExit, socketcall_socketpairX_failure) {
@@ -1359,7 +1518,7 @@ TEST(SyscallExit, socketcall_socketpairX_failure) {
 	int protocol = 0;
 	int32_t *fd = NULL;
 
-	unsigned long args[4] = {0};
+	unsigned long args[4]{};
 	args[0] = domain;
 	args[1] = type;
 	args[2] = protocol;
@@ -1400,9 +1559,18 @@ TEST(SyscallExit, socketcall_socketpairX_failure) {
 	/* Parameter 5: peer (type: PT_UINT64) */
 	evt_test->assert_numeric_param(5, (uint64_t)0);
 
+	/* Parameter 6: domain (type: PT_ENUMFLAGS32) */
+	evt_test->assert_numeric_param(6, (uint32_t)PPM_AF_LOCAL);
+
+	/* Parameter 7: type (type: PT_UINT32) */
+	evt_test->assert_numeric_param(7, (uint32_t)type);
+
+	/* Parameter 8: proto (type: PT_UINT32) */
+	evt_test->assert_numeric_param(8, (uint32_t)protocol);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(5);
+	evt_test->assert_num_params_pushed(8);
 }
 
 #endif
@@ -1435,7 +1603,7 @@ TEST(SyscallExit, socketcall_sendtoX_no_snaplen) {
 	char sent_data[NO_SNAPLEN_MESSAGE_LEN] = NO_SNAPLEN_MESSAGE;
 	uint32_t sendto_flags = 0;
 
-	unsigned long args[6] = {0};
+	unsigned long args[6]{};
 	args[0] = client_socket_fd;
 	args[1] = (unsigned long)sent_data;
 	args[2] = sizeof(sent_data);
@@ -1470,12 +1638,26 @@ TEST(SyscallExit, socketcall_sendtoX_no_snaplen) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)sent_bytes);
 
-	/* Parameter 2: data (type: PT_BYTEBUF)*/
+	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_bytebuf_param(2, NO_SNAPLEN_MESSAGE, sent_bytes);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)NO_SNAPLEN_MESSAGE_LEN);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_tuple_inet_param(5,
+	                                  PPM_AF_INET,
+	                                  IPV4_CLIENT,
+	                                  IPV4_SERVER,
+	                                  IPV4_PORT_CLIENT_STRING,
+	                                  IPV4_PORT_SERVER_STRING);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 
 /* Here we need to truncate our message since it is greater than `snaplen` */
@@ -1499,7 +1681,7 @@ TEST(SyscallExit, socketcall_sendtoX_snaplen) {
 	char sent_data[FULL_MESSAGE_LEN] = FULL_MESSAGE;
 	uint32_t sendto_flags = 0;
 
-	unsigned long args[6] = {0};
+	unsigned long args[6]{};
 	args[0] = client_socket_fd;
 	args[1] = (unsigned long)sent_data;
 	args[2] = sizeof(sent_data);
@@ -1534,12 +1716,26 @@ TEST(SyscallExit, socketcall_sendtoX_snaplen) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)sent_bytes);
 
-	/* Parameter 2: data (type: PT_BYTEBUF)*/
+	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_bytebuf_param(2, FULL_MESSAGE, DEFAULT_SNAPLEN);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)FULL_MESSAGE_LEN);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_tuple_inet_param(5,
+	                                  PPM_AF_INET,
+	                                  IPV4_CLIENT,
+	                                  IPV4_SERVER,
+	                                  IPV4_PORT_CLIENT_STRING,
+	                                  IPV4_PORT_SERVER_STRING);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 #endif
 
@@ -1557,7 +1753,7 @@ TEST(SyscallExit, socketcall_sendtoX_fail) {
 	sockaddr *dest_addr = NULL;
 	socklen_t addrlen = 0;
 
-	unsigned long args[6] = {0};
+	unsigned long args[6]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)sent_data;
 	args[2] = len;
@@ -1586,12 +1782,21 @@ TEST(SyscallExit, socketcall_sendtoX_fail) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)errno_value);
 
-	/* Parameter 2: data (type: PT_BYTEBUF)*/
+	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_bytebuf_param(2, sent_data, DEFAULT_SNAPLEN / 2);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)mock_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)len);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_empty_param(5);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 
 TEST(SyscallExit, socketcall_sendtoX_empty) {
@@ -1608,7 +1813,7 @@ TEST(SyscallExit, socketcall_sendtoX_empty) {
 	sockaddr *dest_addr = NULL;
 	socklen_t addrlen = 0;
 
-	unsigned long args[6] = {0};
+	unsigned long args[6]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)sent_data;
 	args[2] = len;
@@ -1637,12 +1842,21 @@ TEST(SyscallExit, socketcall_sendtoX_empty) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)errno_value);
 
-	/* Parameter 2: data (type: PT_BYTEBUF)*/
+	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_empty_param(2);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)mock_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)len);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_empty_param(5);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 
 #endif /* __NR_sendto */
@@ -1688,7 +1902,7 @@ TEST(SyscallExit, socketcall_sendmsgX_no_snaplen) {
 	send_msg.msg_iovlen = 2;
 	uint32_t sendmsg_flags = 0;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = client_socket_fd;
 	args[1] = (unsigned long)&send_msg;
 	args[2] = sendmsg_flags;
@@ -1720,12 +1934,26 @@ TEST(SyscallExit, socketcall_sendmsgX_no_snaplen) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)sent_bytes);
 
-	/* Parameter 2: data (type: PT_BYTEBUF)*/
+	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_bytebuf_param(2, NO_SNAPLEN_MESSAGE, sent_bytes);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)(FIRST_MESSAGE_LEN + SECOND_MESSAGE_LEN));
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_tuple_inet_param(5,
+	                                  PPM_AF_INET,
+	                                  IPV4_CLIENT,
+	                                  IPV4_SERVER,
+	                                  IPV4_PORT_CLIENT_STRING,
+	                                  IPV4_PORT_SERVER_STRING);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 
 /* Here we need to truncate our message since it is greater than `snaplen` */
@@ -1765,7 +1993,7 @@ TEST(SyscallExit, socketcall_sendmsgX_snaplen) {
 	send_msg.msg_iovlen = 3;
 	uint32_t sendmsg_flags = 0;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = client_socket_fd;
 	args[1] = (unsigned long)&send_msg;
 	args[2] = sendmsg_flags;
@@ -1797,12 +2025,28 @@ TEST(SyscallExit, socketcall_sendmsgX_snaplen) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)sent_bytes);
 
-	/* Parameter 2: data (type: PT_BYTEBUF)*/
+	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_bytebuf_param(2, FULL_MESSAGE, DEFAULT_SNAPLEN);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(
+	        4,
+	        (uint32_t)(FIRST_MESSAGE_LEN + SECOND_MESSAGE_LEN + THIRD_MESSAGE_LEN));
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_tuple_inet_param(5,
+	                                  PPM_AF_INET,
+	                                  IPV4_CLIENT,
+	                                  IPV4_SERVER,
+	                                  IPV4_PORT_CLIENT_STRING,
+	                                  IPV4_PORT_SERVER_STRING);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 #endif
 
@@ -1825,7 +2069,7 @@ TEST(SyscallExit, socketcall_sendmsgX_fail) {
 	send_msg.msg_iovlen = 1;
 	uint32_t sendmsg_flags = 0;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)&send_msg;
 	args[2] = sendmsg_flags;
@@ -1851,12 +2095,21 @@ TEST(SyscallExit, socketcall_sendmsgX_fail) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)errno_value);
 
-	/* Parameter 2: data (type: PT_BYTEBUF)*/
+	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_bytebuf_param(2, sent_data_1, DEFAULT_SNAPLEN / 2);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)mock_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)DEFAULT_SNAPLEN / 2);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_empty_param(5);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 
 TEST(SyscallExit, socketcall_sendmsgX_null_iovec) {
@@ -1874,7 +2127,7 @@ TEST(SyscallExit, socketcall_sendmsgX_null_iovec) {
 	send_msg.msg_iovlen = 3;
 	uint32_t sendmsg_flags = 0;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)&send_msg;
 	args[2] = sendmsg_flags;
@@ -1910,12 +2163,21 @@ TEST(SyscallExit, socketcall_sendmsgX_null_iovec) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)errno_value);
 
-	/* Parameter 2: data (type: PT_BYTEBUF)*/
+	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_empty_param(2);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)mock_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)0);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_empty_param(5);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 
 TEST(SyscallExit, socketcall_sendmsgX_null_msghdr) {
@@ -1929,7 +2191,7 @@ TEST(SyscallExit, socketcall_sendmsgX_null_msghdr) {
 	struct msghdr *send_msg = NULL;
 	uint32_t sendmsg_flags = 0;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)send_msg;
 	args[2] = sendmsg_flags;
@@ -1955,12 +2217,21 @@ TEST(SyscallExit, socketcall_sendmsgX_null_msghdr) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	evt_test->assert_numeric_param(1, (int64_t)errno_value);
 
-	/* Parameter 2: data (type: PT_BYTEBUF)*/
+	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_empty_param(2);
+
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)mock_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_empty_param(4);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_empty_param(5);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 
 #endif /* __NR_sendmsg */
@@ -2019,7 +2290,7 @@ TEST(SyscallExit, socketcall_recvmsgX_no_snaplen) {
 	recv_msg.msg_iovlen = 2;
 	uint32_t recvmsg_flags = 0;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = connected_socket_fd;
 	args[1] = (unsigned long)&recv_msg;
 	args[2] = recvmsg_flags;
@@ -2061,32 +2332,24 @@ TEST(SyscallExit, socketcall_recvmsgX_no_snaplen) {
 
 	/* Parameter 4: tuple (type: PT_SOCKTUPLE) */
 
-	if(evt_test->is_modern_bpf_engine()) {
-		/* The server performs a 'recvmsg` so the server is the final destination of the packet
-		 * while the client is the src. */
-		evt_test->assert_tuple_inet_param(4,
-		                                  PPM_AF_INET,
-		                                  IPV4_CLIENT,
-		                                  IPV4_SERVER,
-		                                  IPV4_PORT_CLIENT_STRING,
-		                                  IPV4_PORT_SERVER_STRING);
-	} else {
-		/// TODO: same as `recvfrom` the kernel code tries to get information from userspace structs
-		///  but these could be empty so this is not the correct way to retrieve information we have
-		///  to change it.
-		evt_test->assert_empty_param(4);
-		evt_test->assert_num_params_pushed(5);
-		GTEST_SKIP() << "[RECVMSG_X]: what we receive is correct but we need to reimplement it, "
-		                "see the code"
-		             << std::endl;
-	}
+	/* The server performs a 'recvmsg` so the server is the final destination of the packet
+	 * while the client is the src. */
+	evt_test->assert_tuple_inet_param(4,
+	                                  PPM_AF_INET,
+	                                  IPV4_CLIENT,
+	                                  IPV4_SERVER,
+	                                  IPV4_PORT_CLIENT_STRING,
+	                                  IPV4_PORT_SERVER_STRING);
 
 	/* Parameter 5: msg_control (type: PT_BYTEBUF) */
 	evt_test->assert_empty_param(5);
 
+	/* Parameter 6: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(6, (int64_t)connected_socket_fd);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(5);
+	evt_test->assert_num_params_pushed(6);
 }
 
 TEST(SyscallExit, socketcall_recvmsgX_snaplen) {
@@ -2137,7 +2400,7 @@ TEST(SyscallExit, socketcall_recvmsgX_snaplen) {
 	recv_msg.msg_iovlen = 2;
 	uint32_t recvmsg_flags = 0;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = connected_socket_fd;
 	args[1] = (unsigned long)&recv_msg;
 	args[2] = recvmsg_flags;
@@ -2177,33 +2440,25 @@ TEST(SyscallExit, socketcall_recvmsgX_snaplen) {
 	/* Parameter 3: data (type: PT_BYTEBUF) */
 	evt_test->assert_bytebuf_param(3, FULL_MESSAGE, DEFAULT_SNAPLEN);
 
-	if(evt_test->is_modern_bpf_engine()) {
-		/* Parameter 4: tuple (type: PT_SOCKTUPLE) */
-		/* The server performs a 'recvmsg` so the server is the final destination of the packet
-		 * while the client is the src. */
-		evt_test->assert_tuple_inet_param(4,
-		                                  PPM_AF_INET,
-		                                  IPV4_CLIENT,
-		                                  IPV4_SERVER,
-		                                  IPV4_PORT_CLIENT_STRING,
-		                                  IPV4_PORT_SERVER_STRING);
-	} else {
-		/// TODO: same as `recvfrom` the kernel code tries to get information from userspace structs
-		///  but these could be empty so this is not the correct way to retrieve information we have
-		///  to change it.
-		evt_test->assert_empty_param(4);
-		evt_test->assert_num_params_pushed(5);
-		GTEST_SKIP() << "[RECVMSG_X]: what we receive is correct but we need to reimplement it, "
-		                "see the code"
-		             << std::endl;
-	}
+	/* Parameter 4: tuple (type: PT_SOCKTUPLE) */
+	/* The server performs a 'recvmsg` so the server is the final destination of the packet
+	 * while the client is the src. */
+	evt_test->assert_tuple_inet_param(4,
+	                                  PPM_AF_INET,
+	                                  IPV4_CLIENT,
+	                                  IPV4_SERVER,
+	                                  IPV4_PORT_CLIENT_STRING,
+	                                  IPV4_PORT_SERVER_STRING);
 
 	/* Parameter 5: msg_control (type: PT_BYTEBUF) */
 	evt_test->assert_empty_param(5);
 
+	/* Parameter 6: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(6, (int64_t)connected_socket_fd);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(5);
+	evt_test->assert_num_params_pushed(6);
 }
 #endif
 
@@ -2218,7 +2473,7 @@ TEST(SyscallExit, socketcall_recvmsgX_fail) {
 	struct msghdr *msg = NULL;
 	int flags = 0;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)msg;
 	args[2] = flags;
@@ -2256,9 +2511,12 @@ TEST(SyscallExit, socketcall_recvmsgX_fail) {
 	/* Parameter 5: msg_control (type: PT_BYTEBUF) */
 	evt_test->assert_empty_param(5);
 
+	/* Parameter 6: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(6, (int64_t)mock_fd);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(5);
+	evt_test->assert_num_params_pushed(6);
 }
 
 #endif
@@ -2283,7 +2541,7 @@ TEST(SyscallExit, socketcall_getsockoptX_success) {
 	int32_t setsockopt_option_value = 1;
 	socklen_t setsockopt_option_len = sizeof(setsockopt_option_value);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = socketfd;
 	args[1] = SOL_SOCKET;
 	args[2] = SO_REUSEADDR;
@@ -2374,7 +2632,7 @@ TEST(SyscallExit, socketcall_getsockoptX_SO_RCVTIMEO) {
 	option_value.tv_usec = 10;
 	socklen_t option_len = sizeof(struct timeval);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -2438,7 +2696,7 @@ TEST(SyscallExit, socketcall_getsockoptX_SO_COOKIE) {
 	uint64_t option_value = 16;
 	socklen_t option_len = sizeof(option_value);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -2501,7 +2759,7 @@ TEST(SyscallExit, socketcall_getsockoptX_SO_PASSCRED) {
 	uint32_t option_value = 16;
 	socklen_t option_len = sizeof(option_value);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -2564,7 +2822,7 @@ TEST(SyscallExit, socketcall_getsockoptX_UNKNOWN_OPTION) {
 	uint32_t option_value = 16;
 	socklen_t option_len = sizeof(option_value);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -2627,7 +2885,7 @@ TEST(SyscallExit, socketcall_getsockoptX_SOL_UNKNOWN) {
 	uint32_t option_value = 16;
 	socklen_t option_len = sizeof(option_value);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -2690,7 +2948,7 @@ TEST(SyscallExit, socketcall_getsockoptX_ZERO_OPTLEN) {
 	uint32_t option_value = 0;
 	socklen_t option_len = 0;
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -2760,7 +3018,7 @@ TEST(SyscallExit, socketcall_setsockoptX_SO_ERROR) {
 	int32_t option_value = 14;
 	socklen_t option_len = sizeof(int32_t);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -2827,7 +3085,7 @@ TEST(SyscallExit, socketcall_setsockoptX_SO_RCVTIMEO) {
 	option_value.tv_usec = 10;
 	socklen_t option_len = sizeof(struct timeval);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -2891,7 +3149,7 @@ TEST(SyscallExit, socketcall_setsockoptX_SO_COOKIE) {
 	uint64_t option_value = 16;
 	socklen_t option_len = sizeof(option_value);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -2954,7 +3212,7 @@ TEST(SyscallExit, socketcall_setsockoptX_SO_PASSCRED) {
 	uint32_t option_value = 16;
 	socklen_t option_len = sizeof(option_value);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -3017,7 +3275,7 @@ TEST(SyscallExit, socketcall_setsockoptX_UNKNOWN_OPTION) {
 	uint32_t option_value = 16;
 	socklen_t option_len = sizeof(option_value);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -3080,7 +3338,7 @@ TEST(SyscallExit, socketcall_setsockoptX_SOL_UNKNOWN) {
 	uint32_t option_value = 16;
 	socklen_t option_len = sizeof(option_value);
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -3143,7 +3401,7 @@ TEST(SyscallExit, socketcall_setsockoptX_ZERO_OPTLEN) {
 	uint32_t option_value = 0;
 	socklen_t option_len = 0;
 
-	unsigned long args[5] = {0};
+	unsigned long args[5]{};
 	args[0] = mock_fd;
 	args[1] = level;
 	args[2] = option_name;
@@ -3209,7 +3467,7 @@ TEST(SyscallExit, socketcall_sendX) {
 	char buf[data_len] = "some-data";
 	int flags = 0;
 
-	unsigned long args[4] = {0};
+	unsigned long args[4]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)buf;
 	args[2] = data_len;
@@ -3238,9 +3496,18 @@ TEST(SyscallExit, socketcall_sendX) {
 	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_bytebuf_param(2, buf, DEFAULT_SNAPLEN);
 
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)mock_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)data_len);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_empty_param(5);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 #endif
 
@@ -3257,7 +3524,7 @@ TEST(SyscallExit, socketcall_recvX_fail) {
 	size_t mock_count = DEFAULT_SNAPLEN;
 	int flags = 0;
 
-	unsigned long args[4] = {0};
+	unsigned long args[4]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)mock_buf;
 	args[2] = mock_count;
@@ -3287,9 +3554,18 @@ TEST(SyscallExit, socketcall_recvX_fail) {
 	/* Parameter 2: data (type: PT_BYTEBUF) */
 	evt_test->assert_empty_param(2);
 
+	/* Parameter 3: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(3, (int64_t)mock_fd);
+
+	/* Parameter 4: size (type: PT_UINT32) */
+	evt_test->assert_numeric_param(4, (uint32_t)mock_count);
+
+	/* Parameter 5: tuple (type: PT_SOCKTUPLE) */
+	evt_test->assert_empty_param(5);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(2);
+	evt_test->assert_num_params_pushed(5);
 }
 #endif
 
@@ -3305,7 +3581,7 @@ TEST(SyscallExit, socketcall_getpeernameX) {
 	void *usockaddr = NULL;
 	int *usockaddr_len = NULL;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)usockaddr;
 	args[2] = (unsigned long)usockaddr_len;
@@ -3349,7 +3625,7 @@ TEST(SyscallExit, socketcall_getsocknameX) {
 	void *usockaddr = NULL;
 	int *usockaddr_len = NULL;
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = mock_fd;
 	args[1] = (unsigned long)usockaddr;
 	args[2] = (unsigned long)usockaddr_len;
@@ -3389,7 +3665,7 @@ TEST(SyscallExit, socketcall_wrong_code_socketcall_interesting) {
 
 	/*=============================== TRIGGER SYSCALL ===========================*/
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = 47;
 	args[1] = 0;
 	args[2] = 0;
@@ -3412,7 +3688,7 @@ TEST(SyscallExit, socketcall_wrong_code_socketcall_not_interesting) {
 
 	/*=============================== TRIGGER SYSCALL ===========================*/
 
-	unsigned long args[3] = {0};
+	unsigned long args[3]{};
 	args[0] = 47;
 	args[1] = 0;
 	args[2] = 0;
@@ -3464,15 +3740,18 @@ TEST(SyscallExit, socketcall_null_pointer) {
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	/* Parameter 1: ret (type: PT_FD)*/
-	/* Here we can obtain this param even with a null pointer
-	 * because this is the return value.
-	 */
+	/* Parameter 1: ret (type: PT_FD) */
 	evt_test->assert_numeric_param(1, (int64_t)errno_value);
+
+	/* Parameter 2: fd (type: PT_FD) */
+	evt_test->assert_numeric_param(2, (int64_t)0);
+
+	/* Parameter 3: how (type: PT_ENUMFLAGS8) */
+	evt_test->assert_numeric_param(3, (uint8_t)0);
 
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(1);
+	evt_test->assert_num_params_pushed(3);
 }
 
 TEST(SyscallExit, socketcall_null_pointer_and_wrong_code_socketcall_interesting) {

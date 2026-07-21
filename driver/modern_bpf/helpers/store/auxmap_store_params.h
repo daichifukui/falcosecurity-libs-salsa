@@ -121,7 +121,8 @@ static __always_inline void auxmap__finalize_event_header(struct auxiliary_map *
 static __always_inline void auxmap__submit_event(struct auxiliary_map *auxmap) {
 	struct ringbuf_map *rb = maps__get_ringbuf_map();
 	if(!rb) {
-		// this should never happen because we check it in sys_enter/sys_exit
+		/* This should never happen in tail-called exit programs because we check it in `sys_exit`
+		 * dispatcher. It can happen in TOCTOU mitigation programs. */
 		bpf_printk("FAILURE: unable to obtain the ring buffer");
 		return;
 	}
@@ -955,18 +956,9 @@ static __always_inline void auxmap__store_sockopt_param(struct auxiliary_map *au
 	push__param_len(auxmap->data, &auxmap->lengths_pos, total_size_to_push);
 }
 
-/**
- * @brief Store the size of a message extracted from an `iovec` struct array.
- * Please note: the size is an unsigned 32 bit value so
- * internally this helper use the `auxmap__store_u32_param()`
- *
- * @param auxmap pointer to the auxmap in which we are storing the param.
- * @param iov_pointer pointer to `iovec` struct array.
- * @param iov_cnt number of `iovec` structs to be read from userspace.
- */
-static __always_inline void auxmap__store_iovec_size_param(struct auxiliary_map *auxmap,
-                                                           unsigned long iov_pointer,
-                                                           unsigned long iov_cnt) {
+static __always_inline void auxmap__store_iovec_size_param_64(struct auxiliary_map *auxmap,
+                                                              unsigned long iov_pointer,
+                                                              unsigned long iov_cnt) {
 	/* We use the second part of our auxmap as a scratch space. */
 	uint32_t total_iovec_size = iov_cnt * bpf_core_type_size(struct iovec);
 	if(bpf_probe_read_user((void *)&auxmap->data[MAX_PARAM_SIZE],
@@ -987,6 +979,50 @@ static __always_inline void auxmap__store_iovec_size_param(struct auxiliary_map 
 		total_size_to_read += iovec[j].iov_len;
 	}
 	auxmap__store_u32_param(auxmap, total_size_to_read);
+}
+
+static __always_inline void auxmap__store_iovec_size_param_32(struct auxiliary_map *auxmap,
+                                                              unsigned long iov_pointer,
+                                                              unsigned long iov_cnt) {
+	/* We use the second part of our auxmap as a scratch space. */
+	uint32_t total_iovec_size = iov_cnt * bpf_core_type_size(struct compat_iovec);
+	if(bpf_probe_read_user((void *)&auxmap->data[MAX_PARAM_SIZE],
+	                       SAFE_ACCESS(total_iovec_size),
+	                       (void *)iov_pointer)) {
+		auxmap__store_u32_param(auxmap, 0);
+		return;
+	}
+
+	uint32_t total_size_to_read = 0;
+
+	/* Pointer to iovec structs */
+	const struct compat_iovec *iovec = (const struct compat_iovec *)&auxmap->data[MAX_PARAM_SIZE];
+	for(int j = 0; j < MAX_IOVCNT; j++) {
+		if(j == iov_cnt) {
+			break;
+		}
+		total_size_to_read += iovec[j].iov_len;
+	}
+	auxmap__store_u32_param(auxmap, total_size_to_read);
+}
+
+/**
+ * @brief Store the size of a message extracted from an `iovec` struct array.
+ * Please note: the size is an unsigned 32 bit value so
+ * internally this helper use the `auxmap__store_u32_param()`
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the param.
+ * @param iov_pointer pointer to `iovec` struct array.
+ * @param iov_cnt number of `iovec` structs to be read from userspace.
+ */
+static __always_inline void auxmap__store_iovec_size_param(struct auxiliary_map *auxmap,
+                                                           unsigned long iov_pointer,
+                                                           unsigned long iov_cnt) {
+	if(!bpf_in_ia32_syscall()) {
+		auxmap__store_iovec_size_param_64(auxmap, iov_pointer, iov_cnt);
+	} else {
+		auxmap__store_iovec_size_param_32(auxmap, iov_pointer, iov_cnt);
+	}
 }
 
 /**
@@ -1121,9 +1157,7 @@ static __always_inline void auxmap__store_msghdr_size_param(struct auxiliary_map
 	 * we return 0.
 	 */
 	struct user_msghdr msghdr = {0};
-	if(bpf_probe_read_user((void *)&msghdr,
-	                       bpf_core_type_size(struct user_msghdr),
-	                       (void *)msghdr_pointer)) {
+	if(extract__msghdr(&msghdr, msghdr_pointer)) {
 		auxmap__store_u32_param(auxmap, 0);
 		return;
 	}
@@ -1148,9 +1182,7 @@ static __always_inline struct user_msghdr auxmap__store_msghdr_data_param(
 	 * we return an empty param.
 	 */
 	struct user_msghdr msghdr = {0};
-	if(bpf_probe_read_user((void *)&msghdr,
-	                       bpf_core_type_size(struct user_msghdr),
-	                       (void *)msghdr_pointer)) {
+	if(extract__msghdr(&msghdr, msghdr_pointer)) {
 		/* in case of NULL msghdr we return an empty param */
 		push__param_len(auxmap->data, &auxmap->lengths_pos, 0);
 		return msghdr;
@@ -1296,7 +1328,12 @@ static __always_inline uint16_t store_cgroup_subsys(struct auxiliary_map *auxmap
 		}
 		path_components++;
 		BPF_CORE_READ_INTO(&cgroup_path_pointers[k], kn, name);
-		BPF_CORE_READ_INTO(&kn, kn, parent);
+		if(bpf_core_field_exists(kn->parent)) {
+			BPF_CORE_READ_INTO(&kn, kn, parent);
+		} else {
+			struct kernfs_node___v6_15 *kn_v6_15 = (void *)kn;
+			BPF_CORE_READ_INTO(&kn, kn_v6_15, __parent);
+		}
 	}
 
 	/* Reconstruct the path in reverse, using previously collected pointers.
@@ -1506,7 +1543,9 @@ static __always_inline void auxmap__store_fdlist_param(struct auxiliary_map *aux
 typedef struct {
 	bool only_port_range;
 	ppm_event_code evt_type;
-	long mmsg_index;
+	long mmsg_index;         // Only used by sendmmsg/recvmmsg to pass the current message index
+	unsigned long *mm_args;  // Only used by sendmmsg/recvmmsg to reduce stack size to avoid
+	                         // verifier issues
 } dynamic_snaplen_args;
 
 static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs,
@@ -1556,6 +1595,12 @@ static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs,
 	 */
 	unsigned long args[5] = {0};
 	struct sockaddr *sockaddr = NULL;
+	union {
+		struct compat_msghdr compat_mh;
+		struct user_msghdr mh;
+		struct compat_mmsghdr compat_mmh;
+		struct mmsghdr mmh;
+	} msg_mh = {};
 
 	switch(input_args->evt_type) {
 	case PPME_SOCKET_SENDTO_X:
@@ -1568,43 +1613,41 @@ static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs,
 	case PPME_SOCKET_SENDMSG_X: {
 		extract__network_args(args, 3, regs);
 		if(bpf_in_ia32_syscall()) {
-			struct compat_msghdr compat_mh = {};
-			if(likely(bpf_probe_read_user(&compat_mh,
+			if(likely(bpf_probe_read_user(&msg_mh.compat_mh,
 			                              bpf_core_type_size(struct compat_msghdr),
 			                              (void *)args[1]) == 0)) {
-				sockaddr = (struct sockaddr *)(unsigned long)(compat_mh.msg_name);
+				sockaddr = (struct sockaddr *)(unsigned long)(msg_mh.compat_mh.msg_name);
 			}
 			// in any case we break the switch.
 			break;
 		}
-
-		struct user_msghdr mh = {};
-		if(bpf_probe_read_user(&mh, bpf_core_type_size(struct user_msghdr), (void *)args[1]) == 0) {
-			sockaddr = (struct sockaddr *)mh.msg_name;
+		if(extract__msghdr(&msg_mh.mh, args[1]) == 0) {
+			sockaddr = (struct sockaddr *)msg_mh.mh.msg_name;
 		}
 	} break;
 
 	case PPME_SOCKET_RECVMMSG_X:
 	case PPME_SOCKET_SENDMMSG_X: {
-		extract__network_args(args, 3, regs);
+		// To avoid verifier stack size issues, sendmmsg and recvmmsg directly pass args
+		// in dynamic_snaplen_args.
+		// This also gives a small perf boost while using `bpf_loop` because we don't need
+		// to re-fetch first 3 syscall args at every iteration.
+		__builtin_memcpy(args, input_args->mm_args, 3 * sizeof(unsigned long));
 		if(bpf_in_ia32_syscall()) {
-			struct compat_mmsghdr compat_mmh = {};
 			struct compat_mmsghdr *mmh_ptr = (struct compat_mmsghdr *)args[1];
-			if(likely(bpf_probe_read_user(&compat_mmh,
+			if(likely(bpf_probe_read_user(&msg_mh.compat_mmh,
 			                              bpf_core_type_size(struct compat_mmsghdr),
 			                              (void *)(mmh_ptr + input_args->mmsg_index)) == 0)) {
-				sockaddr = (struct sockaddr *)(unsigned long)(compat_mmh.msg_hdr.msg_name);
+				sockaddr = (struct sockaddr *)(unsigned long)(msg_mh.compat_mmh.msg_hdr.msg_name);
 			}
 			// in any case we break the switch.
 			break;
 		}
-
-		struct mmsghdr mmh = {};
 		struct mmsghdr *mmh_ptr = (struct mmsghdr *)args[1];
-		if(bpf_probe_read_user(&mmh,
+		if(bpf_probe_read_user(&msg_mh.mmh,
 		                       bpf_core_type_size(struct mmsghdr),
 		                       (void *)(mmh_ptr + input_args->mmsg_index)) == 0) {
-			sockaddr = (struct sockaddr *)mmh.msg_hdr.msg_name;
+			sockaddr = (struct sockaddr *)msg_mh.mmh.msg_hdr.msg_name;
 		}
 	} break;
 
@@ -1642,16 +1685,20 @@ static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs,
 		port_remote = ntohs(port_remote);
 
 		if(port_remote == 0 && sockaddr != NULL) {
+			union {
+				struct sockaddr_in sockaddr_in;
+				struct sockaddr_in6 sockaddr_in6;
+			} saddr_in = {};
 			if(socket_family == AF_INET) {
-				struct sockaddr_in sockaddr_in = {};
-				bpf_probe_read_user(&sockaddr_in, bpf_core_type_size(struct sockaddr_in), sockaddr);
-				port_remote = ntohs(sockaddr_in.sin_port);
+				bpf_probe_read_user(&saddr_in.sockaddr_in,
+				                    bpf_core_type_size(struct sockaddr_in),
+				                    sockaddr);
+				port_remote = ntohs(saddr_in.sockaddr_in.sin_port);
 			} else {
-				struct sockaddr_in6 sockaddr_in6 = {};
-				bpf_probe_read_user(&sockaddr_in6,
+				bpf_probe_read_user(&saddr_in.sockaddr_in6,
 				                    bpf_core_type_size(struct sockaddr_in6),
 				                    sockaddr);
-				port_remote = ntohs(sockaddr_in6.sin6_port);
+				port_remote = ntohs(saddr_in.sockaddr_in6.sin6_port);
 			}
 		}
 	}

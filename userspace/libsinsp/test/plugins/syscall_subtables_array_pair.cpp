@@ -62,7 +62,7 @@ const char* plugin_get_parse_event_sources() {
 }
 
 uint16_t* plugin_get_parse_event_types(uint32_t* num_types, ss_plugin_t* s) {
-	static uint16_t types[] = {PPME_SYSCALL_OPEN_E};
+	static uint16_t types[] = {PPME_SYSCALL_OPEN_X};
 	*num_types = sizeof(types) / sizeof(uint16_t);
 	return &types[0];
 }
@@ -161,7 +161,7 @@ ss_plugin_rc plugin_parse_event(ss_plugin_t* s,
 	ss_plugin_state_data out;
 	ss_plugin_state_data data;
 
-	key.s64 = 0;
+	key.s64 = ev->evt->tid;
 	ss_plugin_table_entry_t* tinfo = in->table_reader_ext->get_table_entry(ps->thread_table, &key);
 	if(!tinfo) {
 		ps->lasterr = "can't get table entry";

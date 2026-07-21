@@ -136,8 +136,6 @@ const libsinsp::events::set<ppm_event_code> expected_sinsp_state_event_set = {
         PPME_SOCKET_SENDTO_X,
         PPME_SYSCALL_SETGID_E,
         PPME_SYSCALL_SETGID_X,
-        PPME_SYSCALL_SETPGID_E,
-        PPME_SYSCALL_SETPGID_X,
         PPME_SYSCALL_SETRESGID_E,
         PPME_SYSCALL_SETRESGID_X,
         PPME_SYSCALL_SETRESUID_E,
@@ -182,7 +180,6 @@ const libsinsp::events::set<ppm_event_code> expected_sinsp_state_event_set = {
         PPME_CPU_HOTPLUG_E,
         PPME_K8S_E,
         PPME_TRACER_E,
-        PPME_TRACER_X,
         PPME_MESOS_E,
         PPME_CONTAINER_JSON_E,
         PPME_NOTIFICATION_E,
@@ -232,14 +229,14 @@ const libsinsp::events::set<ppm_sc_code> expected_sinsp_state_sc_set = {
         PPM_SC_OPENAT,         PPM_SC_OPENAT2,      PPM_SC_PIPE,          PPM_SC_PIPE2,
         PPM_SC_PRLIMIT64,      PPM_SC_RECVFROM,     PPM_SC_RECVMSG,       PPM_SC_RECVMMSG,
         PPM_SC_GETSOCKOPT,     PPM_SC_SENDMSG,      PPM_SC_SENDMMSG,      PPM_SC_SENDTO,
-        PPM_SC_SETGID,         PPM_SC_SETGID32,     PPM_SC_SETPGID,       PPM_SC_SETRESGID,
+        PPM_SC_SETGID,         PPM_SC_SETGID32,     PPM_SC_SETRESGID,     PPM_SC_SETREGID,
         PPM_SC_SETRESGID32,    PPM_SC_SETRESUID,    PPM_SC_SETRESUID32,   PPM_SC_SETRLIMIT,
         PPM_SC_SETSID,         PPM_SC_SETUID,       PPM_SC_SETUID32,      PPM_SC_SHUTDOWN,
         PPM_SC_SIGNALFD,       PPM_SC_SIGNALFD4,    PPM_SC_SOCKET,        PPM_SC_SOCKETPAIR,
         PPM_SC_TIMERFD_CREATE, PPM_SC_UMOUNT,       PPM_SC_UMOUNT2,       PPM_SC_USERFAULTFD,
         PPM_SC_VFORK,          PPM_SC_EPOLL_CREATE, PPM_SC_EPOLL_CREATE1, PPM_SC_SCHED_PROCESS_EXIT,
         PPM_SC_PRCTL,          PPM_SC_MEMFD_CREATE, PPM_SC_PIDFD_OPEN,    PPM_SC_PIDFD_GETFD,
-        PPM_SC_SETREUID,       PPM_SC_SETREGID,
+        PPM_SC_SETREUID,
 };
 
 const libsinsp::events::set<ppm_event_code> expected_unknown_event_set = {
@@ -251,9 +248,10 @@ const libsinsp::events::set<ppm_event_code> expected_unknown_event_set = {
         PPME_PAGE_FAULT_X,    PPME_INFRASTRUCTURE_EVENT_X,
         PPME_NOTIFICATION_X,  PPME_CONTAINER_JSON_X,
         PPME_MESOS_X,         PPME_K8S_X,
-        PPME_CPU_HOTPLUG_X,   PPME_PROCINFO_X,
-        PPME_SIGNALDELIVER_X, PPME_CONTAINER_X,
-        PPME_ASYNCEVENT_X,
+        PPME_TRACER_X,        PPME_CPU_HOTPLUG_X,
+        PPME_PROCINFO_X,      PPME_SIGNALDELIVER_X,
+        PPME_CONTAINER_X,     PPME_ASYNCEVENT_X,
+        PPME_SCAPEVENT_X,
 };
 
 /// todo(@Andreagit97): here we miss static sets for io, proc, net groups
@@ -263,19 +261,22 @@ const libsinsp::events::set<ppm_event_code> expected_unknown_event_set = {
 /* Check the `info` API works correctly */
 TEST(ppm_sc_API, check_event_info) {
 	{
-		auto event_info_pointer = libsinsp::events::info(PPME_GENERIC_E);
+		const auto event_info_pointer = libsinsp::events::info(PPME_GENERIC_X);
 		ASSERT_STREQ(event_info_pointer->name, "syscall");
-		ASSERT_EQ(event_info_pointer->category, ppm_event_category(EC_OTHER | EC_SYSCALL));
-		ASSERT_EQ(event_info_pointer->flags, EF_NONE);
+		ASSERT_EQ(event_info_pointer->category,
+		          static_cast<ppm_event_category>(EC_OTHER | EC_SYSCALL));
+		ASSERT_EQ(event_info_pointer->flags, EF_CONVERTER_MANAGED);
 		ASSERT_EQ(event_info_pointer->nparams, 2);
 		ASSERT_STREQ(event_info_pointer->params[0].name, "ID");
+		ASSERT_STREQ(event_info_pointer->params[1].name, "nativeID");
 	}
 
 	{
-		auto event_info_pointer = libsinsp::events::info(PPME_SYSCALL_CLONE3_X);
+		const auto event_info_pointer = libsinsp::events::info(PPME_SYSCALL_CLONE3_X);
 		ASSERT_STREQ(event_info_pointer->name, "clone3");
-		ASSERT_EQ(event_info_pointer->category, ppm_event_category(EC_PROCESS | EC_SYSCALL));
-		ASSERT_EQ(event_info_pointer->flags, EF_MODIFIES_STATE);
+		ASSERT_EQ(event_info_pointer->category,
+		          static_cast<ppm_event_category>(EC_PROCESS | EC_SYSCALL));
+		ASSERT_EQ(event_info_pointer->flags, EF_MODIFIES_STATE | EF_CONVERTER_MANAGED);
 		ASSERT_EQ(event_info_pointer->nparams, 21);
 		ASSERT_STREQ(event_info_pointer->params[0].name, "res");
 	}
@@ -292,7 +293,7 @@ TEST(ppm_sc_API, check_generic_events) {
 /* Check the `is_skip_parse_reset_event` API works correctly */
 TEST(ppm_sc_API, check_skip_parse_reset_events) {
 	ASSERT_EQ(libsinsp::events::is_skip_parse_reset_event(ppm_event_code::PPME_PROCINFO_E), true);
-	ASSERT_EQ(libsinsp::events::is_skip_parse_reset_event(ppm_event_code::PPME_SYSCALL_GETDENTS_E),
+	ASSERT_EQ(libsinsp::events::is_skip_parse_reset_event(ppm_event_code::PPME_SYSCALL_GETDENTS_X),
 	          false);
 	ASSERT_EQ(libsinsp::events::is_skip_parse_reset_event(ppm_event_code::PPME_PLUGINEVENT_E),
 	          false);
@@ -349,7 +350,7 @@ TEST(ppm_sc_API, all_event_set) {
 	ASSERT_EQ(all_events.size(), PPM_EVENT_MAX);
 	for(int i = 0; i < PPM_EVENT_MAX; i++) {
 		ASSERT_TRUE(all_events.contains((ppm_event_code)i))
-		        << "\n- The event '" << scap_get_event_info_table()[i].name
+		        << "\n- The event '" << g_infotables.m_event_info[i].name
 		        << "' is not present inside the all event set" << std::endl;
 	}
 }
@@ -370,16 +371,29 @@ TEST(ppm_sc_API, all_event_names) {
 	        "NA2",         "NA3",        "NA4",         "NA5",         "NA6"};
 	ASSERT_NOT_CONTAINS(events_names, some_not_desired_names);
 
-	/* We count old version events to be sure about the final number of names we should expect */
-	int old_versions_events = 0;
+	/* We count old version event couples to be sure about the final number of names we should
+	 * expect. An event couple is considered old when both enter and exit events are marked as old
+	 * versions OR it is a special (i.e.: meta|tracepoint|plugin event couple) and the enter event
+	 * is marked as old. */
+	int old_version_event_couples = 0;
 	std::set<std::string> all_expected_events_names = {};
 
 	/* We skip `syscall` name associated with `GENERIC_E`/`GENERIC_X` */
 	for(int evt = 2; evt < PPM_EVENT_MAX; evt++) {
-		if(libsinsp::events::is_old_version_event((ppm_event_code)evt)) {
-			old_versions_events++;
+		all_expected_events_names.insert(g_infotables.m_event_info[evt].name);
+		if(!PPME_IS_ENTER(evt)) {
+			continue;
 		}
-		all_expected_events_names.insert(scap_get_event_info_table()[evt].name);
+		const auto enter_evt_code = static_cast<ppm_event_code>(evt);
+		const auto exit_evt_code = static_cast<ppm_event_code>(PPME_MAKE_EXIT(evt));
+		const auto is_enter_evt_old = libsinsp::events::is_old_version_event(enter_evt_code);
+		const auto is_exit_evt_old = libsinsp::events::is_old_version_event(exit_evt_code);
+		const auto is_enter_evt_special = libsinsp::events::is_metaevent(enter_evt_code) ||
+		                                  libsinsp::events::is_tracepoint_event(enter_evt_code) ||
+		                                  libsinsp::events::is_plugin_event(enter_evt_code);
+		if(is_enter_evt_old && (is_enter_evt_special || is_exit_evt_old)) {
+			old_version_event_couples++;
+		}
 	}
 
 	libsinsp::events::set<ppm_event_code> generic_events{PPME_GENERIC_E, PPME_GENERIC_X};
@@ -395,13 +409,15 @@ TEST(ppm_sc_API, all_event_names) {
 	/* To obtain the right size of the event names we need to divide by 2 the total number of
 	 * events. Events are almost all paired, and when they are not paired dividing by 2 we remove
 	 * the `NA` entries. Since we consider the `NA` a valid name we need to add it to the set, so
-	 * `+1` We don't want the name "syscall" associated with  `PPME_GENERIC_E` and `PPME_GENERIC_E`,
+	 * `+1`. We don't want the name "syscall" associated with `PPME_GENERIC_E` and `PPME_GENERIC_X`,
 	 * so `-1`. `-1` and not `-2` because we have already divided by 2. We need to remove all the
-	 * old version events because their names are just a replica of current events ones. `/2`
-	 * because we have already divided by 2. Finally we need to add the GENERIC names.
+	 * old version event couples, because their names are just a replica of current events ones. We
+	 * don't divide this number by two because it counts couples, not single events. Finally, we
+	 * need to add the GENERIC names and add `+3` to account for "k8s", "tracer" and "mesos", which
+	 * are not accounted in the "generic" part.
 	 */
 	ASSERT_EQ(events_names.size(),
-	          (PPM_EVENT_MAX / 2) + 1 - 1 - old_versions_events / 2 + GENERIC_SYSCALLS_NUM);
+	          (PPM_EVENT_MAX / 2) + 1 - 1 - old_version_event_couples + GENERIC_SYSCALLS_NUM + 3);
 }
 
 TEST(ppm_sc_API, sinsp_state_event_set) {
@@ -489,7 +505,7 @@ TEST(ppm_sc_API, event_empty_sets) {
 	ASSERT_TRUE(empty_sc_set.empty());
 	ASSERT_TRUE(empty_event_names.empty());
 
-	libsinsp::events::set<ppm_event_code> meta_event{PPME_CONTAINER_E};
+	libsinsp::events::set<ppm_event_code> meta_event{PPME_CONTAINER_JSON_2_E};
 	ASSERT_TRUE(libsinsp::events::event_set_to_sc_set(meta_event).empty());
 }
 
@@ -519,7 +535,7 @@ TEST(ppm_sc_API, AES_sc_set_AES) {
 		}
 
 		ASSERT_TRUE(partial_events.contains((ppm_event_code)i))
-		        << "\n- The event '" << scap_get_event_info_table()[i].name
+		        << "\n- The event '" << g_infotables.m_event_info[i].name
 		        << "' is not present inside the event set" << std::endl;
 	}
 	ASSERT_EQ(partial_events.size(), SYSCALL_EVENTS_NUM + TRACEPOINT_EVENTS_NUM);
@@ -528,7 +544,7 @@ TEST(ppm_sc_API, AES_sc_set_AES) {
 /* Information Enrichment */
 TEST(ppm_sc_API, SES_names_SES) {
 	const libsinsp::events::set<ppm_event_code> shared_events{PPME_GENERIC_E,
-	                                                          PPME_SYSCALL_CLONE_11_E,
+	                                                          PPME_SYSCALL_CLONE_11_X,
 	                                                          PPME_CONTAINER_JSON_2_E,
 	                                                          PPME_PLUGINEVENT_E,
 	                                                          PPME_SYSCALL_CLOSE_X,
@@ -576,7 +592,7 @@ TEST(ppm_sc_API, SES_names_SES) {
 /* Information Loss */
 TEST(ppm_sc_API, SES_sc_set_SES) {
 	const libsinsp::events::set<ppm_event_code> shared_events{PPME_GENERIC_E,
-	                                                          PPME_SYSCALL_CLONE_11_E,
+	                                                          PPME_SYSCALL_CLONE_11_X,
 	                                                          PPME_CONTAINER_JSON_2_X,
 	                                                          PPME_PLUGINEVENT_E,
 	                                                          PPME_SYSCALL_CLOSE_X,
@@ -617,7 +633,7 @@ TEST(ppm_sc_API, SES_sc_set_SES) {
 /* Information Enrichment */
 TEST(ppm_sc_API, NGES_names_NGES) {
 	/* This test is useful to assert that conversion without generics works well */
-	const libsinsp::events::set<ppm_event_code> not_generic_events{PPME_SYSCALL_CLONE_11_E,
+	const libsinsp::events::set<ppm_event_code> not_generic_events{PPME_SYSCALL_CLONE_11_X,
 	                                                               PPME_CONTAINER_JSON_2_E,
 	                                                               PPME_PLUGINEVENT_E,
 	                                                               PPME_SYSCALL_CLOSE_X};
@@ -647,7 +663,7 @@ TEST(ppm_sc_API, NGES_names_NGES) {
 
 /* Information Loss */
 TEST(ppm_sc_API, NGES_sc_set_NGES) {
-	const libsinsp::events::set<ppm_event_code> not_generic_events{PPME_SYSCALL_CLONE_11_E,
+	const libsinsp::events::set<ppm_event_code> not_generic_events{PPME_SYSCALL_CLONE_11_X,
 	                                                               PPME_CONTAINER_JSON_2_X,
 	                                                               PPME_PLUGINEVENT_E,
 	                                                               PPME_SYSCALL_CLOSE_X};
@@ -897,7 +913,7 @@ TEST(ppm_sc_API, ASS_event_set_ASS) {
 		}
 
 		ASSERT_TRUE(all_events.contains((ppm_event_code)i))
-		        << "\n- The event '" << scap_get_event_info_table()[i].name
+		        << "\n- The event '" << g_infotables.m_event_info[i].name
 		        << "' is not present inside the event set" << std::endl;
 	}
 	ASSERT_EQ(all_events.size(), SYSCALL_EVENTS_NUM + TRACEPOINT_EVENTS_NUM);
@@ -977,14 +993,12 @@ TEST(ppm_sc_API, SSN_sc_set_SSN) {
 	ASSERT_TRUE(sc_set.contains(PPM_SC_OPEN));
 	ASSERT_TRUE(sc_set.contains(PPM_SC_OPENAT));
 	ASSERT_TRUE(sc_set.contains(PPM_SC_ALARM));
-	ASSERT_TRUE(sc_set.contains(PPM_SC_UNKNOWN));
 	ASSERT_TRUE(sc_set.contains(PPM_SC_SCHED_PROCESS_EXIT));
-	ASSERT_EQ(sc_set.size(), 5);
+	ASSERT_EQ(sc_set.size(), 4);
 
 	std::unordered_set<std::string> expected_sc_names{"open",
 	                                                  "openat",
 	                                                  "alarm",
-	                                                  "unknown",
 	                                                  "sched_process_exit"};
 	auto sc_names_again = libsinsp::events::sc_set_to_sc_names(sc_set);
 	ASSERT_NAMES_EQ(expected_sc_names, sc_names_again);

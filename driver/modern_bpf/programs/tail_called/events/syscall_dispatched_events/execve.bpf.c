@@ -8,47 +8,20 @@
 
 #include <helpers/interfaces/variable_size_event.h>
 
-/*=============================== ENTER EVENT ===========================*/
-
-SEC("tp_btf/sys_enter")
-int BPF_PROG(execve_e, struct pt_regs *regs, long id) {
-	struct auxiliary_map *auxmap = auxmap__get();
-	if(!auxmap) {
-		return 0;
-	}
-	auxmap__preload_event_header(auxmap, PPME_SYSCALL_EXECVE_19_E);
-
-	/*=============================== COLLECT PARAMETERS  ===========================*/
-
-	/* Parameter 1: filename (type: PT_FSPATH) */
-	unsigned long filename_pointer = extract__syscall_argument(regs, 0);
-	auxmap__store_charbuf_param(auxmap, filename_pointer, MAX_PATH, USER);
-
-	/*=============================== COLLECT PARAMETERS  ===========================*/
-
-	auxmap__finalize_event_header(auxmap);
-
-	auxmap__submit_event(auxmap);
-	return 0;
-}
-
-/*=============================== ENTER EVENT ===========================*/
-
 /*=============================== EXIT EVENT ===========================*/
 
 SEC("tp_btf/sys_exit")
 int BPF_PROG(execve_x, struct pt_regs *regs, long ret) {
-/* On some recent kernels the execve/execveat issue is solved:
- * https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/?h=linux-5.15.y&id=42eede3ae05bbf32cb0d87940b466ec5a76aca3f
- * BTW we already catch the event with our `sched_process_exec` tracepoint, for this reason we don't
- * need also this instrumentation. Please note that we still need to catch the syscall failure for
- * this reason we check the `ret==0`.
- */
-#ifdef CAPTURE_SCHED_PROC_EXEC
+	/*
+	 * The only purpose of this program is to catch `execve` events in case of system call failure.
+	 * In case of system call success, `execve` events are caught by our tracepoint program on
+	 * `sched/sched_process_exec`. (see comment on `sched_p_exec` in
+	 * `driver/modern_bpf/programs/attached/events/sched_process_exec.bpf.c`). A successful `execve`
+	 * call is identified by `ret == 0`.
+	 */
 	if(ret == 0) {
 		return 0;
 	}
-#endif
 
 	struct auxiliary_map *auxmap = auxmap__get();
 	if(!auxmap) {
@@ -198,9 +171,9 @@ int BPF_PROG(t1_execve_x, struct pt_regs *regs, long ret) {
 	uint32_t tty = exctract__tty(task);
 	auxmap__store_u32_param(auxmap, (uint32_t)tty);
 
-	/* Parameter 18: pgid (type: PT_PID) */
-	pid_t pgid = extract__task_xid_vnr(task, PIDTYPE_PGID);
-	auxmap__store_s64_param(auxmap, (int64_t)pgid);
+	/* Parameter 18: vpgid (type: PT_PID) */
+	pid_t vpgid = extract__task_xid_vnr(task, PIDTYPE_PGID);
+	auxmap__store_s64_param(auxmap, (int64_t)vpgid);
 
 	/* Parameter 19: loginuid (type: PT_UID) */
 	uint32_t loginuid;
@@ -314,6 +287,10 @@ int BPF_PROG(t2_execve_x, struct pt_regs *regs, long ret) {
 	uint32_t egid;
 	extract__egid(task, &egid);
 	auxmap__store_u32_param(auxmap, egid);
+
+	/* Parameter 31: filename (type: PT_FSPATH) */
+	unsigned long filename_pointer = extract__syscall_argument(regs, 0);
+	auxmap__store_charbuf_param(auxmap, filename_pointer, MAX_PATH, USER);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 

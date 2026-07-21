@@ -31,17 +31,19 @@ using namespace std;
 class thread_state_test : public ::testing::Test {
 protected:
 	virtual void SetUp() {
+		const auto& threadinfo_factory = m_inspector.get_threadinfo_factory();
+		const auto& thread_manager = m_inspector.m_thread_manager;
 		// Each entry in the vector has a parent of the previous
 		// entry. The first entry has a parent of 1.
 		for(int64_t pid = 100, i = 0; i < m_max; pid++, i++) {
 			int64_t ppid = (i == 0 ? 1 : m_threads[i - 1]->m_tid);
-			std::unique_ptr<sinsp_threadinfo> thr = m_inspector.build_threadinfo();
+			std::unique_ptr<sinsp_threadinfo> thr = threadinfo_factory.create();
 			thr->init();
 			thr->m_tid = pid;
 			thr->m_ptid = ppid;
 
-			m_inspector.add_thread(std::move(thr));
-			sinsp_threadinfo* tinfo = m_inspector.get_thread_ref(pid).get();
+			thread_manager->add_thread(std::move(thr), false);
+			sinsp_threadinfo* tinfo = thread_manager->find_thread(pid, true).get();
 
 			m_threads.push_back(tinfo);
 		}
@@ -64,19 +66,21 @@ protected:
 		promise<bool> finished;
 		auto result = finished.get_future();
 
-		sinsp_threadinfo::visitor_func_t visitor = [](sinsp_threadinfo* tinfo) {
+		sinsp_thread_manager::visitor_func_t visitor = [](sinsp_threadinfo* tinfo) {
 			tinfo->m_lastevent_fd = 1;
 			return true;
 		};
 
 		thread runner = thread(
 		        [](promise<bool> finished,
+		           const std::shared_ptr<sinsp_thread_manager>& thread_manager,
 		           sinsp_threadinfo* tinfo,
-		           sinsp_threadinfo::visitor_func_t visitor) {
-			        tinfo->traverse_parent_state(visitor);
+		           sinsp_thread_manager::visitor_func_t visitor) {
+			        thread_manager->traverse_parent_state(*tinfo, visitor);
 			        finished.set_value(true);
 		        },
 		        std::move(finished),
+		        m_inspector.m_thread_manager,
 		        tinfo,
 		        visitor);
 

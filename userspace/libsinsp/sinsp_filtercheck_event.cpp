@@ -59,31 +59,31 @@ static inline bool str_match_start(std::string_view val, size_t len, const char*
 
 const filtercheck_field_info sinsp_filter_check_event_fields[] = {
         {PT_RELTIME,
-         EPF_NONE,
+         EPF_NONE | EPF_DEPRECATED,
          PF_DEC,
          "evt.latency",
          "Latency",
          "delta between an exit event and the correspondent enter event, in nanoseconds."},
         {PT_RELTIME,
-         EPF_NONE,
+         EPF_NONE | EPF_DEPRECATED,
          PF_DEC,
          "evt.latency.s",
          "Latency (s)",
          "integer part of the event latency delta."},
         {PT_RELTIME,
-         EPF_NONE,
+         EPF_NONE | EPF_DEPRECATED,
          PF_10_PADDED_DEC,
          "evt.latency.ns",
          "Latency (ns)",
          "fractional part of the event latency delta."},
         {PT_UINT64,
-         EPF_TABLE_ONLY,
+         EPF_TABLE_ONLY | EPF_DEPRECATED,
          PF_DEC,
          "evt.latency.quantized",
          "Quantized Latency",
          "10-base log of the delta between an exit event and the correspondent enter event."},
         {PT_CHARBUF,
-         EPF_NONE,
+         EPF_NONE | EPF_DEPRECATED,
          PF_NA,
          "evt.latency.human",
          "Human-Readable Latency",
@@ -114,7 +114,7 @@ const filtercheck_field_info sinsp_filter_check_event_fields[] = {
          "Output Time",
          "this depends on -t param, default is %evt.time ('h')."},
         {PT_CHARBUF,
-         EPF_NONE,
+         EPF_NONE | EPF_DEPRECATED,
          PF_DIR,
          "evt.dir",
          "Direction",
@@ -174,9 +174,7 @@ const filtercheck_field_info sinsp_filter_check_event_fields[] = {
          PF_NA,
          "evt.info",
          "Information",
-         "for most events, this field returns the same value as evt.args. However, for some events "
-         "(like writes to /dev/log) it provides higher level information coming from decoding the "
-         "arguments."},
+         "Currently, this field returns the same value as 'evt.args'."},
         {PT_BYTEBUF,
          EPF_NO_PTR_STABILITY,
          PF_NA,
@@ -242,7 +240,7 @@ const filtercheck_field_info sinsp_filter_check_event_fields[] = {
          "Is Wait",
          "'true' for events that make the thread wait, e.g. sleep(), select(), poll()."},
         {PT_RELTIME,
-         EPF_NONE,
+         EPF_NONE | EPF_DEPRECATED,
          PF_DEC,
          "evt.wait_latency",
          "Wait Latency",
@@ -660,29 +658,31 @@ void sinsp_filter_check_event::validate_filter_value(const char* str, uint32_t l
 uint8_t* sinsp_filter_check_event::extract_argraw(sinsp_evt* evt,
                                                   uint32_t* len,
                                                   const char* argname) {
-	auto pi = evt->get_param_by_name(argname);
-
-	if(pi != NULL) {
-		m_arginfo = pi->get_info();
-		m_customfield.m_type = m_arginfo->type;
-		m_customfield.m_print_format = m_arginfo->fmt;
-		*len = pi->m_len;
-		return (uint8_t*)pi->m_val;
-	} else {
-		return NULL;
+	const auto pi = evt->get_param_by_name(argname);
+	if(pi == nullptr) {
+		return nullptr;
 	}
+
+	m_arginfo = pi->get_info();
+	m_customfield.m_type = m_arginfo->type;
+	m_customfield.m_print_format = m_arginfo->fmt;
+	const auto [data, data_len] = pi->data_and_len_with_legacy_null_encoding();
+	*len = data_len;
+	// TODO(ekoops): remove const_cast once we update the signature to return a pointer to a
+	//   constant buffer.
+	return const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(data));
 }
 
 uint8_t* sinsp_filter_check_event::extract_abspath(sinsp_evt* evt, uint32_t* len) {
 	std::string spath;
 
-	if(evt->get_tinfo() == NULL) {
-		return NULL;
+	if(evt->get_tinfo() == nullptr) {
+		return nullptr;
 	}
 
 	uint16_t etype = evt->get_type();
 
-	const char *dirfdarg = NULL, *patharg = NULL;
+	const char *dirfdarg = nullptr, *patharg = nullptr;
 	if(etype == PPME_SYSCALL_RENAMEAT_X || etype == PPME_SYSCALL_RENAMEAT2_X) {
 		if(m_argid == 0 || m_argid == 1) {
 			dirfdarg = "olddirfd";
@@ -694,8 +694,7 @@ uint8_t* sinsp_filter_check_event::extract_abspath(sinsp_evt* evt, uint32_t* len
 	} else if(etype == PPME_SYSCALL_SYMLINKAT_X) {
 		dirfdarg = "linkdirfd";
 		patharg = "linkpath";
-	} else if(etype == PPME_SYSCALL_OPENAT_E || etype == PPME_SYSCALL_OPENAT_2_X ||
-	          etype == PPME_SYSCALL_OPENAT2_X) {
+	} else if(etype == PPME_SYSCALL_OPENAT_2_X || etype == PPME_SYSCALL_OPENAT2_X) {
 		dirfdarg = "dirfd";
 		patharg = "name";
 	} else if(etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X) {
@@ -716,7 +715,7 @@ uint8_t* sinsp_filter_check_event::extract_abspath(sinsp_evt* evt, uint32_t* len
 
 			RETURN_EXTRACT_STRING(m_strstorage);
 		}
-	} else if(etype == PPME_SYSCALL_LINKAT_E || etype == PPME_SYSCALL_LINKAT_2_X) {
+	} else if(etype == PPME_SYSCALL_LINKAT_2_X) {
 		if(m_argid == 0 || m_argid == 1) {
 			dirfdarg = "olddir";
 			patharg = "oldpath";
@@ -724,7 +723,7 @@ uint8_t* sinsp_filter_check_event::extract_abspath(sinsp_evt* evt, uint32_t* len
 			dirfdarg = "newdir";
 			patharg = "newpath";
 		}
-	} else if(etype == PPME_SYSCALL_UNLINKAT_E || etype == PPME_SYSCALL_UNLINKAT_2_X) {
+	} else if(etype == PPME_SYSCALL_UNLINKAT_2_X) {
 		dirfdarg = "dirfd";
 		patharg = "name";
 	} else if(etype == PPME_SYSCALL_MKDIRAT_X) {
@@ -739,7 +738,7 @@ uint8_t* sinsp_filter_check_event::extract_abspath(sinsp_evt* evt, uint32_t* len
 	}
 
 	if(!dirfdarg || !patharg) {
-		return 0;
+		return nullptr;
 	}
 
 	int dirfdargidx = -1, pathargidx = -1, idx = 0;
@@ -755,12 +754,18 @@ uint8_t* sinsp_filter_check_event::extract_abspath(sinsp_evt* evt, uint32_t* len
 	}
 
 	if((dirfdargidx < 0) || (pathargidx < 0)) {
-		return 0;
+		return nullptr;
 	}
 
-	int64_t dirfd = evt->get_param(dirfdargidx)->as<int64_t>();
+	// Make sure that the parameters are not empty.
+	const auto dirfd_param = evt->get_param(dirfdargidx);
+	const auto path_param = evt->get_param(pathargidx);
+	if(dirfd_param->empty() || path_param->empty()) {
+		return nullptr;
+	}
 
-	std::string_view path = evt->get_param(pathargidx)->as<std::string_view>();
+	const auto dirfd = dirfd_param->as<int64_t>();
+	const auto path = path_param->as<std::string_view>();
 
 	string sdir;
 
@@ -777,7 +782,7 @@ uint8_t* sinsp_filter_check_event::extract_abspath(sinsp_evt* evt, uint32_t* len
 	} else {
 		evt->set_fd_info(evt->get_tinfo()->get_fd(dirfd));
 
-		if(evt->get_fd_info() == NULL) {
+		if(evt->get_fd_info() == nullptr) {
 			ASSERT(false);
 			sdir = "<UNKNOWN>/";
 		} else {
@@ -851,85 +856,21 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
                                                   bool sanitize_strings) {
 	*len = 0;
 	switch(m_field_id) {
-	case TYPE_LATENCY: {
+	case TYPE_LATENCY:
+	case TYPE_LATENCY_S:
+	case TYPE_LATENCY_NS:
+	case TYPE_LATENCY_QUANTIZED:
+	case TYPE_WAIT_LATENCY: {
+		// Hardcoded value to 0 for now to avoid breaking changes.
+		// TODO(irozzo): get rid of this once the deprecated fields are removed.
 		m_val.u64 = 0;
-
-		if(evt->get_tinfo() != NULL) {
-			ppm_event_category ecat = evt->get_category();
-			if(ecat & EC_INTERNAL) {
-				return NULL;
-			}
-
-			m_val.u64 = evt->get_tinfo()->m_latency;
-		}
-
 		RETURN_EXTRACT_VAR(m_val.u64);
 	}
 	case TYPE_LATENCY_HUMAN: {
-		m_val.u64 = 0;
-
-		if(evt->get_tinfo() != NULL) {
-			ppm_event_category ecat = evt->get_category();
-			if(ecat & EC_INTERNAL) {
-				return NULL;
-			}
-
-			m_converter->set_val(PT_RELTIME,
-			                     EPF_NONE,
-			                     (uint8_t*)&evt->get_tinfo()->m_latency,
-			                     8,
-			                     0,
-			                     ppm_print_format::PF_DEC);
-
-			m_strstorage = m_converter->tostring_nice(NULL, 0, 1000000000);
-		}
-
+		// Hardcoded value to "0ns" for now to avoid breaking changes.
+		// TODO(irozzo): get rid of this once the deprecated fields are removed.
+		m_strstorage = "0ns";
 		RETURN_EXTRACT_STRING(m_strstorage);
-	}
-	case TYPE_LATENCY_S:
-	case TYPE_LATENCY_NS: {
-		m_val.u64 = 0;
-
-		if(evt->get_tinfo() != NULL) {
-			ppm_event_category ecat = evt->get_category();
-			if(ecat & EC_INTERNAL) {
-				return NULL;
-			}
-
-			uint64_t lat = evt->get_tinfo()->m_latency;
-
-			if(m_field_id == TYPE_LATENCY_S) {
-				m_val.u64 = lat / 1000000000;
-			} else {
-				m_val.u64 = lat % 1000000000;
-			}
-		}
-
-		RETURN_EXTRACT_VAR(m_val.u64);
-	}
-	case TYPE_LATENCY_QUANTIZED: {
-		if(evt->get_tinfo() != NULL) {
-			ppm_event_category ecat = evt->get_category();
-			if(ecat & EC_INTERNAL) {
-				return NULL;
-			}
-
-			uint64_t lat = evt->get_tinfo()->m_latency;
-			if(lat != 0) {
-				double llatency = log10((double)lat);
-
-				if(llatency > 11) {
-					llatency = 11;
-				}
-
-				m_val.u64 =
-				        (uint64_t)(llatency * m_inspector->get_quantization_interval() / 11) + 1;
-
-				RETURN_EXTRACT_VAR(m_val.u64);
-			}
-		}
-
-		return NULL;
 	}
 	case TYPE_DELTA:
 	case TYPE_DELTA_S:
@@ -979,17 +920,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			RETURN_EXTRACT_STRING(m_strstorage);
 
 		case 'd': {
-			if(evt->get_tinfo() != NULL) {
-				long long unsigned lat = evt->get_tinfo()->m_latency;
-
-				m_strstorage += to_string(lat / 1000000000);
-				m_strstorage += ".";
-				snprintf(timebuffer, sizeof(timebuffer), "%09llu", lat % 1000000000);
-				m_strstorage += string(timebuffer);
-			} else {
-				m_strstorage = "0.000000000";
-			}
-
+			m_strstorage = "0.000000000";
 			RETURN_EXTRACT_STRING(m_strstorage);
 		}
 
@@ -1021,36 +952,40 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			RETURN_EXTRACT_CSTR("<");
 		}
 	case TYPE_TYPE: {
-		uint8_t* evname;
-		uint16_t etype = evt->get_scap_evt()->type;
-
-		if(etype == PPME_GENERIC_E || etype == PPME_GENERIC_X) {
+		// TODO(ekoops): from each case, remove the following const_casts once the method signature
+		//   is updated to return a pointer to a const buffer.
+		char* evt_name;
+		switch(evt->get_scap_evt()->type) {
+		case PPME_GENERIC_X: {
 			uint16_t ppm_sc = evt->get_param(0)->as<uint16_t>();
-
-			// Only generic enter event has the nativeID as second param
-			if(m_inspector && m_inspector->is_capture() && ppm_sc == PPM_SC_UNKNOWN &&
-			   etype == PPME_GENERIC_E) {
-				// try to enforce a forward compatibility for syscalls added
-				// after a scap file was generated,
-				// by looking up using nativeID.
-				// Of course, this will only reliably work for
-				// same architecture scap capture->replay.
-				uint16_t nativeid = evt->get_param(1)->as<uint16_t>();
-				ppm_sc = scap_native_id_to_ppm_sc(nativeid);
+			// Try to enforce a forward compatibility for syscalls added after a scap file was
+			// generated, by looking up using nativeID. Of course, this will only reliably work for
+			// same architecture scap capture->replay.
+			// Old scap-files doesn't contain the generic nativeID params, so check its presence in
+			// capture mode.
+			if(const auto native_id_param = evt->get_param(1);
+			   m_inspector && m_inspector->is_capture() && ppm_sc == PPM_SC_UNKNOWN &&
+			   !native_id_param->empty()) {
+				const auto native_id = native_id_param->as<uint16_t>();
+				ppm_sc = scap_native_id_to_ppm_sc(native_id);
 			}
-			evname = (uint8_t*)scap_get_ppm_sc_name((ppm_sc_code)ppm_sc);
-		} else {
-			// note: for async events, the event name is encoded
-			// inside the event itself. In this case libsinsp's evt.type
-			// field acts as an alias of evt.asynctype.
-			if(etype == PPME_ASYNCEVENT_E) {
-				evname = (uint8_t*)evt->get_param(1)->m_val;
-			} else {
-				evname = (uint8_t*)evt->get_name();
-			}
+			evt_name = const_cast<char*>(scap_get_ppm_sc_name(static_cast<ppm_sc_code>(ppm_sc)));
+			break;
+		}
+		case PPME_ASYNCEVENT_E: {
+			// Note: for async events, the event name is encoded inside the event itself. In this
+			// case libsinsp's evt.type field acts as an alias of evt.asynctype.
+			const auto name_param = evt->get_param(1);
+			const auto [data, _] = name_param->data_and_len_with_legacy_null_encoding();
+			evt_name = const_cast<char*>(data);
+			break;
+		}
+		default: {
+			evt_name = const_cast<char*>(evt->get_name());
+		}
 		}
 
-		RETURN_EXTRACT_CSTR(evname);
+		RETURN_EXTRACT_CSTR(evt_name);
 	} break;
 	case TYPE_TYPE_IS: {
 		uint16_t etype = evt->get_scap_evt()->type;
@@ -1064,32 +999,34 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		RETURN_EXTRACT_VAR(m_val.u32);
 	} break;
 	case TYPE_SYSCALL_TYPE: {
-		uint8_t* evname;
-		ppm_event_code etype = (ppm_event_code)evt->get_scap_evt()->type;
+		const auto etype = static_cast<ppm_event_code>(evt->get_scap_evt()->type);
 		if(!libsinsp::events::is_syscall_event(etype)) {
-			return NULL;
+			return nullptr;
 		}
 
-		if(etype == PPME_GENERIC_E || etype == PPME_GENERIC_X) {
+		// TODO(ekoops): from each case, remove the following const_casts once the method signature
+		//   is updated to return a pointer to a const buffer.
+		char* evt_name;
+		if(etype == PPME_GENERIC_X) {
 			uint16_t ppm_sc = evt->get_param(0)->as<uint16_t>();
 
-			// Only generic enter event has the nativeID as second param
-			if(m_inspector && m_inspector->is_capture() && ppm_sc == PPM_SC_UNKNOWN &&
-			   etype == PPME_GENERIC_E) {
-				// try to enforce a forward compatibility for syscalls added
-				// after a scap file was generated,
-				// by looking up using nativeID.
-				// Of course, this will only reliably work for
-				// same architecture scap capture->replay.
-				uint16_t nativeid = evt->get_param(1)->as<uint16_t>();
-				ppm_sc = scap_native_id_to_ppm_sc(nativeid);
+			// Try to enforce a forward compatibility for syscalls added after a scap file was
+			// generated, by looking up using nativeID. Of course, this will only reliably work for
+			// same architecture scap capture->replay.
+			// Old scap-files doesn't contain the generic nativeID params, so check its presence in
+			// capture mode.
+			if(const auto native_id_param = evt->get_param(1);
+			   m_inspector && m_inspector->is_capture() && ppm_sc == PPM_SC_UNKNOWN &&
+			   !native_id_param->empty()) {
+				const auto native_id = native_id_param->as<uint16_t>();
+				ppm_sc = scap_native_id_to_ppm_sc(native_id);
 			}
-			evname = (uint8_t*)scap_get_ppm_sc_name((ppm_sc_code)ppm_sc);
+			evt_name = const_cast<char*>(scap_get_ppm_sc_name(static_cast<ppm_sc_code>(ppm_sc)));
 		} else {
-			evname = (uint8_t*)evt->get_name();
+			evt_name = const_cast<char*>(evt->get_name());
 		}
 
-		RETURN_EXTRACT_CSTR(evname);
+		RETURN_EXTRACT_CSTR(evt_name);
 	} break;
 	case TYPE_CATEGORY:
 		sinsp_evt::category cat;
@@ -1218,21 +1155,13 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		}
 	} break;
 	case TYPE_INFO: {
-		if(m_inspector->get_parser()->get_syslog_decoder().is_data_valid()) {
-			// syslog is actually the only info line we support up until now
-			m_strstorage = m_inspector->get_parser()->get_syslog_decoder().get_info_line();
-			RETURN_EXTRACT_STRING(m_strstorage);
-		}
+		// No info line support at the moment.
 	}
-		//
-		// NOTE: this falls through to TYPE_ARGSTR, and that's what we want!
-		//       Please don't add anything here!
-		//
+	// NOTE: this falls through to TYPE_ARGS, and that's what we want! Please don't add anything
+	// here!
 	case TYPE_ARGS: {
-		if(evt->get_type() == PPME_GENERIC_E || evt->get_type() == PPME_GENERIC_X) {
-			//
-			// Don't print the arguments for generic events: they have only internal use
-			//
+		if(evt->get_type() == PPME_GENERIC_X) {
+			// Don't print the arguments for generic events: they have only internal use.
 			RETURN_EXTRACT_CSTR("");
 		}
 
@@ -1360,22 +1289,6 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 	}
 
 		RETURN_EXTRACT_VAR(m_val.u32);
-	case TYPE_WAIT_LATENCY: {
-		ppm_event_flags eflags = evt->get_info_flags();
-		uint16_t etype = evt->get_scap_evt()->type;
-
-		if(eflags & (EF_WAITS) && PPME_IS_EXIT(etype)) {
-			if(evt->get_tinfo() != NULL) {
-				m_val.u64 = evt->get_tinfo()->m_latency;
-			} else {
-				m_val.u64 = 0;
-			}
-
-			RETURN_EXTRACT_VAR(m_val.u64);
-		} else {
-			return NULL;
-		}
-	}
 	case TYPE_ISSYSLOG: {
 		m_val.u32 = 0;
 
@@ -1405,11 +1318,10 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 				return extract_error_count(evt, len);
 			}
 		} else {
-			uint16_t etype = evt->get_type();
-
-			if(etype == PPME_SYSCALL_OPEN_X || etype == PPME_SYSCALL_CREAT_X ||
-			   etype == PPME_SYSCALL_OPENAT_X || etype == PPME_SYSCALL_OPENAT_2_X ||
-			   etype == PPME_SYSCALL_OPENAT2_X || etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X) {
+			if(const auto etype = evt->get_type();
+			   etype == PPME_SYSCALL_OPEN_X || etype == PPME_SYSCALL_CREAT_X ||
+			   etype == PPME_SYSCALL_OPENAT_2_X || etype == PPME_SYSCALL_OPENAT2_X ||
+			   etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X) {
 				return extract_error_count(evt, len);
 			}
 		}
@@ -1428,9 +1340,8 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		} else {
 			uint16_t etype = evt->get_type();
 
-			if(etype == PPME_SOCKET_ACCEPT_X || etype == PPME_SOCKET_ACCEPT_5_X ||
-			   etype == PPME_SOCKET_ACCEPT4_X || etype == PPME_SOCKET_ACCEPT4_5_X ||
-			   etype == PPME_SOCKET_ACCEPT4_6_X || etype == PPME_SOCKET_CONNECT_X) {
+			if(etype == PPME_SOCKET_ACCEPT_5_X || etype == PPME_SOCKET_ACCEPT4_6_X ||
+			   etype == PPME_SOCKET_CONNECT_X) {
 				return extract_error_count(evt, len);
 			}
 		}
@@ -1455,13 +1366,10 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 				return extract_error_count(evt, len);
 			}
 		} else {
-			uint16_t etype = evt->get_type();
-
-			if(!(etype == PPME_SYSCALL_OPEN_X || etype == PPME_SYSCALL_CREAT_X ||
-			     etype == PPME_SYSCALL_OPENAT_X || etype == PPME_SYSCALL_OPENAT_2_X ||
-			     etype == PPME_SYSCALL_OPENAT2_X || etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X ||
-			     etype == PPME_SOCKET_ACCEPT_X || etype == PPME_SOCKET_ACCEPT_5_X ||
-			     etype == PPME_SOCKET_ACCEPT4_X || etype == PPME_SOCKET_ACCEPT4_5_X ||
+			if(const auto etype = evt->get_type();
+			   !(etype == PPME_SYSCALL_OPEN_X || etype == PPME_SYSCALL_CREAT_X ||
+			     etype == PPME_SYSCALL_OPENAT_2_X || etype == PPME_SYSCALL_OPENAT2_X ||
+			     etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X || etype == PPME_SOCKET_ACCEPT_5_X ||
 			     etype == PPME_SOCKET_ACCEPT4_6_X || etype == PPME_SOCKET_CONNECT_X ||
 			     evt->get_category() == EC_MEMORY)) {
 				return extract_error_count(evt, len);
@@ -1575,14 +1483,16 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		// If any of the exec bits is on, we consider this an open+exec
 		uint32_t is_exec_mask = (PPM_S_IXUSR | PPM_S_IXGRP | PPM_S_IXOTH);
 
-		if(etype == PPME_SYSCALL_OPEN_X || etype == PPME_SYSCALL_OPENAT_E ||
-		   etype == PPME_SYSCALL_OPENAT_2_X || etype == PPME_SYSCALL_OPENAT2_X ||
-		   etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X) {
+		if(etype == PPME_SYSCALL_OPEN_X || etype == PPME_SYSCALL_OPENAT_2_X ||
+		   etype == PPME_SYSCALL_OPENAT2_X || etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X) {
 			bool is_new_version =
 			        etype == PPME_SYSCALL_OPENAT_2_X || etype == PPME_SYSCALL_OPENAT2_X;
-			// For both OPEN_X and OPENAT_E,
-			// flags is the 3rd argument.
-			uint32_t flags = evt->get_param(is_new_version ? 3 : 2)->as<uint32_t>();
+			// For both OPEN_X and PPME_SYSCALL_OPEN_BY_HANDLE_AT_X, flags is the 3rd argument.
+			uint32_t flags = 0;
+			if(const auto flags_param = evt->get_param(is_new_version ? 3 : 2);
+			   !flags_param->empty()) {
+				flags = flags_param->as<uint32_t>();
+			}
 
 			// PPM open flags use 0x11 for
 			// PPM_O_RDWR, so there's no need to
@@ -1614,8 +1524,11 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			/* `open_by_handle_at` exit event has no `mode` parameter. */
 			if(m_field_id == TYPE_ISOPEN_EXEC && (flags & (PPM_O_TMPFILE | PPM_O_CREAT) &&
 			                                      etype != PPME_SYSCALL_OPEN_BY_HANDLE_AT_X)) {
-				uint32_t mode_bits = evt->get_param(is_new_version ? 4 : 3)->as<uint32_t>();
-				m_val.u32 = (mode_bits & is_exec_mask) ? 1 : 0;
+				if(const auto mode_param = evt->get_param(is_new_version ? 4 : 3);
+				   !mode_param->empty()) {
+					uint32_t mode_bits = mode_param->as<uint32_t>();
+					m_val.u32 = (mode_bits & is_exec_mask) ? 1 : 0;
+				}
 			}
 		} else if((m_field_id == TYPE_ISOPEN_EXEC) && (etype == PPME_SYSCALL_CREAT_X)) {
 			uint32_t mode_bits = evt->get_param(2)->as<uint32_t>();
@@ -1700,7 +1613,7 @@ bool sinsp_filter_check_event::compare_nocache(sinsp_evt* evt) {
 		// class does not support multi-valued extraction
 		uint8_t* extracted_val = extract_single(evt, &len, sanitize_strings);
 
-		if(extracted_val == NULL) {
+		if(extracted_val == NULL || len == 0) {
 			return false;
 		}
 

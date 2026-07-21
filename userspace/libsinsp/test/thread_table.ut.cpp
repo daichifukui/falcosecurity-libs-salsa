@@ -69,7 +69,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_missing_init_in_proc) {
 	open_inspector();
 
 	/* Check the fake init thread info just created */
-	auto p1_t1_tinfo = m_inspector.get_thread_ref(p1_t1_tid, false).get();
+	auto p1_t1_tinfo = m_inspector.m_thread_manager->find_thread(p1_t1_tid, true).get();
 	ASSERT_TRUE(p1_t1_tinfo);
 	ASSERT_EQ(p1_t1_tinfo->m_ptid, 0);
 }
@@ -78,11 +78,11 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_check_init_process_creation) {
 	/* Right now we have only the init process here */
 	add_default_init_thread();
 	open_inspector();
-	sinsp_threadinfo* tinfo = m_inspector.get_thread_ref(INIT_TID, false, true).get();
+	sinsp_threadinfo* tinfo = m_inspector.m_thread_manager->find_thread(INIT_TID, true).get();
 	ASSERT_TRUE(tinfo);
 	ASSERT_TRUE(tinfo->is_main_thread());
 	ASSERT_EQ(tinfo->get_main_thread(), tinfo);
-	ASSERT_EQ(tinfo->get_parent_thread(), nullptr);
+	ASSERT_EQ(m_inspector.m_thread_manager->find_thread(tinfo->m_ptid, true), nullptr);
 	ASSERT_EQ(tinfo->m_tid, INIT_TID);
 	ASSERT_EQ(tinfo->m_pid, INIT_PID);
 	ASSERT_EQ(tinfo->m_ptid, INIT_PTID);
@@ -153,7 +153,10 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_create_thread_dependencies_after_proc_s
 
 	/* Here we fill the thread table */
 	open_inspector();
-	ASSERT_EQ(8, m_inspector.m_thread_manager->get_thread_count());
+
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
+	ASSERT_EQ(8, thread_manager->get_thread_count());
 
 	/* Children */
 	ASSERT_THREAD_CHILDREN(INIT_TID, 2, 2, p1_t1_tid, p1_t2_tid);
@@ -166,7 +169,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_create_thread_dependencies_after_proc_s
 	ASSERT_THREAD_GROUP_INFO(p2_t1_pid, 1, false, 1, 1, p2_t1_tid)
 	ASSERT_THREAD_GROUP_INFO(p3_t1_pid, 1, false, 1, 1, p3_t1_tid)
 
-	auto p1_t3_tinfo = m_inspector.get_thread_ref(p1_t3_tid, false).get();
+	auto p1_t3_tinfo = thread_manager->find_thread(p1_t3_tid, true).get();
 	ASSERT_TRUE(p1_t3_tinfo);
 	ASSERT_FALSE(p1_t3_tinfo->m_tginfo);
 	ASSERT_EQ(p1_t3_tinfo->m_ptid, -1);
@@ -192,9 +195,11 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_remove_inactive_threads) {
 	set_threadinfo_last_access_time(p2_t2_tid, 70);
 	set_threadinfo_last_access_time(p2_t3_tid, 70);
 
+	auto& thread_manager = m_inspector.m_thread_manager;
+
 	/* This should remove no one */
 	remove_inactive_threads(80, 20);
-	ASSERT_EQ(DEFAULT_TREE_NUM_PROCS, m_inspector.m_thread_manager->get_thread_count());
+	ASSERT_EQ(DEFAULT_TREE_NUM_PROCS, thread_manager->get_thread_count());
 
 	/* mark p2_t1 and p2_t3 to remove */
 	set_threadinfo_last_access_time(p2_t1_tid, 20);
@@ -204,7 +209,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_remove_inactive_threads) {
 	 * threads in that group while p2_t3 should be removed.
 	 */
 	remove_inactive_threads(80, 20);
-	ASSERT_EQ(DEFAULT_TREE_NUM_PROCS - 1, m_inspector.m_thread_manager->get_thread_count());
+	ASSERT_EQ(DEFAULT_TREE_NUM_PROCS - 1, thread_manager->get_thread_count());
 	ASSERT_THREAD_GROUP_INFO(p2_t1_pid, 1, false, 2, 2, p2_t1_tid, p2_t2_tid);
 
 	/* Calling PRCTL on an unknown thread should generate an invalid thread */
@@ -218,19 +223,19 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_remove_inactive_threads) {
 	                     "<NA>",
 	                     (int64_t)0);
 
-	auto unknown_tinfo = m_inspector.get_thread_ref(unknown_tid, false).get();
+	auto unknown_tinfo = thread_manager->find_thread(unknown_tid, true).get();
 	ASSERT_TRUE(unknown_tinfo);
 	ASSERT_FALSE(unknown_tinfo->m_tginfo);
 	ASSERT_EQ(unknown_tinfo->m_ptid, -1);
 
 	/* This call should remove only invalid threads */
 	remove_inactive_threads(80, 20);
-	ASSERT_EQ(DEFAULT_TREE_NUM_PROCS - 1, m_inspector.m_thread_manager->get_thread_count());
+	ASSERT_EQ(DEFAULT_TREE_NUM_PROCS - 1, thread_manager->get_thread_count());
 
 	/* successive remove call on `p2_t1` do nothing since it is a main thread */
-	m_inspector.remove_thread(p2_t1_tid);
-	m_inspector.remove_thread(p2_t1_tid);
-	ASSERT_EQ(DEFAULT_TREE_NUM_PROCS - 1, m_inspector.m_thread_manager->get_thread_count());
+	thread_manager->remove_thread(p2_t1_tid);
+	thread_manager->remove_thread(p2_t1_tid);
+	ASSERT_EQ(DEFAULT_TREE_NUM_PROCS - 1, thread_manager->get_thread_count());
 }
 
 TEST_F(sinsp_with_test_input, THRD_TABLE_traverse_default_tree) {
@@ -238,7 +243,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_traverse_default_tree) {
 	DEFAULT_TREE
 
 	std::vector<int64_t> traverse_parents;
-	sinsp_threadinfo::visitor_func_t visitor = [&traverse_parents](sinsp_threadinfo* pt) {
+	sinsp_thread_manager::visitor_func_t visitor = [&traverse_parents](sinsp_threadinfo* pt) {
 		/* we stop when we reach the init parent */
 		traverse_parents.push_back(pt->m_tid);
 		if(pt->m_tid == INIT_TID) {
@@ -247,22 +252,24 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_traverse_default_tree) {
 		return true;
 	};
 
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
 	/*=============================== p4_t1 traverse ===========================*/
 
-	sinsp_threadinfo* tinfo = m_inspector.get_thread_ref(p4_t1_tid, false, true).get();
+	sinsp_threadinfo* tinfo = thread_manager->find_thread(p4_t1_tid, true).get();
 	ASSERT_TRUE(tinfo);
 
 	std::vector<int64_t> expected_p4_traverse_parents = {p4_t1_ptid, p3_t1_ptid, p2_t1_ptid};
 
 	traverse_parents.clear();
-	tinfo->traverse_parent_state(visitor);
+	m_inspector.m_thread_manager->traverse_parent_state(*tinfo, visitor);
 	ASSERT_EQ(traverse_parents, expected_p4_traverse_parents);
 
 	/*=============================== p4_t1 traverse ===========================*/
 
 	/*=============================== p5_t2 traverse ===========================*/
 
-	tinfo = m_inspector.get_thread_ref(p5_t2_tid, false).get();
+	tinfo = thread_manager->find_thread(p5_t2_tid, true).get();
 	ASSERT_TRUE(tinfo);
 
 	std::vector<int64_t> expected_p5_traverse_parents = {p5_t2_ptid,
@@ -271,7 +278,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_traverse_default_tree) {
 	                                                     p2_t1_ptid};
 
 	traverse_parents.clear();
-	tinfo->traverse_parent_state(visitor);
+	m_inspector.m_thread_manager->traverse_parent_state(*tinfo, visitor);
 	ASSERT_EQ(traverse_parents, expected_p5_traverse_parents);
 
 	/*=============================== p5_t2 traverse ===========================*/
@@ -297,7 +304,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_traverse_default_tree) {
 	ASSERT_THREAD_CHILDREN(p4_t1_tid, 3, 1, p6_t1_tid)
 
 	/* Set p2_t1 group as reaper, emulate prctl */
-	auto tginfo = m_inspector.m_thread_manager->get_thread_group_info(p2_t1_pid).get();
+	auto tginfo = thread_manager->get_thread_group_info(p2_t1_pid).get();
 	tginfo->set_reaper(true);
 
 	ASSERT_THREAD_GROUP_INFO(p2_t1_pid, 3, true, 3, 3, p2_t1_tid, p2_t2_tid, p2_t3_tid)
@@ -323,13 +330,13 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_traverse_default_tree) {
 
 	/*=============================== p6_t1 traverse ===========================*/
 
-	tinfo = m_inspector.get_thread_ref(p6_t1_tid, false).get();
+	tinfo = thread_manager->find_thread(p6_t1_tid, true).get();
 	ASSERT_TRUE(tinfo);
 
 	std::vector<int64_t> expected_p6_traverse_parents = {p4_t1_tid, p2_t3_tid, INIT_TID};
 
 	traverse_parents.clear();
-	tinfo->traverse_parent_state(visitor);
+	m_inspector.m_thread_manager->traverse_parent_state(*tinfo, visitor);
 	ASSERT_EQ(traverse_parents, expected_p6_traverse_parents);
 
 	/*=============================== p6_t1 traverse ===========================*/
@@ -342,7 +349,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_remove_thread_group_main_thread_first) 
 	remove_thread(p5_t1_tid, 0);
 	ASSERT_THREAD_GROUP_INFO(p5_t1_pid, 1, false, 2, 2, p5_t1_tid, p5_t2_tid)
 
-	/* We remove the secondary thread and we should remove the whole group */
+	/* We remove the secondary thread, and we should remove the whole group */
 	remove_thread(p5_t2_tid, 0);
 
 	ASSERT_FALSE(m_inspector.m_thread_manager->get_thread_group_info(p5_t1_pid));
@@ -370,7 +377,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_manage_proc_exit_event_lost) {
 	/* Let's imagine we miss the exit event on p5_t2. At a certain point
 	 * we will try to remove it.
 	 */
-	m_inspector.remove_thread(p5_t2_tid);
+	m_inspector.m_thread_manager->remove_thread(p5_t2_tid);
 
 	/* Thanks to userspace logic p5_t1 should be the new reaper */
 	ASSERT_THREAD_GROUP_INFO(p5_t1_tid, 1, false, 2, 1);
@@ -388,14 +395,16 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_ignore_not_existent_reaper) {
 	int64_t unknonw_repaer_tid = 50000;
 	remove_thread(p2_t1_tid, unknonw_repaer_tid);
 
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
 	/* p2_t1 is not expired since it is a main thread and the reaper flag should not be set */
 	ASSERT_THREAD_GROUP_INFO(p2_t1_pid, 2, false, 3, 3);
-	auto p2_t1_tinfo = m_inspector.get_thread_ref(p2_t1_tid, false).get();
+	auto p2_t1_tinfo = thread_manager->find_thread(p2_t1_tid, true).get();
 	ASSERT_TRUE(p2_t1_tinfo);
 	ASSERT_EQ(p2_t1_tinfo->m_reaper_tid, p2_t2_tid);
 
 	/* During the process we create also an invalid thread with id `unknonw_repaer_tid` */
-	auto unknonw_repaer_tinfo = m_inspector.get_thread_ref(unknonw_repaer_tid, false).get();
+	auto unknonw_repaer_tinfo = thread_manager->find_thread(unknonw_repaer_tid, true).get();
 	ASSERT_TRUE(unknonw_repaer_tinfo);
 	ASSERT_TRUE(unknonw_repaer_tinfo->is_invalid());
 }
@@ -425,7 +434,8 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_reparenting_in_the_default_tree) {
 }
 
 TEST_F(sinsp_with_test_input, THRD_TABLE_max_table_size) {
-	m_inspector.m_thread_manager->set_max_thread_table_size(10000);
+	const auto& thread_manager = m_inspector.m_thread_manager;
+	thread_manager->set_max_thread_table_size(10000);
 
 	add_default_init_thread();
 	open_inspector();
@@ -437,8 +447,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_max_table_size) {
 	/* Here we want to check that creating a number of threads grater
 	 * than m_max_thread_table_size doesn't cause a crash.
 	 */
-	for(uint32_t i = 1; i < (m_inspector.m_thread_manager->get_max_thread_table_size() + 1000);
-	    i++) {
+	for(uint32_t i = 1; i < (thread_manager->get_max_thread_table_size() + 1000); i++) {
 		/* we change only the tid */
 		generate_clone_x_event(0, pid + i, pid, INIT_TID, PPM_CL_CLONE_THREAD);
 	}
@@ -447,7 +456,7 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_max_table_size) {
 	 * We already have `init` so the final size of the group will be
 	 * `m_max_thread_table_size -1`
 	 */
-	int64_t thread_group_size = m_inspector.m_thread_manager->get_max_thread_table_size() - 1;
+	const int64_t thread_group_size = thread_manager->get_max_thread_table_size() - 1;
 	ASSERT_THREAD_GROUP_INFO(pid, thread_group_size, false, thread_group_size, thread_group_size);
 }
 
@@ -498,10 +507,12 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_many_threads_in_a_group) {
 		remove_thread(pid + i, 0);
 	}
 
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
 	/* The thread group info should be removed */
-	ASSERT_FALSE(m_inspector.m_thread_manager->get_thread_group_info(20));
+	ASSERT_FALSE(thread_manager->get_thread_group_info(20));
 	/* We should have only init */
-	ASSERT_EQ(m_inspector.m_thread_manager->get_thread_count(), 1);
+	ASSERT_EQ(thread_manager->get_thread_count(), 1);
 }
 
 TEST_F(sinsp_with_test_input, THRD_TABLE_add_and_remove_many_threads_in_a_group) {
@@ -621,16 +632,18 @@ TEST_F(sinsp_with_test_input, THRD_TABLE_add_and_remove_many_children) {
 TEST_F(sinsp_with_test_input, THRD_TABLE_proc_apid_ppid) {
 	DEFAULT_TREE
 
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
 	// Thread p5_t1_ptid is generated by p4_t2_tid, which is a thread
 	// Retrieve it to check apid and ppid
-	auto p5_t1_info = m_inspector.get_thread_ref(p5_t1_tid, false).get();
+	auto p5_t1_info = thread_manager->find_thread(p5_t1_tid, true).get();
 	ASSERT_EQ(p5_t1_info->m_ptid, p4_t2_tid);
 
-	auto p4_t1_info = m_inspector.get_thread_ref(p4_t1_tid, false).get();
-	auto p5_t1_parent_info = p5_t1_info->get_ancestor_process();
+	auto p4_t1_info = thread_manager->find_thread(p4_t1_tid, true).get();
+	auto p5_t1_parent_info = m_inspector.m_thread_manager->get_ancestor_process(*p5_t1_info);
 	ASSERT_EQ(p4_t1_info->m_pid, p5_t1_parent_info->m_pid);
 
-	auto p3_t1_info = m_inspector.get_thread_ref(p3_t1_tid, false).get();
-	auto p5_t1_gparent_info = p5_t1_info->get_ancestor_process(2);
+	auto p3_t1_info = thread_manager->find_thread(p3_t1_tid, true).get();
+	auto p5_t1_gparent_info = m_inspector.m_thread_manager->get_ancestor_process(*p5_t1_info, 2);
 	ASSERT_EQ(p3_t1_info->m_pid, p5_t1_gparent_info->m_pid);
 }

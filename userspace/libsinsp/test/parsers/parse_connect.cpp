@@ -27,7 +27,8 @@ TEST_F(sinsp_with_test_input, CONNECT_parse_unix_socket) {
 	add_default_init_thread();
 	open_inspector();
 
-	auto evt = generate_socket_events(sinsp_test_input::socket_params(PPM_AF_UNIX, SOCK_STREAM));
+	auto evt =
+	        generate_socket_exit_event(sinsp_test_input::socket_params(PPM_AF_UNIX, SOCK_STREAM));
 
 	auto fdinfo = evt->get_fd_info();
 	ASSERT_TRUE(fdinfo);
@@ -40,7 +41,7 @@ TEST_F(sinsp_with_test_input, CONNECT_parse_unix_socket) {
 	ASSERT_EQ(fdinfo->m_name, "");
 
 	/* FDINFO associated with the thread */
-	auto init_tinfo = m_inspector.get_thread_ref(INIT_TID, false).get();
+	auto init_tinfo = m_inspector.m_thread_manager->find_thread(INIT_TID, true).get();
 	ASSERT_TRUE(init_tinfo);
 	fdinfo = init_tinfo->get_fd(sinsp_test_input::socket_params::default_fd);
 	ASSERT_TRUE(fdinfo);
@@ -51,15 +52,21 @@ TEST_F(sinsp_with_test_input, CONNECT_parse_unix_socket) {
 	ASSERT_EQ(fdinfo->m_name, "");
 
 	// We don't need the enter event!
+	const std::string sun_path{"/tmp/stream.sock"};
+	sockaddr_un server = test_utils::fill_sockaddr_un(sun_path.c_str());
+	std::vector<uint8_t> server_sockaddr =
+	        test_utils::pack_sockaddr(reinterpret_cast<sockaddr*>(&server));
 	std::vector<uint8_t> socktuple =
-	        test_utils::pack_unix_socktuple(0x9c758d0f, 0x9c758d0a, "/tmp/stream.sock");
-	evt = add_event_advance_ts(increasing_ts(),
-	                           INIT_TID,
-	                           PPME_SOCKET_CONNECT_X,
-	                           3,
-	                           (int64_t)0,
-	                           scap_const_sized_buffer{socktuple.data(), socktuple.size()},
-	                           sinsp_test_input::socket_params::default_fd);
+	        test_utils::pack_unix_socktuple(0x9c758d0f, 0x9c758d0a, sun_path.c_str());
+	evt = add_event_advance_ts(
+	        increasing_ts(),
+	        INIT_TID,
+	        PPME_SOCKET_CONNECT_X,
+	        4,
+	        (int64_t)0,
+	        scap_const_sized_buffer{socktuple.data(), socktuple.size()},
+	        sinsp_test_input::socket_params::default_fd,
+	        scap_const_sized_buffer{server_sockaddr.data(), server_sockaddr.size()});
 
 	/* FDINFO associated with the event */
 	fdinfo = evt->get_fd_info();

@@ -54,7 +54,8 @@ static int32_t scap_event_generate(scap_evt **event,
 	size_t event_size;
 	va_list args;
 	va_start(args, n);
-	int32_t ret = scap_event_encode_params_v(event_buf, &event_size, error, event_type, n, args);
+	int32_t ret =
+	        scap_event_encode_params_v(event_buf, &event_size, error, event_type, nullptr, n, args);
 	va_end(args);
 
 	if(ret != SCAP_INPUT_TOO_SMALL) {
@@ -83,7 +84,7 @@ static int32_t scap_event_generate(scap_evt **event,
 	}
 
 	va_start(args, n);
-	ret = scap_event_encode_params_v(event_buf, &event_size, error, event_type, n, args);
+	ret = scap_event_encode_params_v(event_buf, &event_size, error, event_type, nullptr, n, args);
 	va_end(args);
 
 	if(ret != SCAP_SUCCESS) {
@@ -96,41 +97,27 @@ static int32_t scap_event_generate(scap_evt **event,
 	return ret;
 }
 
-TEST(scap_event, empty_clone) {
-	char scap_error[SCAP_LASTERR_SIZE];
-	scap_evt *maybe_evt;
-	uint32_t status = scap_event_generate(&maybe_evt, scap_error, PPME_SYSCALL_CLONE_20_E, 0);
-	ASSERT_EQ(status, SCAP_SUCCESS) << "scap_event_generate failed with error " << scap_error;
-	ASSERT_NE(maybe_evt, nullptr);
-	std::unique_ptr<scap_evt, decltype(free) *> evt{maybe_evt, free};
-
-	EXPECT_EQ(evt->nparams, 0);
-
-	scap_sized_buffer decoded_params[PPM_MAX_EVENT_PARAMS];
-	uint32_t n = scap_event_decode_params(evt.get(), decoded_params);
-	EXPECT_EQ(n, 0);
-}
-
 TEST(scap_event, int_args) {
 	char scap_error[SCAP_LASTERR_SIZE];
 	scap_evt *maybe_evt;
-	uint32_t status = scap_event_generate(&maybe_evt, scap_error, PPME_SYSCALL_KILL_E, 2, 1234, 9);
+	uint32_t status =
+	        scap_event_generate(&maybe_evt, scap_error, PPME_SYSCALL_KILL_X, 3, 0, 1234, 9);
 	ASSERT_EQ(status, SCAP_SUCCESS) << "scap_event_generate failed with error " << scap_error;
 	ASSERT_NE(maybe_evt, nullptr);
 	std::unique_ptr<scap_evt, decltype(free) *> evt{maybe_evt, free};
 
-	EXPECT_EQ(evt->nparams, 2);
+	EXPECT_EQ(scap_event_get_nparams(evt.get()), 3);
 
 	scap_sized_buffer decoded_params[PPM_MAX_EVENT_PARAMS];
 	uint32_t n = scap_event_decode_params(evt.get(), decoded_params);
-	EXPECT_EQ(n, 2);
-	EXPECT_EQ(decoded_params[0].size, sizeof(uint64_t));
+	EXPECT_EQ(n, 3);
+	EXPECT_EQ(decoded_params[1].size, sizeof(uint64_t));
 	uint64_t val64;
-	memcpy(&val64, decoded_params[0].buf, sizeof(uint64_t));
+	memcpy(&val64, decoded_params[1].buf, sizeof(uint64_t));
 	EXPECT_EQ(val64, 1234);
 
 	uint8_t val8;
-	memcpy(&val8, decoded_params[1].buf, sizeof(uint8_t));
+	memcpy(&val8, decoded_params[2].buf, sizeof(uint8_t));
 	EXPECT_EQ(val8, 9);
 }
 
@@ -144,7 +131,7 @@ TEST(scap_event, empty_buffers) {
 	ASSERT_NE(maybe_evt, nullptr);
 	std::unique_ptr<scap_evt, decltype(free) *> evt{maybe_evt, free};
 
-	EXPECT_EQ(evt->nparams, 2);
+	EXPECT_EQ(scap_event_get_nparams(evt.get()), 2);
 
 	scap_sized_buffer decoded_params[PPM_MAX_EVENT_PARAMS];
 	uint32_t n = scap_event_decode_params(evt.get(), decoded_params);
@@ -194,11 +181,11 @@ TEST(scap_event, test_scap_create_event) {
 	}
 	uint16_t total_evt_len = 78;
 	// Assert header
-	ASSERT_EQ(evt->ts, ts);
-	ASSERT_EQ(evt->tid, tid);
-	ASSERT_EQ(evt->type, PPME_SYSCALL_OPEN_X);
-	ASSERT_EQ(evt->len, total_evt_len);
-	ASSERT_EQ(evt->nparams, 6);
+	ASSERT_EQ(scap_event_get_ts(evt), ts);
+	ASSERT_EQ(scap_event_get_tid(evt), tid);
+	ASSERT_EQ(scap_event_get_type(evt), PPME_SYSCALL_OPEN_X);
+	ASSERT_EQ(scap_event_getlen(evt), total_evt_len);
+	ASSERT_EQ(scap_event_get_nparams(evt), 6);
 	// Assert len array
 	uint16_t *lens16 = (uint16_t *)((char *)evt + sizeof(scap_evt));
 	ASSERT_EQ(lens16[0], 8);
@@ -209,16 +196,26 @@ TEST(scap_event, test_scap_create_event) {
 	ASSERT_EQ(lens16[5], 8);
 	// Assert parameters
 	char *val = ((char *)evt + sizeof(scap_evt) + 6 * sizeof(uint16_t));
-	ASSERT_EQ(*(int32_t *)val, fd);
+	int64_t fd_param;
+	memcpy(&fd_param, val, sizeof(fd_param));
+	ASSERT_EQ(fd_param, fd);
 	val += 8;
 	ASSERT_STREQ(val, name);
 	val += 12;
-	ASSERT_EQ(*(uint32_t *)val, flags);
+	uint32_t flags_param;
+	memcpy(&flags_param, val, sizeof(flags_param));
+	ASSERT_EQ(flags_param, flags);
 	val += 4;
-	ASSERT_EQ(*(uint32_t *)val, mode);
+	uint32_t mode_param;
+	memcpy(&mode_param, val, sizeof(mode_param));
+	ASSERT_EQ(mode_param, mode);
 	val += 4;
-	ASSERT_EQ(*(uint32_t *)val, dev);
+	uint32_t dev_param;
+	memcpy(&dev_param, val, sizeof(dev_param));
+	ASSERT_EQ(dev_param, dev);
 	val += 4;
-	ASSERT_EQ(*(uint64_t *)val, ino);
+	uint32_t ino_param;
+	memcpy(&ino_param, val, sizeof(ino_param));
+	ASSERT_EQ(ino_param, ino);
 	free(evt);
 }

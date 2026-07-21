@@ -83,7 +83,7 @@ TEST_F(sys_call_test, unix_client_server) {
 	// FILTER
 	//
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		sinsp_threadinfo* ti = evt->get_thread_info(false);
+		sinsp_threadinfo* ti = evt->get_thread_info();
 		if(ti) {
 			if(ti->get_comm() == "python3" && ti->m_args.size() >= 1) {
 				return ends_with(ti->m_args[0], "unix_client_server.py") ||
@@ -183,6 +183,10 @@ TEST_F(sys_call_test, unix_client_server) {
 			EXPECT_NE("0000000000000000", fdsrcstr);
 			EXPECT_NE("0000000000000000", fddststr);
 
+			if(evt->get_type() == PPME_SOCKET_ACCEPT4_6_X) {
+				EXPECT_EQ("0", evt->get_param_value_str("flags"));
+			}
+
 			callnum++;
 		}
 
@@ -192,16 +196,9 @@ TEST_F(sys_call_test, unix_client_server) {
 
 		//
 		// 32bit (and s390x) uses send() and recv(), while 64bit
-		// uses sendto() and recvfrom() and sets the address to NULL
+		// uses sendto() and recvfrom(). recvfrom() sets address to NULL.
 		//
-		if(evt->get_type() == PPME_SOCKET_SEND_E || evt->get_type() == PPME_SOCKET_RECV_E ||
-		   evt->get_type() == PPME_SOCKET_SENDTO_E || evt->get_type() == PPME_SOCKET_RECVFROM_E) {
-			if(((evt->get_type() == PPME_SOCKET_RECVFROM_X) ||
-			    (evt->get_type() == PPME_SOCKET_RECVFROM_X)) &&
-			   (evt->get_param_value_str("tuple") != "")) {
-				EXPECT_EQ("NULL", evt->get_param_value_str("tuple"));
-			}
-
+		if(evt->get_type() == PPME_SOCKET_SEND_X) {
 			std::string fdtuple = evt->get_param_value_str("fd");
 			std::string fdaddrs = fdtuple.substr(0, fdtuple.find(" "));
 			std::string fdfile = fdtuple.substr(fdtuple.find(" ") + 1);
@@ -216,10 +213,12 @@ TEST_F(sys_call_test, unix_client_server) {
 			EXPECT_NE("0", fddststr);
 
 			callnum++;
+		} else if(evt->get_type() == PPME_SOCKET_SENDTO_X) {
+			callnum++;
 		} else if((evt->get_type() == PPME_SOCKET_RECV_X) ||
 		          (evt->get_type() == PPME_SOCKET_RECVFROM_X)) {
 			if(evt->get_type() == PPME_SOCKET_RECVFROM_X) {
-				if(callnum == 5) {
+				if(callnum == 3) {
 					std::string tuple = evt->get_param_value_str("tuple");
 					std::string addrs = tuple.substr(0, tuple.find(" "));
 					std::string file = tuple.substr(tuple.find(" ") + 1);
@@ -253,5 +252,5 @@ TEST_F(sys_call_test, unix_client_server) {
 		                   libsinsp::events::sinsp_state_sc_set());
 	});
 	EXPECT_FALSE(first_connect_or_accept_seen);
-	EXPECT_EQ(8, callnum);
+	EXPECT_EQ(6, callnum);
 }

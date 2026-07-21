@@ -16,6 +16,7 @@ limitations under the License.
 */
 #include <cstdlib>
 #include <cstdio>
+#include <cinttypes>
 #include <iostream>
 #include <chrono>
 #ifndef _WIN32
@@ -27,9 +28,14 @@ limitations under the License.
 #include <functional>
 #include <memory>
 #include "util.h"
+
+#include <iomanip>
 #include <libsinsp/filter/ppm_codes.h>
+#include <libsinsp/state/table_registry.h>
 #include <unordered_set>
 #include <memory>
+#include <thread>
+#include <json/json.h>
 
 #ifndef _WIN32
 extern "C" {
@@ -41,6 +47,10 @@ extern "C" {
 #endif  // _WIN32
 
 using namespace std;
+
+#if __linux__
+#include "perftest.h"
+#endif  // __linux__
 
 // Functions used for dumping to stdout
 void raw_dump(sinsp&, sinsp_evt* ev);
@@ -55,12 +65,16 @@ static bool ppm_sc_modifies_state = false;
 static bool ppm_sc_repair_state = false;
 static bool ppm_sc_state_remove_io_sc = false;
 static bool enable_glogger = false;
+static bool perftest = false;
+static string table_mode = "";
 static string engine_string;
 static string filter_string = "";
 static string file_path = "";
 static string bpf_path = "";
 static string gvisor_config_path = "/etc/docker/runsc_falco_config.json";
 static unsigned long buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM;
+static uint16_t cpus_for_each_buffer = DEFAULT_CPU_FOR_EACH_BUFFER;
+static bool all_cpus = false;
 static uint64_t max_events = UINT64_MAX;
 static std::shared_ptr<sinsp_plugin> plugin;
 static std::string open_params;  // for source plugins, its open params
@@ -69,10 +83,212 @@ static std::shared_ptr<sinsp_filter_factory> filter_factory;
 
 sinsp_evt* get_event(sinsp& inspector, std::function<void(const std::string&)> handle_error);
 
-#define EVENT_HEADER                                                \
-	"%evt.num %evt.time cat=%evt.category container=%container.id " \
+const char* state_type_to_string(ss_plugin_state_type type) {
+	switch(type) {
+	case SS_PLUGIN_ST_INT8:
+		return "int8";
+	case SS_PLUGIN_ST_INT16:
+		return "int16";
+	case SS_PLUGIN_ST_INT32:
+		return "int32";
+	case SS_PLUGIN_ST_INT64:
+		return "int64";
+	case SS_PLUGIN_ST_UINT8:
+		return "uint8";
+	case SS_PLUGIN_ST_UINT16:
+		return "uint16";
+	case SS_PLUGIN_ST_UINT32:
+		return "uint32";
+	case SS_PLUGIN_ST_UINT64:
+		return "uint64";
+	case SS_PLUGIN_ST_STRING:
+		return "string";
+	case SS_PLUGIN_ST_TABLE:
+		return "table";
+	case SS_PLUGIN_ST_BOOL:
+		return "bool";
+	default:
+		return "unknown";
+	}
+}
+
+void print_all_tables(sinsp& inspector) {
+	auto& reg = inspector.get_table_registry();
+	const auto& tables = reg->tables();
+
+	std::cout << "Available tables (" << tables.size() << "):\n\n";
+	for(const auto& [table_name, table] : tables) {
+		std::cout << "Table: " << table_name << "\n";
+		std::cout << "  Key type: " << table->key_info().name() << std::endl;
+
+		// Create a temporary owner to call list_fields
+		libsinsp::state::sinsp_table_owner owner;
+		uint32_t nfields = 0;
+		const auto* fields = table->list_fields(&owner, &nfields);
+
+		std::cout << "  Fields (" << nfields << "):" << std::endl;
+		for(uint32_t i = 0; i < nfields; i++) {
+			const auto& field = fields[i];
+			std::cout << "    " << field.name
+			          << " (type: " << state_type_to_string(field.field_type)
+			          << ", read_only: " << (field.read_only ? "true" : "false") << ")"
+			          << std::endl;
+		}
+
+		std::cout << std::endl;
+	}
+}
+
+// Table iteration
+struct table_iteration_state {
+	const ss_plugin_table_fieldinfo* fields;
+	uint32_t nfields;
+	libsinsp::state::sinsp_table_owner* owner;
+	libsinsp::state::base_table* table;
+	std::vector<ss_plugin_table_field_t*>* field_accessors;
+	Json::Value* table_obj;
+	uint32_t n_items{0};
+};
+
+Json::Value serialize_table(const std::string& table_name, libsinsp::state::base_table* table);
+
+ss_plugin_bool table_iterate_entries(void* s, ss_plugin_table_entry_t* entry) {
+	auto* state = static_cast<table_iteration_state*>(s);
+
+	Json::Value entry_obj;
+
+	std::map<ss_plugin_state_type, std::function<void(Json::Value&, ss_plugin_state_data&)>>
+	        type_to_json_converter = {
+	                {SS_PLUGIN_ST_INT8,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = (int)field_data.s8;
+	                 }},
+	                {SS_PLUGIN_ST_INT16,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = field_data.s16;
+	                 }},
+	                {SS_PLUGIN_ST_INT32,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = field_data.s32;
+	                 }},
+	                {SS_PLUGIN_ST_INT64,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = (Json::Value::Int64)field_data.s64;
+	                 }},
+	                {SS_PLUGIN_ST_UINT8,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = (unsigned)field_data.u8;
+	                 }},
+	                {SS_PLUGIN_ST_UINT16,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = field_data.u16;
+	                 }},
+	                {SS_PLUGIN_ST_UINT32,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = field_data.u32;
+	                 }},
+	                {SS_PLUGIN_ST_UINT64,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = (Json::Value::UInt64)field_data.u64;
+	                 }},
+	                {SS_PLUGIN_ST_STRING,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = field_data.str ? field_data.str : "";
+	                 }},
+	                {SS_PLUGIN_ST_BOOL,
+	                 [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 field = field_data.b;
+	                 }},
+	                {SS_PLUGIN_ST_TABLE, [](Json::Value& field, ss_plugin_state_data& field_data) {
+		                 if(field_data.table != nullptr) {
+			                 libsinsp::state::table_input_adapter subtable(field_data.table);
+			                 field = serialize_table(subtable.name(),
+			                                         (libsinsp::state::base_table*)&subtable);
+		                 } else {
+			                 field = "<error: table is null>";
+		                 }
+	                 }}};
+
+	for(uint32_t i = 0; i < state->nfields; i++) {
+		auto& field = entry_obj[state->fields[i].name];
+		try {
+			ss_plugin_state_data field_data;
+			auto rc = state->table->read_entry_field(state->owner,
+			                                         entry,
+			                                         (*state->field_accessors)[i],
+			                                         &field_data);
+			if(rc == SS_PLUGIN_SUCCESS) {
+				auto field_type = state->fields[i].field_type;
+				if(auto it = type_to_json_converter.find(field_type);
+				   it != type_to_json_converter.end()) {
+					it->second(field, field_data);
+				} else {
+					std::string error{"<unsupported type: "};
+					error += state_type_to_string(field_type);
+					error += ">";
+					field = error;
+				}
+			} else {
+				field = "<error>";
+			}
+		} catch(const std::exception& e) {
+			std::string error{"<error: "};
+			error += e.what();
+			error += ">";
+			field = error;
+		}
+	}
+
+	(*state->table_obj)["entries"].append(entry_obj);
+	state->n_items++;
+	// We're recycling `-n` option here
+	return (state->n_items < max_events);
+}
+
+Json::Value serialize_table(const std::string& table_name, libsinsp::state::base_table* table) {
+	Json::Value table_obj;
+	table_obj["name"] = table_name;
+	table_obj["entries"] = Json::Value(Json::arrayValue);
+
+	// Create a temporary owner to call list_fields
+	libsinsp::state::sinsp_table_owner owner;
+	uint32_t nfields = 0;
+	const auto* fields = table->list_fields(&owner, &nfields);
+
+	std::vector<ss_plugin_table_field_t*> field_accessors;
+	for(uint32_t i = 0; i < nfields; i++) {
+		auto field_accessor = table->get_field(&owner, fields[i].name, fields[i].field_type);
+		field_accessors.push_back(field_accessor);
+	}
+
+	table_iteration_state state{fields, nfields, &owner, table, &field_accessors, &table_obj};
+	table->iterate_entries(&owner, &table_iterate_entries, &state);
+	return table_obj;
+}
+
+void print_table_entries(sinsp& inspector) {
+	auto& reg = inspector.get_table_registry();
+	const auto& tables = reg->tables();
+
+	Json::Value root;
+	Json::Value tables_array(Json::arrayValue);
+
+	for(const auto& [table_name, table] : tables) {
+		tables_array.append(serialize_table(table_name, table));
+	}
+
+	root["tables"] = tables_array;
+	Json::StreamWriterBuilder builder;
+	builder["indentation"] = "  ";
+	std::unique_ptr<Json::StreamWriter> writer(builder.newStreamWriter());
+	writer->write(root, &std::cout);
+	std::cout << std::endl;
+}
+
+#define EVENT_HEADER                        \
+	"%evt.num %evt.time cat=%evt.category " \
 	"proc=%proc.name(%proc.pid.%thread.tid) "
-#define EVENT_TRAILER "%evt.dir %evt.type %evt.args"
+#define EVENT_TRAILER "%evt.type %evt.args"
 
 #define EVENT_DEFAULTS EVENT_HEADER EVENT_TRAILER
 #define PROCESS_DEFAULTS \
@@ -80,8 +296,8 @@ sinsp_evt* get_event(sinsp& inspector, std::function<void(const std::string&)> h
 
 #define PLUGIN_DEFAULTS "%evt.num %evt.time [%evt.pluginname] %evt.plugininfo"
 
-#define JSON_PROCESS_DEFAULTS                                                                   \
-	"*%evt.num %evt.time %evt.category %container.id %proc.ppid %proc.pid %evt.type %proc.exe " \
+#define JSON_PROCESS_DEFAULTS                                                     \
+	"*%evt.num %evt.time %evt.category %proc.ppid %proc.pid %evt.type %proc.exe " \
 	"%proc.cmdline %evt.args"
 
 std::string default_output = EVENT_DEFAULTS;
@@ -108,13 +324,15 @@ Options:
   -f <filter>, --filter <filter>             Filter string for events (see https://falco.org/docs/rules/supported-fields/ for supported fields).
   -j, --json                                 Use JSON as the output format.
   -a, --all-threads                          Output information about all threads, not just the main one.
-  -b <path>, --bpf <path>                    BPF probe.
-  -m, --modern_bpf                           modern BPF probe.
+  -b <path>, --bpf <path>                    eBPF probe.
+  -m, --modern_bpf                           Modern eBPF probe.
   -k, --kmod                                 Kernel module
   -G <config_path>, --gvisor <config_path>   Gvisor engine
   -s <path>, --scap_file <path>              Scap file
-  -p <path>, --plugin <path>                 Plugin. Path can follow the pattern "filepath.so|init_cfg|open_params".
-  -d <dim>, --buffer_dim <dim>               Dimension in bytes that every per-CPU buffer will have.
+  -p <path>, --plugin <path>                 Plugin. Path can follow the pattern "filepath.so|init_cfg|open_params". Must come after the "-s" option when reading events from a file.
+  -d <dim>, --buffer_dim <dim>               Dimension in bytes that every buffer will have.
+  -c <num>, --cpus-for-each-buffer <num>     (modern eBPF probe only) Allocate a ring buffer every <num> CPU(s) (default: 1).
+  -A, --all-cpus                             (modern eBPF probe only) Allocate ring buffers for all available CPUs (default: allocate ring buffers for online CPU(s) only).
   -o <fields>, --output-fields <fields>      Output fields string (see <filter> for supported display fields) that overwrites default output fields for all events. * at the beginning prints JSON keys with null values, else no null fields are printed.
   -E, --exclude-users                        Don't create the user/group tables
   -n, --num-events                           Number of events to be retrieved (no limit by default)
@@ -123,6 +341,8 @@ Options:
   -q, --remove-io-sc-state                   Remove ppm sc codes belonging to `io_sc_set` from `sinsp_state_sc_set` sinsp state enforcement, defaults to false and only applies when choosing `-z` option, used for e2e testing of sinsp state.
   -g, --enable-glogger                       Enable libs g_logger, set to SEV_DEBUG. For a different severity adjust the test binary source and re-compile.
   -r, --raw                                  raw event ouput
+  -t, --perftest                             Run in performance test mode
+  -T, --tables                               -T or -Tbrief print tables descriptions. -Tlist print table entries, if -n is specified, print only the first n entries.
 )";
 	cout << usage << endl;
 }
@@ -139,33 +359,38 @@ static void select_engine(const char* select) {
 #ifndef _WIN32
 // Parse CLI options.
 void parse_CLI_options(sinsp& inspector, int argc, char** argv) {
-	static struct option long_options[] = {{"help", no_argument, 0, 'h'},
-	                                       {"filter", required_argument, 0, 'f'},
-	                                       {"json", no_argument, 0, 'j'},
-	                                       {"all-threads", no_argument, 0, 'a'},
-	                                       {"bpf", required_argument, 0, 'b'},
-	                                       {"modern_bpf", no_argument, 0, 'm'},
-	                                       {"kmod", no_argument, 0, 'k'},
-	                                       {"scap_file", required_argument, 0, 's'},
-	                                       {"plugin", required_argument, 0, 'p'},
-	                                       {"buffer_dim", required_argument, 0, 'd'},
-	                                       {"output-fields", required_argument, 0, 'o'},
-	                                       {"exclude-users", no_argument, 0, 'E'},
-	                                       {"num-events", required_argument, 0, 'n'},
-	                                       {"ppm-sc-modifies-state", no_argument, 0, 'z'},
-	                                       {"ppm-sc-repair-state", no_argument, 0, 'x'},
-	                                       {"remove-io-sc-state", no_argument, 0, 'q'},
-	                                       {"enable-glogger", no_argument, 0, 'g'},
-	                                       {"raw", no_argument, 0, 'r'},
-	                                       {"gvisor", optional_argument, 0, 'G'},
-	                                       {0, 0, 0, 0}};
+	static struct option long_options[] = {
+	        {"help", no_argument, nullptr, 'h'},
+	        {"filter", required_argument, nullptr, 'f'},
+	        {"json", no_argument, nullptr, 'j'},
+	        {"all-threads", no_argument, nullptr, 'a'},
+	        {"bpf", required_argument, nullptr, 'b'},
+	        {"modern_bpf", no_argument, nullptr, 'm'},
+	        {"kmod", no_argument, nullptr, 'k'},
+	        {"scap_file", required_argument, nullptr, 's'},
+	        {"plugin", required_argument, nullptr, 'p'},
+	        {"buffer_dim", required_argument, nullptr, 'd'},
+	        {"cpus-for-each-buffer", required_argument, nullptr, 'c'},
+	        {"all-cpus", no_argument, nullptr, 'A'},
+	        {"output-fields", required_argument, nullptr, 'o'},
+	        {"exclude-users", no_argument, nullptr, 'E'},
+	        {"num-events", required_argument, nullptr, 'n'},
+	        {"ppm-sc-modifies-state", no_argument, nullptr, 'z'},
+	        {"ppm-sc-repair-state", no_argument, nullptr, 'x'},
+	        {"remove-io-sc-state", no_argument, nullptr, 'q'},
+	        {"enable-glogger", no_argument, nullptr, 'g'},
+	        {"raw", no_argument, nullptr, 'r'},
+	        {"gvisor", optional_argument, nullptr, 'G'},
+	        {"perftest", no_argument, nullptr, 't'},
+	        {"tables", optional_argument, nullptr, 'T'},
+	        {nullptr, 0, nullptr, 0}};
 
 	bool format_set = false;
 	int op;
 	int long_index = 0;
 	while((op = getopt_long(argc,
 	                        argv,
-	                        "hf:jab:mks:p:d:o:En:zxqgrG::",
+	                        "hf:jab:mks:p:d:c:Ao:En:zxqgrtT::G::",
 	                        long_options,
 	                        &long_index)) != -1) {
 		switch(op) {
@@ -228,7 +453,9 @@ void parse_CLI_options(sinsp& inspector, int argc, char** argv) {
 				exit(EXIT_FAILURE);
 			}
 			if(plugin->caps() & CAP_SOURCING) {
-				select_engine(SOURCE_PLUGIN_ENGINE);
+				if(engine_string != SAVEFILE_ENGINE) {
+					select_engine(SOURCE_PLUGIN_ENGINE);
+				}
 				filter_list->add_filter_check(inspector.new_generic_filtercheck());
 			}
 			if(plugin->caps() & CAP_EXTRACTION) {
@@ -237,7 +464,20 @@ void parse_CLI_options(sinsp& inspector, int argc, char** argv) {
 			break;
 		}
 		case 'd':
-			buffer_bytes_dim = strtoul(optarg, NULL, 10);
+			buffer_bytes_dim = strtoul(optarg, nullptr, 10);
+			break;
+		case 'c': {
+			const auto value = strtoul(optarg, nullptr, 10);
+			if(value > UINT16_MAX) {
+				std::cerr << "The number of CPUs for each ring buffer cannot be greater than "
+				          << UINT16_MAX << std::endl;
+				exit(EXIT_FAILURE);
+			}
+			cpus_for_each_buffer = static_cast<uint16_t>(value);
+			break;
+		}
+		case 'A':
+			all_cpus = true;
 			break;
 		case 'o':
 			default_output = optarg;
@@ -266,6 +506,18 @@ void parse_CLI_options(sinsp& inspector, int argc, char** argv) {
 			break;
 		case 'r':
 			dump = raw_dump;
+			break;
+		case 't':
+			perftest = true;
+			break;
+		case 'T':
+			table_mode = optarg ? optarg : "brief";
+			if(table_mode != "brief" && table_mode != "list") {
+				std::cerr << "Invalid table mode: " << table_mode << ". Use 'brief' or 'list'."
+				          << std::endl;
+				exit(EXIT_FAILURE);
+			}
+			break;
 		default:
 			break;
 		}
@@ -296,7 +548,8 @@ void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_
 		ppm_sc = libsinsp::events::sinsp_repair_state_sc_set(events_sc_codes);
 		if(!ppm_sc.empty()) {
 			auto events_sc_names = libsinsp::events::sc_set_to_sc_names(ppm_sc);
-			printf("-- Activated (%ld) ppm sc names in kernel using `sinsp_repair_state_sc_set` "
+			printf("-- Activated (%" PRIu64
+			       ") ppm sc names in kernel using `sinsp_repair_state_sc_set` "
 			       "enforcement: %s\n",
 			       events_sc_names.size(),
 			       concat_set_in_order(events_sc_names).c_str());
@@ -313,7 +566,8 @@ void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_
 		ppm_sc = ppm_sc.merge(events_sc_codes);
 		if(!ppm_sc.empty()) {
 			auto events_sc_names = libsinsp::events::sc_set_to_sc_names(ppm_sc);
-			printf("-- Activated (%ld) ppm sc names in kernel using `sinsp_state_sc_set` "
+			printf("-- Activated (%" PRIu64
+			       ") ppm sc names in kernel using `sinsp_state_sc_set` "
 			       "enforcement: %s\n",
 			       events_sc_names.size(),
 			       concat_set_in_order(events_sc_names).c_str());
@@ -351,7 +605,7 @@ void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_
 #endif
 #ifdef HAS_ENGINE_MODERN_BPF
 	else if(!engine_string.compare(MODERN_BPF_ENGINE)) {
-		inspector.open_modern_bpf(buffer_bytes_dim, DEFAULT_CPU_FOR_EACH_BUFFER, true, ppm_sc);
+		inspector.open_modern_bpf(buffer_bytes_dim, cpus_for_each_buffer, !all_cpus, ppm_sc);
 	}
 #endif
 #ifdef HAS_ENGINE_SOURCE_PLUGIN
@@ -391,7 +645,7 @@ static bool insert_module() {
 		return true;
 
 	char* driver_path = getenv("KERNEL_MODULE");
-	if(driver_path == NULL || *driver_path == '\0') {
+	if(driver_path == nullptr || *driver_path == '\0') {
 		// We don't have a path set, assuming the kernel module is already there
 		return true;
 	}
@@ -421,11 +675,39 @@ error:
 }
 #endif  // __linux__
 
+static std::string format_suggested_field(const filtercheck_field_info* info) {
+	std::ostringstream out;
+
+	// Replace "foo.bar" with "foo_bar"
+	auto name = info->m_name;
+	std::replace(name.begin(), name.end(), '.', '_');
+
+	// foo_bar=%foo.bar
+	out << name << "=%" << info->m_name;
+	return out.str();
+}
+
+static void print_perftest_table_header() {
+	std::cout << std::setw(14) << "Events (num)" << std::setw(24) << "Throughput (events/ms)"
+	          << std::setw(10) << "CPU (%)" << std::setw(14) << "VmSize (MiB)" << std::setw(14)
+	          << "VmRSS (MiB)" << '\n';
+}
+
+static void print_perftest_table_data(const uint64_t num_events_diff,
+                                      const long double curr_throughput,
+                                      const int cpu_usage,
+                                      const double curr_vm_size_in_mebibytes,
+                                      const double curr_vm_rss_in_mebibytes) {
+	std::cout << std::setw(14) << (num_events_diff) << std::setw(24) << curr_throughput
+	          << std::setw(10) << cpu_usage << std::setw(14) << curr_vm_size_in_mebibytes
+	          << std::setw(14) << curr_vm_rss_in_mebibytes << '\r' << std::flush;
+}
+
 //
 // Sample filters:
 //   "evt.category=process or evt.category=net"
-//   "evt.dir=< and (evt.category=net or (evt.type=execveat or evt.type=execve or evt.type=clone or
-//   evt.type=fork or evt.type=vfork))"
+//   "evt.category=net or (evt.type=execveat or evt.type=execve or evt.type=clone or evt.type=fork
+//   or evt.type=vfork)"
 //
 int main(int argc, char** argv) {
 	sinsp inspector;
@@ -473,12 +755,36 @@ int main(int argc, char** argv) {
 	auto events_sc_codes = extract_filter_sc_codes(inspector);
 	if(!events_sc_codes.empty()) {
 		auto events_sc_names = libsinsp::events::sc_set_to_sc_names(events_sc_codes);
-		printf("-- Filter AST (%ld) ppm sc names: %s\n",
+		printf("-- Filter AST (%" PRIu64 ") ppm sc names: %s\n",
 		       events_sc_codes.size(),
 		       concat_set_in_order(events_sc_names).c_str());
 	}
 
+	std::vector<const filter_check_info*> fields;
+	filter_list->get_all_fields(fields);
+	for(const auto& fld : fields) {
+		for(int i = 0; i < fld->m_nfields; i++) {
+			const auto fldinfo = fld->m_fields[i];
+			if(fldinfo.is_format_suggested()) {
+				auto fmt = format_suggested_field(&fldinfo);
+				default_output += " " + fmt;
+				process_output += " " + fmt;
+				net_output += " " + fmt;
+				plugin_output += " " + fmt;
+			}
+		}
+	}
+
 	open_engine(inspector, events_sc_codes);
+
+	if(table_mode == "brief") {
+		print_all_tables(inspector);
+		return 0;
+	}
+	if(table_mode == "list") {
+		print_table_entries(inspector);
+		return 0;
+	}
 
 	std::cout << "-- Start capture" << std::endl;
 
@@ -494,16 +800,91 @@ int main(int argc, char** argv) {
 	        std::make_unique<sinsp_evt_formatter>(&inspector, plugin_output, *filter_list.get());
 
 	std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
-	uint64_t num_events = 0;
-	while(!g_interrupted && num_events < max_events) {
+	uint64_t curr_num_events = 0, last_num_events = 0;
+	uint64_t last_ts_ns = 0;
+	uint64_t cpu_total = 0;
+	uint64_t num_samples = 0;
+
+	// Perftest-related variables.
+	double max_throughput = 0.0;
+	double min_vm_size_in_mebibytes = std::numeric_limits<double>::max();
+	double max_vm_size_in_mebibytes = 0.0;
+	double min_vm_rss_in_mebibytes = std::numeric_limits<double>::max();
+	double max_vm_rss_in_mebibytes = 0.0;
+
+#if __linux__
+	mem_stats_t mem_stats{};
+	constexpr int ONE_MEBIBYTE_IN_BYTES = 1024 * 1024;
+	const long int page_size = sysconf(_SC_PAGESIZE);
+#endif
+
+	if(perftest) {
+		print_perftest_table_header();
+	}
+
+	while(!g_interrupted && curr_num_events < max_events) {
 		sinsp_evt* ev = get_event(inspector, [](const std::string& error_msg) {
 			cout << "[ERROR] " << error_msg << endl;
 		});
 		if(ev != nullptr) {
+			uint64_t ts_ns = ev->get_ts();
 			sinsp_threadinfo* thread = ev->get_thread_info();
-			if(!thread || g_all_threads || thread->is_main_thread()) {
+			++curr_num_events;
+			if(perftest) {
+				// Perftest mode does not print individual events but instead prints a running
+				// throughput every second
+				if(ts_ns - last_ts_ns > 1'000'000'000) {
+					++num_samples;
+
+					// Compute num events fetched in the last iteration.
+					uint64_t num_events_diff = curr_num_events - last_num_events;
+
+					// Compute throughput.
+					const auto curr_throughput = static_cast<long double>(num_events_diff) / 1000;
+					if(curr_throughput > max_throughput) {
+						max_throughput = curr_throughput;
+					}
+
+#if __linux__
+					// Compute CPU stats.
+					int curr_cpu_usage = get_cpu_usage_percent();
+					cpu_total += curr_cpu_usage;
+
+					// Compute memory stats.
+					get_mem_stats(&mem_stats);
+					const auto curr_vm_size_in_mebibytes =
+					        static_cast<double>(mem_stats.vm_size_in_pages * page_size) /
+					        ONE_MEBIBYTE_IN_BYTES;
+					const auto curr_vm_rss_in_mebibytes =
+					        static_cast<double>(mem_stats.vm_rss_in_pages * page_size) /
+					        ONE_MEBIBYTE_IN_BYTES;
+					if(curr_vm_size_in_mebibytes > max_vm_size_in_mebibytes) {
+						max_vm_size_in_mebibytes = curr_vm_size_in_mebibytes;
+					}
+					if(curr_vm_size_in_mebibytes < min_vm_size_in_mebibytes) {
+						min_vm_size_in_mebibytes = curr_vm_size_in_mebibytes;
+					}
+					if(curr_vm_rss_in_mebibytes > max_vm_rss_in_mebibytes) {
+						max_vm_rss_in_mebibytes = curr_vm_rss_in_mebibytes;
+					}
+					if(curr_vm_rss_in_mebibytes < min_vm_rss_in_mebibytes) {
+						min_vm_rss_in_mebibytes = curr_vm_rss_in_mebibytes;
+					}
+#else  // __linux__
+					int curr_cpu_usage = -1;
+					double curr_vm_size_in_mebibytes = -1;
+					double curr_vm_rss_in_mebibytes = -1;
+#endif
+					print_perftest_table_data(num_events_diff,
+					                          curr_throughput,
+					                          curr_cpu_usage,
+					                          curr_vm_size_in_mebibytes,
+					                          curr_vm_rss_in_mebibytes);
+					last_ts_ns = ts_ns;
+					last_num_events = curr_num_events;
+				}
+			} else if(!thread || g_all_threads || thread->is_main_thread()) {
 				dump(inspector, ev);
-				num_events++;
 			}
 		}
 	}
@@ -513,11 +894,28 @@ int main(int argc, char** argv) {
 
 	inspector.stop_capture();
 
-	std::cout << "-- Stop capture" << std::endl;
-	std::cout << "Retrieved events: " << std::to_string(num_events) << std::endl;
+	std::cout
+	        << "-- Stop capture                                                                    "
+	        << std::endl;
+	std::cout << "Retrieved events: " << std::to_string(curr_num_events) << std::endl;
 	std::cout << "Time spent: " << duration << "ms" << std::endl;
 	if(duration > 0) {
-		std::cout << "Events/ms: " << num_events / (long double)duration << std::endl;
+		std::cout << "Events/ms: " << curr_num_events / static_cast<long double>(duration)
+		          << std::endl;
+	}
+	if(max_throughput > 0) {
+		std::cout << "Max throughput observed: " << max_throughput << " events / ms" << std::endl;
+	}
+	if(num_samples > 0) {
+		std::cout << "Average CPU usage: " << cpu_total / num_samples << "%" << std::endl;
+	}
+	if(max_vm_size_in_mebibytes > 0) {
+		std::cout << "Min/Max VmSize observed: " << min_vm_size_in_mebibytes << " MiB / "
+		          << max_vm_size_in_mebibytes << " MiB" << std::endl;
+	}
+	if(max_vm_rss_in_mebibytes > 0) {
+		std::cout << "Min/Max VmRSS observed: " << min_vm_rss_in_mebibytes << " MiB / "
+		          << max_vm_rss_in_mebibytes << " MiB" << std::endl;
 	}
 
 	return 0;
@@ -606,7 +1004,8 @@ void raw_dump(sinsp& inspector, sinsp_evt* ev) {
 		const sinsp_evt_param* p = ev->get_param(i);
 		const struct ppm_param_info* pi = ev->get_param_info(i);
 		cout << ' ' << i << ':' << pi->name << '=';
-		hexdump((const unsigned char*)p->m_val, p->m_len);
+		const auto [data, data_len] = p->data_and_len_with_legacy_null_encoding();
+		hexdump(reinterpret_cast<const unsigned char*>(data), data_len);
 	}
 
 	cout << endl;

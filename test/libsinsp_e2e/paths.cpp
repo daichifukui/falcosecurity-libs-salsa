@@ -63,16 +63,10 @@ public:
 
 	void validate(sinsp_evt* e) {
 		uint16_t type = e->get_type();
-		sinsp_threadinfo* pinfo = e->get_thread_info(false);
+		sinsp_threadinfo* pinfo = e->get_thread_info();
 
 		switch(m_callnum) {
 		case 0:
-			if(type == PPME_SYSCALL_OPEN_E || type == PPME_SYSCALL_OPENAT_2_E) {
-				m_callnum++;
-			}
-
-			break;
-		case 1:
 			if(type == PPME_SYSCALL_OPEN_X || type == PPME_SYSCALL_OPENAT_2_X) {
 				EXPECT_EQ(e->get_param_value_str("name", false), m_filename);
 				EXPECT_EQ(m_scwd, pinfo->get_cwd());
@@ -82,19 +76,7 @@ public:
 			}
 
 			break;
-		case 2:
-			if(type == PPME_SYSCALL_WRITE_E) {
-				int cfd = std::stoll(e->get_param_value_str("fd", false));
-
-				if(cfd == m_fd) {
-					EXPECT_EQ(m_scat, e->get_param_value_str("fd"));
-					EXPECT_EQ(std::to_string(sizeof(DATA) - 1), e->get_param_value_str("size"));
-					m_callnum++;
-				}
-			}
-
-			break;
-		case 3:
+		case 1:
 			if(type == PPME_SYSCALL_WRITE_X) {
 				EXPECT_EQ(std::to_string(sizeof(DATA) - 1), e->get_param_value_str("res"));
 				EXPECT_EQ(m_scwd, pinfo->get_cwd());
@@ -171,7 +153,7 @@ void testdir(string filename, string chdirtarget = "") {
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
 
-	EXPECT_EQ(4, vldt.m_callnum);
+	EXPECT_EQ(2, vldt.m_callnum);
 }
 
 std::string cwd() {
@@ -417,7 +399,9 @@ TEST_F(sys_call_test, dir_getcwd) {
 	//
 	// FILTER
 	//
-	event_filter_t filter = [&](sinsp_evt* evt) { return m_tid_filter(evt); };
+	event_filter_t filter = [&](sinsp_evt* evt) {
+		return m_tid_filter(evt) && evt->get_type() == PPME_SYSCALL_CHDIR_X;
+	};
 
 	//
 	// TEST CODE
@@ -447,71 +431,65 @@ TEST_F(sys_call_test, dir_getcwd) {
 	//
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-		sinsp_threadinfo* pinfo = e->get_thread_info(false);
+		sinsp_threadinfo* pinfo = e->get_thread_info();
+		string cdir;
+		string cdir1;
+		string adir;
 
-		if(type == PPME_SYSCALL_CHDIR_E) {
-			callnum++;
-		} else if(type == PPME_SYSCALL_CHDIR_X) {
-			string cdir;
-			string cdir1;
-			string adir;
-
-			switch(callnum) {
-			case 1:
-				EXPECT_EQ("0", e->get_param_value_str("res"));
-				cdir = string(cwd0);
-				adir = string(dir0);
-				break;
-			case 3:
-				EXPECT_EQ("0", e->get_param_value_str("res"));
-				cdir = string(cwd1);
-				adir = string(dir1);
-				break;
-			case 5:
-				EXPECT_EQ("0", e->get_param_value_str("res"));
-				cdir = string(cwd2);
-				adir = string(dir2);
-				break;
-			case 7:
-				EXPECT_EQ("0", e->get_param_value_str("res"));
-				cdir = string(cwd3);
-				adir = string(dir3);
-				break;
-			case 9:
-				EXPECT_NE("0", e->get_param_value_str("res"));
-				cdir = string(cwd3);
-				adir = string(dir4);
-				break;
-			case 11:
-				EXPECT_EQ("0", e->get_param_value_str("res"));
-				cdir = string(cwd_ori);
-				adir = string(cwd_ori);
-				break;
-			default:
-				FAIL();
-				break;
-			}
-
-			EXPECT_EQ(adir, e->get_param_value_str("path"));
-
-			//
-			// pinfo->get_cwd() contains a / at the end of the directory
-			//
-			if(cdir != "/") {
-				cdir1 = cdir + "/";
-			} else {
-				cdir1 = cdir;
-			}
-			EXPECT_EQ(cdir1, pinfo->get_cwd());
-
-			callnum++;
+		switch(callnum) {
+		case 0:
+			EXPECT_EQ("0", e->get_param_value_str("res"));
+			cdir = string(cwd0);
+			adir = string(dir0);
+			break;
+		case 1:
+			EXPECT_EQ("0", e->get_param_value_str("res"));
+			cdir = string(cwd1);
+			adir = string(dir1);
+			break;
+		case 2:
+			EXPECT_EQ("0", e->get_param_value_str("res"));
+			cdir = string(cwd2);
+			adir = string(dir2);
+			break;
+		case 3:
+			EXPECT_EQ("0", e->get_param_value_str("res"));
+			cdir = string(cwd3);
+			adir = string(dir3);
+			break;
+		case 4:
+			EXPECT_NE("0", e->get_param_value_str("res"));
+			cdir = string(cwd3);
+			adir = string(dir4);
+			break;
+		case 5:
+			EXPECT_EQ("0", e->get_param_value_str("res"));
+			cdir = string(cwd_ori);
+			adir = string(cwd_ori);
+			break;
+		default:
+			FAIL();
+			break;
 		}
+
+		EXPECT_EQ(adir, e->get_param_value_str("path"));
+
+		//
+		// pinfo->get_cwd() contains a / at the end of the directory
+		//
+		if(cdir != "/") {
+			cdir1 = cdir + "/";
+		} else {
+			cdir1 = cdir;
+		}
+		EXPECT_EQ(cdir1, pinfo->get_cwd());
+
+		callnum++;
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
 
-	EXPECT_EQ(12, callnum);
+	EXPECT_EQ(6, callnum);
 }
 
 /////////////////////////////////////////////////////////////////////////////////////
@@ -530,6 +508,7 @@ TEST_F(sys_call_test, dir_fchdir) {
 	char cwd3[256];
 	char cwd4[256];
 	char cwd5[256];
+	int fds[6];
 
 	ASSERT_TRUE(getcwd(cwd_ori, 256) != NULL);
 
@@ -548,6 +527,7 @@ TEST_F(sys_call_test, dir_fchdir) {
 		if(fd < 0) {
 			FAIL();
 		}
+		fds[0] = fd;
 		ASSERT_TRUE(fchdir(fd) == 0);
 		ASSERT_TRUE(getcwd(cwd0, 256) != NULL);
 		close(fd);
@@ -556,6 +536,7 @@ TEST_F(sys_call_test, dir_fchdir) {
 		if(fd < 0) {
 			FAIL();
 		}
+		fds[1] = fd;
 		ASSERT_TRUE(fchdir(fd) == 0);
 		ASSERT_TRUE(getcwd(cwd1, 256) != NULL);
 		close(fd);
@@ -564,6 +545,7 @@ TEST_F(sys_call_test, dir_fchdir) {
 		if(fd < 0) {
 			FAIL();
 		}
+		fds[2] = fd;
 		ASSERT_TRUE(fchdir(fd) == 0);
 		ASSERT_TRUE(getcwd(cwd2, 256) != NULL);
 		close(fd);
@@ -572,10 +554,12 @@ TEST_F(sys_call_test, dir_fchdir) {
 		if(fd < 0) {
 			FAIL();
 		}
+		fds[3] = fd;
 		ASSERT_TRUE(fchdir(fd) == 0);
 		ASSERT_TRUE(getcwd(cwd3, 256) != NULL);
 		close(fd);
 
+		fds[4] = 12345;
 		ASSERT_TRUE(fchdir(12345) < 0);
 		ASSERT_TRUE(getcwd(cwd4, 256) != NULL);
 		close(fd);
@@ -584,76 +568,53 @@ TEST_F(sys_call_test, dir_fchdir) {
 		if(fd < 0) {
 			FAIL();
 		}
+		fds[5] = fd;
 		ASSERT_TRUE(fchdir(fd) == 0);
 		ASSERT_TRUE(getcwd(cwd5, 256) != NULL);
 		close(fd);
 	};
 
 	//
-	// OUTPUT VALDATION
+	// OUTPUT VALIDATION
 	//
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
-		sinsp_threadinfo* pinfo = e->get_thread_info(false);
+		sinsp_threadinfo* pinfo = e->get_thread_info();
 
-		if(type == PPME_SYSCALL_FCHDIR_E) {
-			string adir;
-
-			switch(callnum) {
-			case 0:
-				adir = string("<f>") + string(cwd0);
-				break;
-			case 2:
-				adir = string("<f>") + string(cwd1);
-				break;
-			case 4:
-				adir = string("<f>") + string(cwd2);
-				break;
-			case 6:
-				adir = string("<f>") + string(cwd3);
-				break;
-			case 8:
-				adir = "12345";
-				break;
-			case 10:
-				adir = string("<f>") + string(cwd_ori);
-				break;
-			default:
-				FAIL();
-				break;
-			}
-
-			EXPECT_EQ(adir, e->get_param_value_str("fd"));
-
-			callnum++;
-		} else if(type == PPME_SYSCALL_FCHDIR_X) {
+		if(type == PPME_SYSCALL_FCHDIR_X) {
 			string cdir;
 			string cdir1;
 
 			switch(callnum) {
+			case 0:
+				EXPECT_EQ("0", e->get_param_value_str("res"));
+				EXPECT_EQ((int64_t)fds[0], e->get_param_by_name("fd")->as<int64_t>());
+				cdir = string(cwd0);
+				break;
 			case 1:
 				EXPECT_EQ("0", e->get_param_value_str("res"));
-				cdir = string(cwd0);
+				EXPECT_EQ((int64_t)fds[1], e->get_param_by_name("fd")->as<int64_t>());
+				cdir = string(cwd1);
+				break;
+			case 2:
+				EXPECT_EQ("0", e->get_param_value_str("res"));
+				EXPECT_EQ((int64_t)fds[2], e->get_param_by_name("fd")->as<int64_t>());
+				cdir = string(cwd2);
 				break;
 			case 3:
 				EXPECT_EQ("0", e->get_param_value_str("res"));
-				cdir = string(cwd1);
+				EXPECT_EQ((int64_t)fds[3], e->get_param_by_name("fd")->as<int64_t>());
+				cdir = string(cwd3);
+				break;
+			case 4:
+				EXPECT_NE("0", e->get_param_value_str("res"));
+				EXPECT_EQ((int64_t)fds[4], e->get_param_by_name("fd")->as<int64_t>());
+				cdir = string(cwd3);
 				break;
 			case 5:
 				EXPECT_EQ("0", e->get_param_value_str("res"));
-				cdir = string(cwd2);
-				break;
-			case 7:
-				EXPECT_EQ("0", e->get_param_value_str("res"));
-				cdir = string(cwd3);
-				break;
-			case 9:
-				EXPECT_NE("0", e->get_param_value_str("res"));
-				cdir = string(cwd3);
-				break;
-			case 11:
-				EXPECT_EQ("0", e->get_param_value_str("res"));
+				EXPECT_EQ((int64_t)fds[5], e->get_param_by_name("fd")->as<int64_t>());
 				cdir = string(cwd_ori);
 				break;
 			default:
@@ -678,5 +639,5 @@ TEST_F(sys_call_test, dir_fchdir) {
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
 
-	EXPECT_EQ(12, callnum);
+	EXPECT_EQ(6, callnum);
 }

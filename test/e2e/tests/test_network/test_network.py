@@ -32,14 +32,6 @@ def expected_events(origin: dict, destination: dict) -> list:
     return [
         {
             "container.id": origin['id'],
-            "evt.args": "domain=2(AF_INET) type=1 proto=0",
-            "evt.category": "net",
-            "evt.type": "socket",
-            "fd.name": None,
-            "proc.cmdline": f"curl --local-port {origin['local_port']} {destination['ip']}",
-            "proc.exe": "curl",
-        }, {
-            "container.id": origin['id'],
             "evt.args": "fd=3(<4>) domain=2(AF_INET) type=1 proto=0",
             "evt.category": "net",
             "evt.type": "socket",
@@ -47,47 +39,19 @@ def expected_events(origin: dict, destination: dict) -> list:
             "proc.cmdline": f"curl --local-port {origin['local_port']} {destination['ip']}",
             "proc.exe": "curl",
         }, {
-            "container.id": origin['id'],
-            "evt.args": f"fd=3(<4t>0.0.0.0:{origin['local_port']}) addr={destination['ip']}",
-            "evt.category": "net",
-            "evt.type": "connect",
-            "fd.name": f"0.0.0.0:{origin['local_port']}",
-            "proc.cmdline": f"curl --local-port {origin['local_port']} {destination['ip']}",
-            "proc.exe": "curl",
-        }, {
             "container.id": destination['id'],
-            "evt.args": "flags=0",
-            "evt.category": "net",
-            "evt.type": "accept4",
-            "fd.name": None,
-            "proc.cmdline": "nginx",
-            "proc.exe": "nginx: master proces",
-        }, {
-            "container.id": destination['id'],
-            "evt.args": f"fd=3(<4t>{origin['ip']}->{destination['ip']}) tuple={origin['ip']}->{destination['ip']} queuepct=0 queuelen=0 queuemax=511",
+            "evt.args": f"fd=3(<4t>{origin['ip']}->{destination['ip']}) tuple={origin['ip']}->{destination['ip']} queuepct=0 queuelen=0 queuemax=511 flags=0",
             "evt.category": "net",
             "evt.type": "accept4",
             "fd.name": f"{origin['ip']}->{destination['ip']}",
             "proc.cmdline": "nginx",
             "proc.exe": "nginx: master proces",
         }, {
-            "evt.args": f"fd=3(<4t>{origin['ip']}->{destination['ip']})",
-            "evt.dir": ">",
+            "evt.args": f"res=0 fd=3(<4t>{origin['ip']}->{destination['ip']})",
             "evt.type": "close",
             "proc.name": "curl",
         }, {
-            "evt.args": "res=0",
-            "evt.dir": "<",
-            "evt.type": "close",
-            "proc.name": "curl",
-        }, {
-            "evt.args": f"fd=3(<4t>{origin['ip']}->{destination['ip']})",
-            "evt.dir": ">",
-            "evt.type": "close",
-            "proc.name": "nginx",
-        }, {
-            "evt.args": "res=0",
-            "evt.dir": "<",
+            "evt.args": f"res=0 fd=3(<4t>{origin['ip']}->{destination['ip']})",
             "evt.type": "close",
             "proc.name": "nginx",
         }

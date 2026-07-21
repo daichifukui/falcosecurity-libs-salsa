@@ -45,10 +45,8 @@ limitations under the License.
 #include <libscap/scap.h>
 
 #include <libsinsp/capture_stats_source.h>
-#include <libsinsp/container.h>
 #include <libsinsp/dumper.h>
 #include <libsinsp/event.h>
-#include <libsinsp/fdinfo.h>
 #include <libsinsp/filter.h>
 #include <libsinsp/ifinfo.h>
 #include <libsinsp/eventformatter.h>
@@ -62,6 +60,7 @@ limitations under the License.
 #include <libsinsp/mpsc_priority_queue.h>
 #include <libsinsp/plugin.h>
 #include <libsinsp/plugin_parser.h>
+#include <libsinsp/plugin_tables.h>
 #include <libsinsp/settings.h>
 #include <libsinsp/sinsp_cycledumper.h>
 #include <libsinsp/sinsp_exception.h>
@@ -71,9 +70,16 @@ limitations under the License.
 #include <libsinsp/sinsp_suppress.h>
 #include <libsinsp/state/table_registry.h>
 #include <libsinsp/metrics_collector.h>
-#include <libsinsp/threadinfo.h>
+#include <libsinsp/thread_manager.h>
 #include <libsinsp/tuples.h>
 #include <libsinsp/utils.h>
+#include <libsinsp/sinsp_mode.h>
+#include <libsinsp/sinsp_fdinfo_factory.h>
+#include <libsinsp/sinsp_fdtable_factory.h>
+#include <libsinsp/sinsp_threadinfo_factory.h>
+#include <libsinsp/sinsp_thread_manager_factory.h>
+#include <libsinsp/sinsp_parser_verdict.h>
+#include <libsinsp/timestamper.h>
 
 #include <list>
 #include <map>
@@ -105,40 +111,7 @@ class sinsp_usergroup_manager;
   \brief The default way an event is converted to string by the library
 */
 #define DEFAULT_OUTPUT_STR \
-	"*%evt.num %evt.time %evt.cpu %proc.name (%thread.tid) %evt.dir %evt.type %evt.args"
-
-/*!
-  \brief Sinsp possible modes
-*/
-enum sinsp_mode_t {
-	/*!
-	 * Default value that mostly exists so that sinsp can have a valid value
-	 * before it is initialized.
-	 */
-	SINSP_MODE_NONE = 0,
-	/*!
-	 * Read system call data from a capture file.
-	 */
-	SINSP_MODE_CAPTURE,
-	/*!
-	 * Read system call data from the underlying operating system.
-	 */
-	SINSP_MODE_LIVE,
-	/*!
-	 * Do not read system call data. If next is called, a dummy event is
-	 * returned.
-	 */
-	SINSP_MODE_NODRIVER,
-	/*!
-	 * Do not read system call data. Events come from the configured input plugin.
-	 */
-	SINSP_MODE_PLUGIN,
-	/*!
-	 * Read system call and event data from the test event generator.
-	 * Do not attempt to query the underlying system.
-	 */
-	SINSP_MODE_TEST,
-};
+	"*%evt.num %evt.time %evt.cpu %proc.name (%thread.tid) %evt.type %evt.args"
 
 /**
  * @brief Possible platforms to use with plugins
@@ -375,36 +348,6 @@ public:
 	}
 
 	/*!
-	 * \brief Enables or disables an automatic routine that periodically purges
-	 * thread infos from the internal state. If disabled, the client is
-	 * responsible of manually-handling the lifetime of containers.
-	 */
-	void set_auto_containers_purging(bool enabled) { m_auto_containers_purging = enabled; }
-
-	/*!
-	 * \brief Sets the interval (in seconds) at which the automatic containers
-	 * purging routine runs (if enabled).
-	 */
-	inline void set_auto_containers_purging_interval_s(uint32_t val) {
-		m_containers_purging_scan_time_ns = (uint64_t)val * ONE_SECOND_IN_NS;
-	}
-
-	/*!
-	 * \brief Enables or disables an automatic routine that periodically purges
-	 * users and groups infos from the internal state. If disabled, the client
-	 * is responsible of manually-handling the lifetime of users and groups.
-	 */
-	void set_auto_usergroups_purging(bool enabled) { m_auto_usergroups_purging = enabled; }
-
-	/*!
-	 * \brief Sets the interval (in seconds) at which the automatic
-	 * users and groups purging routine runs (if enabled).
-	 */
-	inline void set_auto_usergroups_purging_interval_s(uint32_t val) {
-		m_usergroups_purging_scan_time_ns = (uint64_t)val * ONE_SECOND_IN_NS;
-	}
-
-	/*!
 	 * \brief Enables or disables an automatic routine that periodically logs
 	 * the current capture stats.
 	 */
@@ -467,35 +410,6 @@ public:
 	}
 
 	/*!
-	  \brief Look up a thread given its tid and return its information,
-	   and optionally go dig into proc if the thread is not in the thread table.
-
-	  \param tid the ID of the thread. In case of multi-thread processes,
-	   this corresponds to the PID.
-	  \param query_os_if_not_found if true, the library will search for this
-	   thread's information in proc, use the result to create a new thread
-	   entry, and return the new entry.
-
-	  \return the \ref sinsp_threadinfo object containing full thread information
-	   and state.
-
-	  \note if you are interested in a process' information, just give this
-	  function with the PID of the process.
-
-	  @throws a sinsp_exception containing the error string is thrown in case
-	   of failure.
-	*/
-	inline const threadinfo_map_t::ptr_t& get_thread_ref(int64_t tid,
-	                                                     bool query_os_if_not_found = false,
-	                                                     bool lookup_only = true,
-	                                                     bool main_thread = false) {
-		return m_thread_manager->get_thread_ref(tid,
-		                                        query_os_if_not_found,
-		                                        lookup_only,
-		                                        main_thread);
-	}
-
-	/*!
 	  \brief Fill the given structure with statistics about the currently
 	   open capture.
 
@@ -521,20 +435,6 @@ public:
 	                                              int32_t* rc) const override;
 
 	libsinsp::event_processor* m_external_event_processor;
-
-	inline std::unique_ptr<sinsp_threadinfo> build_threadinfo() {
-		auto ret = m_external_event_processor ? m_external_event_processor->build_threadinfo(this)
-		                                      : m_thread_manager->new_threadinfo();
-		m_thread_manager->set_tinfo_shared_dynamic_fields(*ret);
-		return ret;
-	}
-
-	inline std::unique_ptr<sinsp_fdinfo> build_fdinfo() {
-		auto ret = m_external_event_processor ? m_external_event_processor->build_fdinfo(this)
-		                                      : m_thread_manager->new_fdinfo();
-		m_thread_manager->set_fdinfo_shared_dynamic_fields(*ret);
-		return ret;
-	}
 
 	/*!
 	  \brief registers external event processor.
@@ -588,34 +488,34 @@ public:
 	/*!
 	  \brief Returns true if the current capture is happening from a scap file
 	*/
-	inline bool is_capture() const { return m_mode == SINSP_MODE_CAPTURE; }
+	inline bool is_capture() const { return m_mode.is_capture(); }
 
 	/*!
 	  \brief Returns true if the current capture is offline
 	*/
-	inline bool is_offline() const { return is_capture() || m_mode == SINSP_MODE_TEST; }
+	inline bool is_offline() const { return m_mode.is_offline(); }
 
 	/*!
 	  \brief Returns true if the current capture is live
 	*/
-	inline bool is_live() const { return m_mode == SINSP_MODE_LIVE; }
+	inline bool is_live() const { return m_mode.is_live(); }
 
 	/*!
 	  \brief Returns true if the kernel module is not loaded
 	*/
-	inline bool is_nodriver() const { return m_mode == SINSP_MODE_NODRIVER; }
+	inline bool is_nodriver() const { return m_mode.is_nodriver(); }
 
 	/*!
 	  \brief Returns true if the current capture has a plugin producing events.
 	*/
-	inline bool is_plugin() const {
-		return m_mode == SINSP_MODE_PLUGIN && m_input_plugin != nullptr;
-	}
+	inline bool is_plugin() const { return m_mode.is_plugin() && m_input_plugin != nullptr; }
 
 	/*!
 	  \brief Returns true if the current capture has a plugin producing syscall events.
 	*/
-	inline bool is_syscall_plugin() const { return is_plugin() && m_input_plugin->id() == 0; }
+	inline bool is_syscall_plugin() const {
+		return m_mode.is_plugin() && m_input_plugin->id() == 0;
+	}
 
 	/*!
 	  \brief Returns the framework plugin api version as a string with static storage
@@ -647,7 +547,7 @@ public:
 	/*!
 	  \brief Returns true if truncated environments should be loaded from /proc
 	*/
-	inline bool large_envs_enabled() const {
+	bool large_envs_enabled() const {
 		return (is_live() || is_syscall_plugin()) && m_large_envs_enabled;
 	}
 
@@ -734,18 +634,6 @@ public:
 	inline bool is_debug_enabled() const { return m_isdebug_enabled; }
 
 	/*!
-	  \brief Set a flag indicating if the command line requested to show container information.
-
-	  \param set true if the command line argument is set to show container information
-	*/
-	void set_print_container_data(bool print_container_data);
-
-	/*!
-	  \brief Returns true if the command line argument is set to show container information.
-	*/
-	inline bool is_print_container_data() const { return m_print_container_data; }
-
-	/*!
 	  \brief If this is an offline capture, return the name of the file that is
 	   being read, otherwise return an empty string.
 	*/
@@ -783,6 +671,8 @@ public:
 	//
 	void stop_dropping_mode();
 	void start_dropping_mode(uint32_t sampling_ratio);
+	void on_proc_table_refresh_start();
+	void on_proc_table_refresh_end();
 	void on_new_entry_from_proc(void* context,
 	                            int64_t tid,
 	                            scap_threadinfo* tinfo,
@@ -835,16 +725,6 @@ public:
 
 	static unsigned num_possible_cpus();
 
-	inline void set_container_engine_mask(uint64_t mask) {
-		m_container_manager.set_container_engine_mask(mask);
-	}
-
-	inline void set_static_container(const std::string& id,
-	                                 const std::string& name,
-	                                 const std::string& image) {
-		m_container_manager.set_static_container(id, name, image);
-	}
-
 	// Add comm to the list of comms for which the inspector
 	// should not return events.
 	bool suppress_events_comm(const std::string& comm);
@@ -857,27 +737,9 @@ public:
 
 	bool check_suppressed(int64_t tid) const;
 
-	void set_docker_socket_path(std::string socket_path);
-	void set_query_docker_image_info(bool query_image_info);
-
-	void set_cri_extra_queries(bool extra_queries);
-
 	void set_fullcapture_port_range(uint16_t range_start, uint16_t range_end);
 
 	void set_statsd_port(uint16_t port);
-
-	/*!
-	  \brief Reset list of crio socket paths currently stored, and set path as the only path.
-	*/
-	void set_cri_socket_path(const std::string& path);
-	/*!
-	  \brief Pushed a new path to the list of crio socket paths
-	*/
-	void add_cri_socket_path(const std::string& path);
-	void set_cri_timeout(int64_t timeout_ms);
-	void set_cri_async(bool async);
-
-	void set_container_labels_max_len(uint32_t max_label_len);
 
 	// Create and register a plugin from a shared library pointed
 	// to by filepath, and add it to the inspector.
@@ -902,8 +764,8 @@ public:
 		return m_table_registry;
 	}
 
-	inline uint64_t get_lastevent_ts() const { return m_lastevent_ts; }
-	inline void set_lastevent_ts(uint64_t v) { m_lastevent_ts = v; }
+	uint64_t get_lastevent_ts() const { return m_timestamper.get_cached_ts(); }
+	void set_lastevent_ts(const uint64_t v) { m_timestamper.set_cached_ts(v); }
 
 	inline const std::string& get_host_root() const { return m_host_root; }
 	inline void set_host_root(const std::string& s) { m_host_root = s; }
@@ -915,10 +777,10 @@ public:
 	inline sinsp_observer* get_observer() const { return m_observer; }
 
 	bool get_track_connection_status() const;
-	inline void set_track_connection_status(bool enabled);
+	inline void set_track_connection_status(bool enabled) const;
 
 	std::shared_ptr<sinsp_thread_pool> get_thread_pool();
-	bool set_thread_pool(std::shared_ptr<sinsp_thread_pool> tpool);
+	bool set_thread_pool(const std::shared_ptr<sinsp_thread_pool>& tpool);
 
 	/**
 	 * \brief Get a new timestamp.
@@ -926,23 +788,11 @@ public:
 	 * \return The current time in nanoseconds if the last event timestamp is 0,
 	 * otherwise, the last event timestamp.
 	 */
-	inline uint64_t get_new_ts() const {
-		// m_lastevent_ts = 0 at startup when containers are
-		// being created as a part of the initial process
-		// scan.
-		return (m_lastevent_ts == 0) ? sinsp_utils::get_current_time_ns() : m_lastevent_ts;
-	}
+	uint64_t get_new_ts() const { return m_timestamper.get_new_ts(); }
 
 	bool remove_inactive_threads();
 
-	inline const std::shared_ptr<sinsp_threadinfo>& add_thread(
-	        std::unique_ptr<sinsp_threadinfo> ptinfo) {
-		return m_thread_manager->add_thread(std::move(ptinfo), false);
-	}
-
 	void set_mode(sinsp_mode_t value) { m_mode = value; }
-
-	inline void remove_thread(int64_t tid) { m_thread_manager->remove_thread(tid); }
 
 	inline const struct scap_platform* get_scap_platform() const { return m_platform; }
 
@@ -952,23 +802,13 @@ public:
 
 	inline scap_t* get_scap_handle() { return m_h; }
 
-	inline int64_t get_tid_to_remove() const { return m_tid_to_remove; }
-
-	inline void set_tid_to_remove(int64_t v) { m_tid_to_remove = v; }
+	inline int64_t get_tid_to_remove() const { return m_parser_verdict.get_tid_to_remove(); }
 
 	inline bool is_dumping() const { return m_is_dumping; }
 
 	inline void set_dumping(bool v) { m_is_dumping = v; }
 
-	inline int64_t get_tid_of_fd_to_remove() const { return m_tid_of_fd_to_remove; }
-
-	inline void set_tid_of_fd_to_remove(int64_t v) { m_tid_of_fd_to_remove = v; }
-
 	inline uint32_t get_num_cpus() const { return m_num_cpus; }
-
-	inline const std::vector<int64_t>& get_fds_to_remove() const { return m_fds_to_remove; }
-
-	inline std::vector<int64_t>& get_fds_to_remove() { return m_fds_to_remove; }
 
 private:
 	void set_input_plugin(const std::string& name, const std::string& params);
@@ -979,7 +819,7 @@ private:
 	void init();
 	void deinit_state();
 	void consume_initialstate_events();
-	bool is_initialstate_event(scap_evt* pevent) const;
+	static bool is_initialstate_event(const scap_evt& pevent);
 	void import_ifaddr_list();
 	void import_user_list();
 	int32_t fetch_next_event(sinsp_evt*& evt);
@@ -1016,13 +856,17 @@ private:
 		return left == static_cast<uint64_t>(-1) || left <= right;
 	}
 
+	bool must_notify_thread_user_update() const { return m_mode.is_live() || is_syscall_plugin(); }
+
+	bool must_notify_thread_group_update() const { return m_mode.is_live() || is_syscall_plugin(); }
+
 	std::shared_ptr<sinsp_stats_v2> m_sinsp_stats_v2;
 	scap_t* m_h;
 	struct scap_platform* m_platform{};
 	char m_platform_lasterr[SCAP_LASTERR_SIZE];
 	uint64_t m_nevts;
 	int64_t m_filesize;
-	sinsp_mode_t m_mode = SINSP_MODE_NONE;
+	sinsp_mode m_mode = SINSP_MODE_NONE;
 
 	// If non-zero, reading from this fd and m_input_filename contains "fd
 	// <m_input_fd>". Otherwise, reading from m_input_filename.
@@ -1036,12 +880,12 @@ private:
 	uint32_t m_max_evt_output_len;
 	sinsp_evt m_evt;
 	std::string m_lasterr;
-	int64_t m_tid_to_remove;
-	int64_t m_tid_of_fd_to_remove;
-	std::vector<int64_t> m_fds_to_remove;
-	uint64_t m_lastevent_ts;
+	sinsp_parser_verdict m_parser_verdict;
+	timestamper m_timestamper;
 	// the parsing engine
 	std::unique_ptr<sinsp_parser> m_parser;
+	// temporary storage for the parser event to avoid memory allocation
+	sinsp_evt m_parser_tmp_evt;
 	// the statistics analysis engine
 	std::unique_ptr<sinsp_dumper> m_dumper;
 	bool m_is_dumping;
@@ -1058,18 +902,39 @@ private:
 
 	std::shared_ptr<sinsp_thread_pool> m_thread_pool;
 
+	//
+	// The ID of the plugin to use as event input, or zero
+	// if no source plugin should be used as source
+	//
+	std::shared_ptr<sinsp_plugin> m_input_plugin;
+	//
+	// String with the parameters for the plugin to be used as input.
+	// These parameters will be passed to the open function of the plugin.
+	//
+	std::string m_input_plugin_open_params;
+
+	const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos> m_thread_manager_dyn_fields;
+	const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos> m_fdtable_dyn_fields;
+	const sinsp_fdinfo_factory m_fdinfo_factory;
+	// Parameter shared with each single sinsp_fdtable instance.
+	const std::shared_ptr<sinsp_fdtable::ctor_params> m_fdtable_ctor_params;
+	const sinsp_fdtable_factory m_fdtable_factory;
+	// Parameter shared with each single sinsp_threadinfo instance.
+	const std::shared_ptr<sinsp_threadinfo::ctor_params> m_threadinfo_ctor_params;
+	const sinsp_threadinfo_factory m_threadinfo_factory;
+	const sinsp_thread_manager_factory m_thread_manager_factory;
+	// A registry that manages the state tables of this inspector.
+	std::shared_ptr<libsinsp::state::table_registry> m_table_registry;
+
 public:
-	std::unique_ptr<sinsp_thread_manager> m_thread_manager;
+	const sinsp_fdinfo_factory& get_fdinfo_factory() const { return m_fdinfo_factory; }
+	const sinsp_threadinfo_factory& get_threadinfo_factory() const { return m_threadinfo_factory; }
+	const sinsp_thread_manager_factory& get_thread_manager_factory() const {
+		return m_thread_manager_factory;
+	}
 
-	sinsp_container_manager m_container_manager;
-
-	std::unique_ptr<sinsp_usergroup_manager> m_usergroup_manager;
-
-	//
-	// True if the command line argument is set to show container information
-	// The default is false set within the constructor
-	//
-	bool m_print_container_data;
+	std::shared_ptr<sinsp_thread_manager> m_thread_manager;
+	std::shared_ptr<sinsp_usergroup_manager> m_usergroup_manager;
 
 	uint64_t m_firstevent_ts;
 	std::unique_ptr<sinsp_filter> m_filter;
@@ -1094,22 +959,10 @@ public:
 	//
 	// Some thread table limits
 	//
-	uint32_t m_max_fdtable_size;
+	static constexpr uint32_t s_max_fdtable_size = MAX_FD_TABLE_SIZE;
 	bool m_auto_threads_purging = true;
 	uint64_t m_thread_timeout_ns = (uint64_t)1800 * ONE_SECOND_IN_NS;
 	uint64_t m_threads_purging_scan_time_ns = (uint64_t)1200 * ONE_SECOND_IN_NS;
-
-	//
-	// Container limits
-	//
-	bool m_auto_containers_purging = true;
-	uint64_t m_containers_purging_scan_time_ns;
-
-	//
-	// Users/groups limits
-	//
-	bool m_auto_usergroups_purging = true;
-	uint64_t m_usergroups_purging_scan_time_ns;
 
 	//
 	// How to render the data buffers
@@ -1117,9 +970,6 @@ public:
 	sinsp_evt::param_fmt m_buffer_format;
 
 	// A queue of pending internal state events:
-	// * 	container events. Written from async
-	// 	callbacks that occur after looking up container
-	// 	information, read from sinsp::next().
 	// *	user added/removed events
 	// * 	group added/removed events
 	// *    async events produced by sinsp or plugins
@@ -1216,19 +1066,9 @@ public:
 	// The event sources available in the inspector
 	std::vector<std::string> m_event_sources;
 	//
-	// The ID of the plugin to use as event input, or zero
-	// if no source plugin should be used as source
-	//
-	std::shared_ptr<sinsp_plugin> m_input_plugin;
-	//
-	// String with the parameters for the plugin to be used as input.
-	// These parameters will be passed to the open function of the plugin.
-	//
-	std::string m_input_plugin_open_params;
-	//
 	// An instance of scap_evt to be used during the next call to sinsp::next().
 	// If non-null, sinsp::next will use this pointer instead of invoking scap_next().
-	// After using this event, sinsp::next() will set this back to NULL.
+	// After using this event, sinsp::next() will set this back to nullptr.
 	// This is used internally during the state initialization phase.
 	scap_evt* m_replay_scap_evt;
 	//
@@ -1237,16 +1077,12 @@ public:
 	uint16_t m_replay_scap_cpuid;
 	uint32_t m_replay_scap_flags;
 
-	//
-	// A registry that managers the state tables of this inspector
-	std::shared_ptr<libsinsp::state::table_registry> m_table_registry;
-
 	sinsp_observer* m_observer{nullptr};
-
-	std::queue<std::function<void(sinsp_observer* observer, sinsp_evt* evt)>> m_post_process_cbs{};
 
 	bool m_inited;
 	static std::atomic<int> instance_count;
+
+	plugin_tables m_plugin_tables;
 };
 
 /*@}*/

@@ -15,6 +15,7 @@
 
 message(STATUS "Libsinsp unit e2e tests build enabled")
 
+find_package(GTest REQUIRED)
 if(NOT DEFINED DRIVER_NAME)
 	set(DRIVER_NAME "scap")
 endif()
@@ -32,10 +33,6 @@ configure_file(
 add_executable(
 	libsinsp_e2e_tests
 	capture_to_file_test.cpp
-	container/container.cpp
-	container/container_cgroup.cpp
-	container/container_cri.cpp
-	container/docker_utils.cpp
 	event_capture.cpp
 	forking.cpp
 	fs.cpp
@@ -61,7 +58,7 @@ else()
 	add_dependencies(libsinsp_e2e_tests driver)
 endif()
 
-target_link_libraries(libsinsp_e2e_tests sinsp "${GTEST_LIB}" "${GTEST_MAIN_LIB}" pthread)
+target_link_libraries(libsinsp_e2e_tests sinsp GTest::gtest GTest::gtest_main pthread)
 
 target_include_directories(
 	libsinsp_e2e_tests PRIVATE ${PROJECT_BINARY_DIR}/driver/src "${CMAKE_CURRENT_BINARY_DIR}"
@@ -100,6 +97,3 @@ execute_process(
 	COMMAND tar xzf ${CMAKE_CURRENT_BINARY_DIR}/resources/fake-proc.tar.gz
 	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/resources/
 )
-
-add_subdirectory(fake_cri)
-add_dependencies(libsinsp_e2e_tests fake_cri)

@@ -15,14 +15,14 @@ concurrency:
 jobs:
   build-test-e2e:
     name: build-test-e2e-${{ matrix.arch }} 😇 (bundled_deps)
-    runs-on: ${{ (matrix.arch == 'arm64' && 'ubuntu-22.04-arm') || 'ubuntu-22.04' }}
+    runs-on: ${{ (matrix.arch == 'arm64' && 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     strategy:
       matrix:
         arch: [amd64, arm64]
       fail-fast: false
     steps:
       - name: Checkout Libs ⤵️
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           fetch-depth: 0
 
@@ -30,12 +30,10 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends \
             ca-certificates \
-            cmake \
             build-essential \
             clang \
             llvm \
             git \
-            clang \
             ccache \
             llvm \
             pkg-config \
@@ -44,24 +42,24 @@ jobs:
             libtool \
             libelf-dev \
             wget \
-            libc-ares-dev \
             libbpf-dev \
             libcap-dev \
-            libcurl4-openssl-dev \
-            libssl-dev \
             libtbb-dev \
             libjq-dev \
             libjsoncpp-dev \
-            libgrpc++-dev \
-            protobuf-compiler-grpc \
             libgtest-dev \
             libprotobuf-dev \
+            protobuf-compiler \
             linux-headers-$(uname -r)
           sudo .github/install-deps.sh
-          git clone https://github.com/libbpf/bpftool.git --branch v7.3.0 --single-branch
-          cd bpftool
-          git submodule update --init
-          cd src && sudo make install
+
+      - name: Install cmake 🌊
+        uses: ./.github/actions/install-cmake
+
+      - name: Install bpftool 🐝
+        uses: ./.github/actions/install-bpftool
+        with:
+          arch: ${{ matrix.arch }}
 
       - name: Install multilib compilers for ia32 tests
         if: matrix.arch == 'amd64'
@@ -69,33 +67,29 @@ jobs:
           sudo apt install -y --no-install-recommends gcc-multilib g++-multilib
 
       - name: Run sccache-cache
-        uses: mozilla-actions/sccache-action@054db53350805f83040bf3e6e9b8cf5a139aa7c9 # v0.0.7
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Build e2e tests 🏗️
         env:
           SCCACHE_GHA_ENABLED: "true"
         run: |
-          mkdir -p build
-          cd build && \
-            cmake \
-                -DCMAKE_C_COMPILER_LAUNCHER=sccache \
-                -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
-                -DBUILD_BPF=ON \
-                -DUSE_BUNDLED_DEPS=ON \
-                -DUSE_ASAN=ON \
-                -DUSE_UBSAN=ON \
-                -DENABLE_LIBSINSP_E2E_TESTS=ON \
-                -DBUILD_LIBSCAP_MODERN_BPF=ON \
-                -DBUILD_LIBSCAP_GVISOR=OFF \
-                -DUSE_BUNDLED_LIBBPF=ON \
-                -DUSE_BUNDLED_GTEST=ON \
-                ..
-          make -j6 libsinsp_e2e_tests
-          sudo rm -vfr test/libsinsp_e2e/resources/_proc
-          cd ..
+          cmake -B build -S . \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            -DBUILD_BPF=ON \
+            -DUSE_BUNDLED_DEPS=ON \
+            -DUSE_ASAN=ON \
+            -DUSE_UBSAN=ON \
+            -DENABLE_LIBSINSP_E2E_TESTS=ON \
+            -DBUILD_LIBSCAP_MODERN_BPF=ON \
+            -DBUILD_LIBSCAP_GVISOR=OFF \
+            -DUSE_BUNDLED_LIBBPF=ON \
+            -DUSE_BUNDLED_GTEST=ON
+          cmake --build build --target libsinsp_e2e_tests --parallel $(nproc)
+          sudo rm -vfr build/test/libsinsp_e2e/resources/_proc
 
       - name: Cache build
-        uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        uses: actions/cache/save@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
         if: always()
         id: cache
         with:
@@ -105,7 +99,7 @@ jobs:
   test-e2e:
     name: test-e2e-${{ matrix.arch }}-${{ matrix.driver.name }} 😇 (bundled_deps)
     needs: [build-test-e2e]
-    runs-on: ${{ (matrix.arch == 'arm64' && 'ubuntu-22.04-arm') || 'ubuntu-22.04' }}
+    runs-on: ${{ (matrix.arch == 'arm64' && 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     strategy:
       matrix:
         arch: [amd64, arm64]
@@ -113,20 +107,20 @@ jobs:
       fail-fast: false
     steps:
       - name: Checkout Libs ⤵️
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           fetch-depth: 0
 
       - name: Restore build
         id: cache
-        uses: actions/cache/restore@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
         with:
           path: build
           key: build-e2e-${{ matrix.arch }}-${{ github.run_id }}
           restore-keys: build-e2e-
 
       - name: Fix kernel mmap rnd bits
-        # Asan in llvm 14 provided in ubuntu 22.04 is incompatible with
+        # Asan in llvm 14 provided in ubuntu 24.04 is incompatible with
         # high-entropy ASLR in much newer kernels that GitHub runners are
         # using leading to random crashes: https://reviews.llvm.org/D148280
         run: sudo sysctl vm.mmap_rnd_bits=28
@@ -142,18 +136,18 @@ jobs:
 
       - name: Install deps
         run: |
-          sudo apt install -y --no-install-recommends clang gcc llvm build-essential cmake python3 quota linux-headers-$(uname -r)
+          sudo apt install -y --no-install-recommends clang gcc llvm build-essential python3 quota linux-headers-$(uname -r)
+
+      - name: Install cmake 🌊
+        uses: ./.github/actions/install-cmake
 
         # We have no guarantees that the kernel version is the same for the
         # different workers, so we rebuild the drivers.
       - name: Rebuild drivers
         run: |
-          pushd build
-          make -B driver bpf
-          pushd test/libsinsp_e2e/resources/
+          cmake --build build --target driver bpf --parallel $(nproc) -- -B # -B only works if make is the generator.
+          pushd build/test/libsinsp_e2e/resources/
           sudo tar xzf fake-proc.tar.gz
-          popd
-          popd
 
       - name: Run e2e tests with ${{ matrix.driver.name }} 🏎️
         if: matrix.arch == 'amd64'

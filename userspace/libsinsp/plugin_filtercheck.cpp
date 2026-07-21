@@ -49,7 +49,7 @@ int32_t sinsp_filter_check_plugin::parse_field_name(std::string_view val,
 
 	m_arg_present = false;
 	m_arg_key = NULL;
-	m_arg_index = 0;
+	m_arg_index = -1;
 	m_argstr.clear();
 
 	// the field is parsed successfully
@@ -95,7 +95,12 @@ int32_t sinsp_filter_check_plugin::parse_field_name(std::string_view val,
 
 			// parse the argument content, which can either be an index or a key
 			if(m_info->m_fields[m_field_id].m_flags & filtercheck_field_flags::EPF_ARG_INDEX) {
-				extract_arg_index(val);
+				// Do NOT throw any exception if we want also try to
+				// parse the arg as key string,
+				// so that we support arguments that can be both index or key.
+				extract_arg_index(val,
+				                  !(m_info->m_fields[m_field_id].m_flags &
+				                    filtercheck_field_flags::EPF_ARG_KEY));
 			}
 			if(m_info->m_fields[m_field_id].m_flags & filtercheck_field_flags::EPF_ARG_KEY) {
 				extract_arg_key();
@@ -122,6 +127,7 @@ std::unique_ptr<sinsp_filter_check> sinsp_filter_check_plugin::allocate_new() {
 
 bool sinsp_filter_check_plugin::extract_nocache(sinsp_evt* evt,
                                                 std::vector<extract_value_t>& values,
+                                                std::vector<extract_offset_t>* offsets,
                                                 bool sanitize_strings) {
 	// reject the event if it comes from an unknown event source
 	if(evt->get_source_idx() == sinsp_no_event_source_idx) {
@@ -164,7 +170,13 @@ bool sinsp_filter_check_plugin::extract_nocache(sinsp_evt* evt,
 	efield.arg_present = m_arg_present;
 	efield.ftype = type;
 	efield.flist = m_info->m_fields[m_field_id].m_flags & EPF_IS_LIST;
-	if(!m_eplugin->extract_fields(evt, num_fields, &efield) || efield.res_len == 0) {
+	ss_plugin_extract_value_offsets eoffset = {nullptr, nullptr};
+	ss_plugin_extract_value_offsets* eoptr = nullptr;
+	if(offsets) {
+		eoptr = &eoffset;
+	}
+	if(!m_eplugin->extract_fields_and_offsets(evt, num_fields, &efield, eoptr) ||
+	   efield.res_len == 0) {
 		return false;
 	}
 
@@ -202,12 +214,16 @@ bool sinsp_filter_check_plugin::extract_nocache(sinsp_evt* evt,
 			break;
 		}
 		values.push_back(res);
+
+		if(offsets && eoffset.start && eoffset.length) {
+			offsets->emplace_back(extract_offset_t{eoffset.start[i], eoffset.length[i]});
+		}
 	}
 
 	return true;
 }
 
-void sinsp_filter_check_plugin::extract_arg_index(std::string_view full_field_name) {
+void sinsp_filter_check_plugin::extract_arg_index(std::string_view full_field_name, bool required) {
 	int length = m_argstr.length();
 	bool is_valid = true;
 	std::string message = "";
@@ -239,8 +255,10 @@ void sinsp_filter_check_plugin::extract_arg_index(std::string_view full_field_na
 			message = " has an invalid index argument not representable on 64 bit: ";
 		}
 	}
-	throw sinsp_exception(string("filter ") + string(full_field_name) + string(" ") +
-	                      m_field->m_name + message + m_argstr);
+	if(required) {
+		throw sinsp_exception(string("filter ") + string(full_field_name) + string(" ") +
+		                      m_field->m_name + message + m_argstr);
+	}
 }
 
 // extract_arg_key() extracts a valid string from the argument. If we pass

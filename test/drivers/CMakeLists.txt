@@ -1,5 +1,7 @@
 message(STATUS "Drivers tests build enabled")
 
+find_package(GTest REQUIRED)
+
 # Configure ia32 action test
 option(ENABLE_IA32_TESTS "Enable ia32 tests. Require ia32 glibc and gcc." ON)
 if(ENABLE_IA32_TESTS)
@@ -10,22 +12,24 @@ if(ENABLE_IA32_TESTS)
 endif()
 
 # Syscall_exit suite files.
-file(GLOB_RECURSE SYSCALL_EXIT_TEST_SUITE
+file(GLOB_RECURSE SYSCALL_EXIT_TEST_SUITE CONFIGURE_DEPENDS
 	 ${CMAKE_CURRENT_SOURCE_DIR}/test_suites/syscall_exit_suite/*.cpp
 )
 
 # Syscall_enter suite files.
-file(GLOB_RECURSE SYSCALL_ENTER_TEST_SUITE
+file(GLOB_RECURSE SYSCALL_ENTER_TEST_SUITE CONFIGURE_DEPENDS
 	 ${CMAKE_CURRENT_SOURCE_DIR}/test_suites/syscall_enter_suite/*.cpp
 )
 
 # Generic tracepoints suite files.
-file(GLOB_RECURSE GENERIC_TRACEPOINTS_TEST_SUITE
+file(GLOB_RECURSE GENERIC_TRACEPOINTS_TEST_SUITE CONFIGURE_DEPENDS
 	 ${CMAKE_CURRENT_SOURCE_DIR}/test_suites/generic_tracepoints_suite/*.cpp
 )
 
 # Actions suite files
-file(GLOB_RECURSE ACTIONS_TEST_SUITE ${CMAKE_CURRENT_SOURCE_DIR}/test_suites/actions_suite/*.cpp)
+file(GLOB_RECURSE ACTIONS_TEST_SUITE CONFIGURE_DEPENDS
+	 ${CMAKE_CURRENT_SOURCE_DIR}/test_suites/actions_suite/*.cpp
+)
 
 include(libscap)
 
@@ -43,7 +47,7 @@ set(DRIVERS_TEST_SOURCES
 
 set(DRIVERS_TEST_INCLUDE PRIVATE "${GTEST_INCLUDE}" "${LIBS_DIR}/driver/" "${LIBSCAP_INCLUDE_DIRS}")
 
-set(DRIVERS_TEST_LINK_LIBRARIES scap "${GTEST_LIB}" "${GTEST_MAIN_LIB}")
+set(DRIVERS_TEST_LINK_LIBRARIES scap GTest::gtest GTest::gtest_main)
 
 set(DRIVERS_TEST_DEPENDECIES scap gtest)
 

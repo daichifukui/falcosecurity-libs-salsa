@@ -9,32 +9,6 @@
 #include <helpers/interfaces/fixed_size_event.h>
 #include <helpers/interfaces/variable_size_event.h>
 
-/*=============================== ENTER EVENT ===========================*/
-
-SEC("tp_btf/sys_enter")
-int BPF_PROG(mkdir_e, struct pt_regs *regs, long id) {
-	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, MKDIR_E_SIZE, PPME_SYSCALL_MKDIR_2_E)) {
-		return 0;
-	}
-
-	ringbuf__store_event_header(&ringbuf);
-
-	/*=============================== COLLECT PARAMETERS  ===========================*/
-
-	/* Parameter 1: mode (type: PT_UINT32) */
-	uint32_t mode = (uint32_t)extract__syscall_argument(regs, 1);
-	ringbuf__store_u32(&ringbuf, mode);
-
-	/*=============================== COLLECT PARAMETERS  ===========================*/
-
-	ringbuf__submit_event(&ringbuf);
-
-	return 0;
-}
-
-/*=============================== ENTER EVENT ===========================*/
-
 /*=============================== EXIT EVENT ===========================*/
 
 SEC("tp_btf/sys_exit")
@@ -54,6 +28,10 @@ int BPF_PROG(mkdir_x, struct pt_regs *regs, long ret) {
 	/* Parameter 2: path (type: PT_FSPATH) */
 	unsigned long path_pointer = extract__syscall_argument(regs, 0);
 	auxmap__store_charbuf_param(auxmap, path_pointer, MAX_PATH, USER);
+
+	/* Parameter 3: mode (type: PT_UINT32) */
+	uint32_t mode = (uint32_t)extract__syscall_argument(regs, 1);
+	auxmap__store_u32_param(auxmap, mode);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 

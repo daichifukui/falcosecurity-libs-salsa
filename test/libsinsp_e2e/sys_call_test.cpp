@@ -51,6 +51,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <cassert>
+#include <climits>
 #include <list>
 #include <numeric>
 
@@ -92,7 +93,9 @@ TEST_F(sys_call_test, stat) {
 
 	event_filter_t filter = [&](sinsp_evt* evt) {
 		std::string evt_name(evt->get_name());
-		return evt_name.find("stat") != std::string::npos && m_tid_filter(evt);
+		// TODO(ekoops): remove the PPME_IS_EXIT check once we remove the sys_enter dispatcher.
+		return evt_name.find("stat") != std::string::npos && m_tid_filter(evt) &&
+		       PPME_IS_EXIT(evt->get_type());
 	};
 
 	run_callback_t test = [](sinsp* inspector) {
@@ -102,7 +105,7 @@ TEST_F(sys_call_test, stat) {
 
 	captured_event_callback_t callback = [&](const callback_param& param) { callnum++; };
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(2, callnum);
+	EXPECT_EQ(1, callnum);
 }
 
 TEST_F(sys_call_test, open_close) {
@@ -129,6 +132,7 @@ TEST_F(sys_call_test, open_close) {
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
+	// open_x/openat_x + close_x -> 2 expected calls.
 	EXPECT_EQ(2, callnum);
 }
 
@@ -158,6 +162,7 @@ TEST_F(sys_call_test, open_close_dropping) {
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter, setup); });
+	// open_x/openat_x + close_x -> 2 expected calls.
 	EXPECT_EQ(2, callnum);
 }
 
@@ -173,7 +178,7 @@ TEST_F(sys_call_test, fcntl_getfd) {
 	captured_event_callback_t callback = [&](const callback_param& param) { callnum++; };
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(2, callnum);
+	EXPECT_EQ(1, callnum);
 }
 
 TEST_F(sys_call_test, fcntl_getfd_dropping) {
@@ -205,7 +210,7 @@ TEST_F(sys_call_test, bind_error) {
 	captured_event_callback_t callback = [&](const callback_param& param) { callnum++; };
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(2, callnum);
+	EXPECT_EQ(1, callnum);
 }
 
 TEST_F(sys_call_test, bind_error_dropping) {
@@ -223,7 +228,7 @@ TEST_F(sys_call_test, bind_error_dropping) {
 
 	ASSERT_NO_FATAL_FAILURE(
 	        { event_capture::run(test, callback, filter, event_capture::do_nothing, setup); });
-	EXPECT_EQ(1, callnum);
+	EXPECT_EQ(0, callnum);
 }
 
 TEST_F(sys_call_test, close_badfd) {
@@ -247,7 +252,7 @@ TEST_F(sys_call_test, close_badfd) {
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(4, callnum);
+	EXPECT_EQ(2, callnum);
 }
 
 TEST_F(sys_call_test, close_badfd_dropping) {
@@ -284,10 +289,8 @@ TEST_F(sys_call_test, poll_timeout) {
 	int callnum = 0;
 
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		uint16_t type = evt->get_type();
-		auto ti = evt->get_thread_info(false);
-		return (type == PPME_SYSCALL_POLL_E || type == PPME_SYSCALL_POLL_X) &&
-		       ti->m_comm == "test_helper";
+		auto ti = evt->get_thread_info();
+		return evt->get_type() == PPME_SYSCALL_POLL_X && ti->m_comm == "test_helper";
 	};
 
 	std::string my_pipe[2];
@@ -309,17 +312,7 @@ TEST_F(sys_call_test, poll_timeout) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_POLL_E) {
-			//
-			// stdin and stdout can be a file or a fifo depending
-			// on how the tests are invoked
-			//
-			std::string fds = e->get_param_value_str("fds");
-			std::string expected_fds = my_pipe[0] + ":p1 " + my_pipe[1] + ":p4";
-			EXPECT_EQ(expected_fds, fds) << "Value of fds is not one of expected values: " << fds;
-			EXPECT_EQ("20", e->get_param_value_str("timeout"));
-			callnum++;
-		} else if(type == PPME_SYSCALL_POLL_X) {
+		if(type == PPME_SYSCALL_POLL_X) {
 			std::string fds = e->get_param_value_str("fds");
 			std::string expected_fds = my_pipe[0] + ":p0 " + my_pipe[1] + ":p4";
 			int64_t res = std::stol(e->get_param_value_str("res"));
@@ -348,7 +341,7 @@ TEST_F(sys_call_test, poll_timeout) {
 		}
 	};
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(2, callnum);
+	EXPECT_EQ(1, callnum);
 }
 #endif
 
@@ -358,38 +351,29 @@ TEST(inspector, invalid_file_name) {
 }
 
 TEST_F(sys_call_test, ioctl) {
-	int callnum = 0;
-
-	event_filter_t filter = [&](sinsp_evt* evt) { return m_tid_filter(evt); };
+	event_filter_t filter = [&](sinsp_evt* evt) {
+		return m_tid_filter(evt) && evt->get_type() == PPME_SYSCALL_IOCTL_3_X;
+	};
 
 	int status;
 	run_callback_t test = [&](sinsp* inspector) {
-		int fd;
-
-		fd = open("/dev/ttyS0", O_RDONLY);
+		int fd = open("/dev/ttyS0", O_RDONLY);
 		ioctl(fd, TIOCMGET, &status);
 		close(fd);
 	};
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-
-		if(type == PPME_SYSCALL_IOCTL_3_E) {
-			std::ostringstream oss;
-			oss << std::hex << std::uppercase << TIOCMGET;
-			EXPECT_EQ("<f>/dev/ttyS0", e->get_param_value_str("fd"));
-			EXPECT_EQ(oss.str(), e->get_param_value_str("request"));
-			oss.str("");
-			oss.clear();
-			oss << std::hex << std::uppercase << ((unsigned long)&status);
-			EXPECT_EQ(oss.str(), e->get_param_value_str("argument"));
-			callnum++;
-		} else if(type == PPME_SYSCALL_IOCTL_3_X) {
-			string res = e->get_param_value_str("res");
-			EXPECT_TRUE(res == "0" || res == "EIO");
-			callnum++;
-		}
+		string res = e->get_param_value_str("res");
+		EXPECT_TRUE(res == "0" || res == "EIO");
+		std::ostringstream oss;
+		oss << std::hex << std::uppercase << TIOCMGET;
+		EXPECT_EQ("<f>/dev/ttyS0", e->get_param_value_str("fd"));
+		EXPECT_EQ(oss.str(), e->get_param_value_str("request"));
+		oss.str("");
+		oss.clear();
+		oss << std::hex << std::uppercase << (unsigned long)&status;
+		EXPECT_EQ(oss.str(), e->get_param_value_str("argument"));
 	};
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
 }
@@ -397,7 +381,9 @@ TEST_F(sys_call_test, ioctl) {
 TEST_F(sys_call_test, shutdown) {
 	int callnum = 0;
 
-	event_filter_t filter = [&](sinsp_evt* evt) { return m_tid_filter(evt); };
+	event_filter_t filter = [&](sinsp_evt* evt) {
+		return m_tid_filter(evt) && evt->get_type() == PPME_SOCKET_SHUTDOWN_X;
+	};
 
 	int sock;
 	run_callback_t test = [&](sinsp* inspector) {
@@ -415,29 +401,21 @@ TEST_F(sys_call_test, shutdown) {
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-
-		if(type == PPME_SOCKET_SHUTDOWN_E) {
-			EXPECT_EQ(std::to_string(sock), e->get_param_value_str("fd", false));
-
-			if(callnum == 0) {
-				EXPECT_EQ("0", e->get_param_value_str("how", false));
-			} else if(callnum == 2) {
-				EXPECT_EQ("1", e->get_param_value_str("how", false));
-			} else if(callnum == 4) {
-				EXPECT_EQ("2", e->get_param_value_str("how", false));
-			}
-
-			callnum++;
-		} else if(type == PPME_SOCKET_SHUTDOWN_X) {
-			EXPECT_GT(0, std::stoll(e->get_param_value_str("res", false)));
-			callnum++;
+		EXPECT_GT(0, std::stoll(e->get_param_value_str("res", false)));
+		EXPECT_EQ(std::to_string(sock), e->get_param_value_str("fd", false));
+		if(callnum == 0) {
+			EXPECT_EQ("0", e->get_param_value_str("how", false));
+		} else if(callnum == 1) {
+			EXPECT_EQ("1", e->get_param_value_str("how", false));
+		} else if(callnum == 2) {
+			EXPECT_EQ("2", e->get_param_value_str("how", false));
 		}
+		callnum++;
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
 
-	EXPECT_EQ(6, callnum);
+	EXPECT_EQ(3, callnum);
 }
 
 TEST_F(sys_call_test, timerfd) {
@@ -483,15 +461,13 @@ TEST_F(sys_call_test, timerfd) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_TIMERFD_CREATE_E) {
+		if(type == PPME_SYSCALL_TIMERFD_CREATE_X) {
+			EXPECT_EQ(fd, std::stoll(e->get_param_value_str("res", false)));
 			EXPECT_EQ(0, std::stoll(e->get_param_value_str("clockid")));
 			EXPECT_EQ(0, std::stoll(e->get_param_value_str("flags")));
 			callnum++;
-		} else if(type == PPME_SYSCALL_TIMERFD_CREATE_X) {
-			EXPECT_EQ(fd, std::stoll(e->get_param_value_str("res", false)));
-			callnum++;
-		} else if(type == PPME_SYSCALL_READ_E) {
-			if(callnum == 2) {
+		} else if(type == PPME_SYSCALL_READ_X) {
+			if(callnum == 1) {
 				EXPECT_EQ("<t>", e->get_param_value_str("fd"));
 				EXPECT_EQ(fd, std::stoll(e->get_param_value_str("fd", false)));
 				callnum++;
@@ -509,7 +485,7 @@ TEST_F(sys_call_test, timerfd) {
 		                   libsinsp::events::all_sc_set());
 	});
 
-	EXPECT_EQ(3, callnum);
+	EXPECT_EQ(2, callnum);
 }
 
 TEST_F(sys_call_test, timestamp) {
@@ -570,36 +546,26 @@ TEST_F(sys_call_test, brk) {
 	uint32_t before_brk_vmrss;
 	uint32_t after_brk_vmsize;
 	uint32_t after_brk_vmrss;
-	bool ignore_this_call = false;
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_BRK_4_E) {
+		if(e->get_type() == PPME_SYSCALL_BRK_4_X) {
 			uint64_t addr = e->get_param_by_name("addr")->as<uint64_t>();
 			if(addr == 0) {
-				ignore_this_call = true;
-				return;
-			}
-
-			callnum++;
-		} else if(type == PPME_SYSCALL_BRK_4_X) {
-			if(ignore_this_call) {
-				ignore_this_call = false;
 				return;
 			}
 
 			uint32_t vmsize = e->get_param_by_name("vm_size")->as<uint32_t>();
 			uint32_t vmrss = e->get_param_by_name("vm_rss")->as<uint32_t>();
 
-			EXPECT_EQ(e->get_thread_info(false)->m_vmsize_kb, vmsize);
-			EXPECT_EQ(e->get_thread_info(false)->m_vmrss_kb, vmrss);
+			EXPECT_EQ(e->get_thread_info()->m_vmsize_kb, vmsize);
+			EXPECT_EQ(e->get_thread_info()->m_vmrss_kb, vmrss);
 
-			if(callnum == 1) {
+			if(callnum == 0) {
 				before_brk_vmsize = vmsize;
 				before_brk_vmrss = vmrss;
-			} else if(callnum == 3) {
+			} else if(callnum == 1) {
 				after_brk_vmsize = vmsize;
 				after_brk_vmrss = vmrss;
 
@@ -612,7 +578,7 @@ TEST_F(sys_call_test, brk) {
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(4, callnum);
+	EXPECT_EQ(2, callnum);
 }
 
 TEST_F(sys_call_test, mmap) {
@@ -638,28 +604,30 @@ TEST_F(sys_call_test, mmap) {
 		munmap(p, 1003520);
 	};
 
-	uint32_t enter_vmsize;
-	uint32_t enter_vmrss;
-	uint32_t exit_vmsize;
-	uint32_t exit_vmrss;
-
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_MUNMAP_E) {
+		if(type == PPME_SYSCALL_MUNMAP_X) {
 			callnum++;
 
-			enter_vmsize = e->get_thread_info(false)->m_vmsize_kb;
-			enter_vmrss = e->get_thread_info(false)->m_vmrss_kb;
+			const auto exit_vmsize = e->get_param_by_name("vm_size")->as<uint32_t>();
+			const auto exit_vmrss = e->get_param_by_name("vm_rss")->as<uint32_t>();
+			const auto exit_vmswap = e->get_param_by_name("vm_swap")->as<uint32_t>();
+			EXPECT_EQ(e->get_thread_info()->m_vmsize_kb, exit_vmsize);
+			EXPECT_EQ(e->get_thread_info()->m_vmrss_kb, exit_vmrss);
+			EXPECT_EQ(e->get_thread_info()->m_vmswap_kb, exit_vmswap);
 
 			switch(callnum) {
 			case 1:
+				EXPECT_EQ("EINVAL", e->get_param_value_str("res"));
+				EXPECT_EQ("-22", e->get_param_value_str("res", false));
 				EXPECT_EQ("50", e->get_param_value_str("addr"));
 				EXPECT_EQ("300", e->get_param_value_str("length"));
 				break;
-			case 7: {
-				uint64_t addr = e->get_param_by_name("addr")->as<uint64_t>();
+			case 4: {
+				EXPECT_EQ("0", e->get_param_value_str("res"));
+				auto addr = e->get_param_by_name("addr")->as<uint64_t>();
 #ifdef __LP64__
 				EXPECT_EQ((uint64_t)p, addr);
 #else
@@ -671,35 +639,20 @@ TEST_F(sys_call_test, mmap) {
 			default:
 				callnum--;
 			}
-		} else if(type == PPME_SYSCALL_MUNMAP_X) {
+		} else if(type == PPME_SYSCALL_MMAP_X || type == PPME_SYSCALL_MMAP2_X) {
 			callnum++;
 
-			exit_vmsize = e->get_param_by_name("vm_size")->as<uint32_t>();
-			exit_vmrss = e->get_param_by_name("vm_rss")->as<uint32_t>();
-			EXPECT_EQ(e->get_thread_info(false)->m_vmsize_kb, exit_vmsize);
-			EXPECT_EQ(e->get_thread_info(false)->m_vmrss_kb, exit_vmrss);
+			const auto exit_vmsize = e->get_param_by_name("vm_size")->as<uint32_t>();
+			const auto exit_vmrss = e->get_param_by_name("vm_rss")->as<uint32_t>();
+			const auto exit_vmswap = e->get_param_by_name("vm_swap")->as<uint32_t>();
+			EXPECT_EQ(e->get_thread_info()->m_vmsize_kb, exit_vmsize);
+			EXPECT_EQ(e->get_thread_info()->m_vmrss_kb, exit_vmrss);
+			EXPECT_EQ(e->get_thread_info()->m_vmswap_kb, exit_vmswap);
 
 			switch(callnum) {
-			case 2:
-				EXPECT_EQ("EINVAL", e->get_param_value_str("res"));
-				EXPECT_EQ("-22", e->get_param_value_str("res", false));
-				break;
-			case 8:
-				EXPECT_EQ("0", e->get_param_value_str("res"));
-				EXPECT_GT(enter_vmsize, exit_vmsize + 500);
-				EXPECT_GE(enter_vmrss, enter_vmrss);
-				break;
-			default:
-				callnum--;
-			}
-		} else if(type == PPME_SYSCALL_MMAP_E || type == PPME_SYSCALL_MMAP2_E) {
-			callnum++;
-
-			enter_vmsize = e->get_thread_info(false)->m_vmsize_kb;
-			enter_vmrss = e->get_thread_info(false)->m_vmrss_kb;
-
-			switch(callnum) {
-			case 3:
+			case 2: {
+				uint64_t res = e->get_param_by_name("res")->as<uint64_t>();
+				EXPECT_EQ(-errno2, (int64_t)res);
 				EXPECT_EQ("0", e->get_param_value_str("addr"));
 				EXPECT_EQ("0", e->get_param_value_str("length"));
 				EXPECT_EQ("PROT_READ|PROT_WRITE|PROT_EXEC", e->get_param_value_str("prot"));
@@ -712,13 +665,17 @@ TEST_F(sys_call_test, mmap) {
 #else
 				EXPECT_EQ("-1", e->get_param_value_str("fd", false));
 #endif
-				if(type == PPME_SYSCALL_MMAP_E) {
+				if(type == PPME_SYSCALL_MMAP_X) {
 					EXPECT_EQ("0", e->get_param_value_str("offset"));
 				} else {
 					EXPECT_EQ("0", e->get_param_value_str("pgoffset"));
 				}
 				break;
-			case 5:
+			}
+			case 3: {
+				uint64_t res = e->get_param_by_name("res")->as<uint64_t>();
+				EXPECT_EQ((uint64_t)p, res);
+
 				EXPECT_EQ("0", e->get_param_value_str("addr"));
 				EXPECT_EQ("1003520", e->get_param_value_str("length"));
 				EXPECT_EQ("PROT_READ|PROT_WRITE", e->get_param_value_str("prot"));
@@ -729,34 +686,11 @@ TEST_F(sys_call_test, mmap) {
 #else
 				EXPECT_EQ("-1", e->get_param_value_str("fd", false));
 #endif
-				if(type == PPME_SYSCALL_MMAP_E) {
+				if(type == PPME_SYSCALL_MMAP_X) {
 					EXPECT_EQ("0", e->get_param_value_str("offset"));
 				} else {
 					EXPECT_EQ("0", e->get_param_value_str("pgoffset"));
 				}
-				break;
-			default:
-				callnum--;
-			}
-		} else if(type == PPME_SYSCALL_MMAP_X || type == PPME_SYSCALL_MMAP2_X) {
-			callnum++;
-
-			exit_vmsize = e->get_param_by_name("vm_size")->as<uint32_t>();
-			exit_vmrss = e->get_param_by_name("vm_rss")->as<uint32_t>();
-			EXPECT_EQ(e->get_thread_info(false)->m_vmsize_kb, exit_vmsize);
-			EXPECT_EQ(e->get_thread_info(false)->m_vmrss_kb, exit_vmrss);
-
-			switch(callnum) {
-			case 4: {
-				uint64_t res = e->get_param_by_name("res")->as<uint64_t>();
-				EXPECT_EQ(-errno2, (int64_t)res);
-				break;
-			}
-			case 6: {
-				uint64_t res = e->get_param_by_name("res")->as<uint64_t>();
-				EXPECT_EQ((uint64_t)p, res);
-				EXPECT_GT(exit_vmsize, enter_vmsize + 500);
-				EXPECT_GE(exit_vmrss, enter_vmrss);
 				break;
 			}
 			default:
@@ -766,15 +700,14 @@ TEST_F(sys_call_test, mmap) {
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(8, callnum);
+	EXPECT_EQ(4, callnum);
 }
 
 TEST_F(sys_call_test, quotactl_ko) {
 	int callnum = 0;
 
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		return evt->get_type() == PPME_SYSCALL_QUOTACTL_X ||
-		       evt->get_type() == PPME_SYSCALL_QUOTACTL_E;
+		return evt->get_type() == PPME_SYSCALL_QUOTACTL_X;
 	};
 
 	run_callback_t test = [&](sinsp* inspector) {
@@ -787,37 +720,25 @@ TEST_F(sys_call_test, quotactl_ko) {
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-		if(type == PPME_SYSCALL_QUOTACTL_E) {
-			++callnum;
-			switch(callnum) {
-			case 1:
-
-				printf("quotactl: on str: %s\n", e->get_param_value_str("cmd").c_str());
-				EXPECT_EQ("Q_QUOTAON", e->get_param_value_str("cmd"));
-				EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
-				EXPECT_EQ("QFMT_VFS_V0", e->get_param_value_str("quota_fmt"));
-				break;
-			case 3:
-				EXPECT_EQ("Q_QUOTAOFF", e->get_param_value_str("cmd"));
-				EXPECT_EQ("GRPQUOTA", e->get_param_value_str("type"));
-			}
-		} else if(type == PPME_SYSCALL_QUOTACTL_X) {
-			++callnum;
-			switch(callnum) {
-			case 2:
-				EXPECT_EQ("-2", e->get_param_value_str("res", false));
-				EXPECT_EQ("/dev/xxx", e->get_param_value_str("special"));
-				EXPECT_EQ("/quota.user", e->get_param_value_str("quotafilepath"));
-				break;
-			case 4:
-				EXPECT_EQ("-2", e->get_param_value_str("res", false));
-				EXPECT_EQ("/dev/xxx", e->get_param_value_str("special"));
-			}
+		++callnum;
+		switch(callnum) {
+		case 1:
+			EXPECT_EQ("-2", e->get_param_value_str("res", false));
+			EXPECT_EQ("/dev/xxx", e->get_param_value_str("special"));
+			EXPECT_EQ("/quota.user", e->get_param_value_str("quotafilepath"));
+			EXPECT_EQ("Q_QUOTAON", e->get_param_value_str("cmd"));
+			EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
+			EXPECT_EQ("QFMT_VFS_V0", e->get_param_value_str("quota_fmt"));
+			break;
+		case 2:
+			EXPECT_EQ("-2", e->get_param_value_str("res", false));
+			EXPECT_EQ("/dev/xxx", e->get_param_value_str("special"));
+			EXPECT_EQ("Q_QUOTAOFF", e->get_param_value_str("cmd"));
+			EXPECT_EQ("GRPQUOTA", e->get_param_value_str("type"));
 		}
 	};
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(4, callnum);
+	EXPECT_EQ(2, callnum);
 }
 
 TEST_F(sys_call_test, quotactl_ok) {
@@ -829,7 +750,7 @@ TEST_F(sys_call_test, quotactl_ok) {
 	// Setup a tmpdisk to test quotas
 	char command[] =
 	        "dd if=/dev/zero of=/tmp/testquotactl bs=1M count=200 &&\n"
-	        "echo y | mkfs.ext4 -q /tmp/testquotactl &&\n"
+	        "echo y | mkfs.ext4 -O quota -q /tmp/testquotactl &&\n"
 	        "mkdir -p /tmp/testquotamnt &&\n"
 	        "mount -o usrquota,grpquota,loop=/dev/loop0 /tmp/testquotactl /tmp/testquotamnt &&\n"
 	        "quotacheck -cug /tmp/testquotamnt";
@@ -840,15 +761,14 @@ TEST_F(sys_call_test, quotactl_ok) {
 	}
 
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		return evt->get_type() == PPME_SYSCALL_QUOTACTL_X ||
-		       evt->get_type() == PPME_SYSCALL_QUOTACTL_E;
+		return evt->get_type() == PPME_SYSCALL_QUOTACTL_X;
 	};
 
 	struct dqblk mydqblk;
 	struct dqinfo mydqinfo;
 	run_callback_t test = [&](sinsp* inspector) {
 		quotactl(QCMD(Q_QUOTAON, USRQUOTA),
-		         "/dev/loop0",
+		         "/dev/testquotamnt",
 		         2,
 		         (caddr_t) "/tmp/testquotamnt/aquota.user");  // 2 => QFMT_VFS_V0
 		quotactl(QCMD(Q_GETQUOTA, USRQUOTA), "/dev/loop0", 0, (caddr_t)&mydqblk);  // 0 => root user
@@ -858,81 +778,66 @@ TEST_F(sys_call_test, quotactl_ok) {
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-		if(type == PPME_SYSCALL_QUOTACTL_E) {
-			++callnum;
-			switch(callnum) {
-			case 1:
-				EXPECT_EQ("Q_QUOTAON", e->get_param_value_str("cmd"));
-				EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
-				EXPECT_EQ("QFMT_VFS_V0", e->get_param_value_str("quota_fmt"));
-				break;
-			case 3:
-				EXPECT_EQ("Q_GETQUOTA", e->get_param_value_str("cmd"));
-				EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
-				EXPECT_EQ("0", e->get_param_value_str("id"));
-				break;
-			case 5:
-				EXPECT_EQ("Q_GETINFO", e->get_param_value_str("cmd"));
-				EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
-				break;
-			case 7:
-				EXPECT_EQ("Q_QUOTAOFF", e->get_param_value_str("cmd"));
-				EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
-				break;
-			}
-		} else if(type == PPME_SYSCALL_QUOTACTL_X) {
-			++callnum;
-			switch(callnum) {
-			case 2:
-				EXPECT_EQ("0", e->get_param_value_str("res", false));
-				EXPECT_EQ("/dev/loop0", e->get_param_value_str("special"));
-				EXPECT_EQ("/tmp/testquotamnt/aquota.user", e->get_param_value_str("quotafilepath"));
-				break;
-			case 4:
-				EXPECT_EQ("0", e->get_param_value_str("res", false));
-				EXPECT_EQ("/dev/loop0", e->get_param_value_str("special"));
-				EXPECT_EQ(mydqblk.dqb_bhardlimit,
-				          *reinterpret_cast<const uint64_t*>(
-				                  e->get_param_by_name("dqb_bhardlimit")->m_val));
-				EXPECT_EQ(mydqblk.dqb_bsoftlimit,
-				          *reinterpret_cast<const uint64_t*>(
-				                  e->get_param_by_name("dqb_bsoftlimit")->m_val));
-				EXPECT_EQ(mydqblk.dqb_curspace,
-				          *reinterpret_cast<const uint64_t*>(
-				                  e->get_param_by_name("dqb_curspace")->m_val));
-				EXPECT_EQ(mydqblk.dqb_ihardlimit,
-				          *reinterpret_cast<const uint64_t*>(
-				                  e->get_param_by_name("dqb_ihardlimit")->m_val));
-				EXPECT_EQ(mydqblk.dqb_isoftlimit,
-				          *reinterpret_cast<const uint64_t*>(
-				                  e->get_param_by_name("dqb_isoftlimit")->m_val));
-				EXPECT_EQ(mydqblk.dqb_btime,
-				          *reinterpret_cast<const uint64_t*>(
-				                  e->get_param_by_name("dqb_btime")->m_val));
-				EXPECT_EQ(mydqblk.dqb_itime,
-				          *reinterpret_cast<const uint64_t*>(
-				                  e->get_param_by_name("dqb_itime")->m_val));
-				break;
-			case 6:
-				EXPECT_EQ("0", e->get_param_value_str("res", false));
-				EXPECT_EQ("/dev/loop0", e->get_param_value_str("special"));
-				EXPECT_EQ(mydqinfo.dqi_bgrace,
-				          *reinterpret_cast<const uint64_t*>(
-				                  e->get_param_by_name("dqi_bgrace")->m_val));
-				EXPECT_EQ(mydqinfo.dqi_igrace,
-				          *reinterpret_cast<const uint64_t*>(
-				                  e->get_param_by_name("dqi_igrace")->m_val));
-				break;
-			case 8:
-				EXPECT_EQ("0", e->get_param_value_str("res", false));
-				EXPECT_EQ("/dev/loop0", e->get_param_value_str("special"));
-				break;
-			}
+		++callnum;
+		switch(callnum) {
+		case 1:
+			EXPECT_EQ("0", e->get_param_value_str("res", false));
+			EXPECT_EQ("/dev/testquotamnt", e->get_param_value_str("special"));
+			EXPECT_EQ("/tmp/testquotamnt/aquota.user", e->get_param_value_str("quotafilepath"));
+			EXPECT_EQ("Q_QUOTAON", e->get_param_value_str("cmd"));
+			EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
+			EXPECT_EQ("QFMT_VFS_V0", e->get_param_value_str("quota_fmt"));
+			break;
+		case 2:
+			EXPECT_EQ("0", e->get_param_value_str("res", false));
+			EXPECT_EQ("/dev/loop0", e->get_param_value_str("special"));
+			EXPECT_EQ(mydqblk.dqb_bhardlimit,
+			          *reinterpret_cast<const uint64_t*>(
+			                  e->get_param_by_name("dqb_bhardlimit")->data()));
+			EXPECT_EQ(mydqblk.dqb_bsoftlimit,
+			          *reinterpret_cast<const uint64_t*>(
+			                  e->get_param_by_name("dqb_bsoftlimit")->data()));
+			EXPECT_EQ(mydqblk.dqb_curspace,
+			          *reinterpret_cast<const uint64_t*>(
+			                  e->get_param_by_name("dqb_curspace")->data()));
+			EXPECT_EQ(mydqblk.dqb_ihardlimit,
+			          *reinterpret_cast<const uint64_t*>(
+			                  e->get_param_by_name("dqb_ihardlimit")->data()));
+			EXPECT_EQ(mydqblk.dqb_isoftlimit,
+			          *reinterpret_cast<const uint64_t*>(
+			                  e->get_param_by_name("dqb_isoftlimit")->data()));
+			EXPECT_EQ(
+			        mydqblk.dqb_btime,
+			        *reinterpret_cast<const uint64_t*>(e->get_param_by_name("dqb_btime")->data()));
+			EXPECT_EQ(
+			        mydqblk.dqb_itime,
+			        *reinterpret_cast<const uint64_t*>(e->get_param_by_name("dqb_itime")->data()));
+			EXPECT_EQ("Q_GETQUOTA", e->get_param_value_str("cmd"));
+			EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
+			EXPECT_EQ("0", e->get_param_value_str("id"));
+			break;
+		case 3:
+			EXPECT_EQ("0", e->get_param_value_str("res", false));
+			EXPECT_EQ("/dev/loop0", e->get_param_value_str("special"));
+			EXPECT_EQ(
+			        mydqinfo.dqi_bgrace,
+			        *reinterpret_cast<const uint64_t*>(e->get_param_by_name("dqi_bgrace")->data()));
+			EXPECT_EQ(
+			        mydqinfo.dqi_igrace,
+			        *reinterpret_cast<const uint64_t*>(e->get_param_by_name("dqi_igrace")->data()));
+			EXPECT_EQ("Q_GETINFO", e->get_param_value_str("cmd"));
+			EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
+			break;
+		case 4:
+			EXPECT_EQ("0", e->get_param_value_str("res", false));
+			EXPECT_EQ("/dev/loop0", e->get_param_value_str("special"));
+			EXPECT_EQ("Q_QUOTAOFF", e->get_param_value_str("cmd"));
+			EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
+			break;
 		}
 	};
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(8, callnum);
+	EXPECT_EQ(4, callnum);
 }
 
 TEST_F(sys_call_test, getsetuid_and_gid) {
@@ -961,23 +866,15 @@ TEST_F(sys_call_test, getsetuid_and_gid) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 		switch(type) {
-		case PPME_SYSCALL_SETUID_E:
-			++callnum;
-			EXPECT_EQ("0", e->get_param_value_str("uid", false));
-			EXPECT_EQ("root", e->get_param_value_str("uid"));
-			break;
 		case PPME_SYSCALL_SETUID_X:
 			++callnum;
 			EXPECT_EQ("0", e->get_param_value_str("res", false));
 			break;
-		case PPME_SYSCALL_SETGID_E:
-			++callnum;
-			EXPECT_EQ("6566", e->get_param_value_str("gid", false));
-			EXPECT_EQ("<NA>", e->get_param_value_str("gid"));
-			break;
 		case PPME_SYSCALL_SETGID_X:
 			++callnum;
 			EXPECT_EQ("0", e->get_param_value_str("res", false));
+			EXPECT_EQ("6566", e->get_param_value_str("gid", false));
+			EXPECT_EQ("<NA>", e->get_param_value_str("gid"));
 			break;
 		case PPME_SYSCALL_GETUID_X:
 			++callnum;
@@ -999,12 +896,6 @@ TEST_F(sys_call_test, getsetuid_and_gid) {
 			EXPECT_EQ("6566", e->get_param_value_str("egid", false));
 			EXPECT_EQ("<NA>", e->get_param_value_str("egid"));
 			break;
-		case PPME_SYSCALL_GETUID_E:
-		case PPME_SYSCALL_GETEUID_E:
-		case PPME_SYSCALL_GETGID_E:
-		case PPME_SYSCALL_GETEGID_E:
-			++callnum;
-			break;
 		}
 	};
 
@@ -1022,7 +913,7 @@ TEST_F(sys_call_test, getsetuid_and_gid) {
 		FAIL() << "Cannot restore initial id state.";
 	}
 
-	EXPECT_EQ(12, callnum);
+	EXPECT_EQ(6, callnum);
 }
 
 #ifdef __x86_64__
@@ -1037,7 +928,9 @@ TEST_F(sys_call_test32, execve_ia32_emulation) {
 		is_subprocess_execve = compiler.compile();
 	};
 
-	event_filter_t filter = [&](sinsp_evt* evt) { return is_subprocess_execve->run(evt); };
+	event_filter_t filter = [&](sinsp_evt* evt) {
+		return is_subprocess_execve->run(evt) && evt->get_type() == PPME_SYSCALL_EXECVE_19_X;
+	};
 
 	run_callback_t test = [&](sinsp* inspector) {
 		auto ret = system(LIBSINSP_TEST_RESOURCES_PATH "execve32 " LIBSINSP_TEST_RESOURCES_PATH
@@ -1047,59 +940,36 @@ TEST_F(sys_call_test32, execve_ia32_emulation) {
 	};
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
+		++callnum;
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-		auto tinfo = e->get_thread_info(true);
-		if(type == PPME_SYSCALL_EXECVE_19_E || type == PPME_SYSCALL_EXECVE_18_E ||
-		   type == PPME_SYSCALL_EXECVE_17_E) {
-			++callnum;
-			switch(callnum) {
-			case 1:
-				EXPECT_EQ(tinfo->m_comm, "libsinsp_e2e_te");
-				break;
-			case 3:
-				EXPECT_EQ(tinfo->m_comm, "sh");
-				break;
-			case 5:
-				EXPECT_EQ(tinfo->m_comm, "execve32");
-				break;
-			case 7:
-				EXPECT_EQ(tinfo->m_comm, "execve");
-				break;
-			}
-		} else if(type == PPME_SYSCALL_EXECVE_19_X || type == PPME_SYSCALL_EXECVE_18_X ||
-		          type == PPME_SYSCALL_EXECVE_17_X) {
-			++callnum;
-			EXPECT_EQ("0", e->get_param_value_str("res", false));
-			auto comm = e->get_param_value_str("comm", false);
-			switch(callnum) {
-			case 2:
-				EXPECT_EQ(comm, "sh");
-				break;
-			case 4:
-				EXPECT_EQ(comm, "execve32");
-				break;
-			case 6:
-				EXPECT_EQ(comm, "execve");
-				break;
-			case 8:
-				EXPECT_EQ(comm, "execve32");
-				break;
-			}
+		EXPECT_EQ("0", e->get_param_value_str("res", false));
+		auto comm = e->get_param_value_str("comm", false);
+		switch(callnum) {
+		case 1:
+			EXPECT_EQ(comm, "sh");
+			break;
+		case 2:
+			EXPECT_EQ(comm, "execve32");
+			break;
+		case 3:
+			EXPECT_EQ(comm, "execve");
+			break;
+		case 4:
+			EXPECT_EQ(comm, "execve32");
+			break;
 		}
 	};
 	ASSERT_NO_FATAL_FAILURE({
 		event_capture::run(test, callback, filter, event_capture::do_nothing, before_open);
 	});
-	EXPECT_EQ(8, callnum);
+	EXPECT_EQ(4, callnum);
 }
 
 TEST_F(sys_call_test32, quotactl_ko) {
 	int callnum = 0;
 
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		return evt->get_type() == PPME_SYSCALL_QUOTACTL_X ||
-		       evt->get_type() == PPME_SYSCALL_QUOTACTL_E;
+		return evt->get_type() == PPME_SYSCALL_QUOTACTL_X;
 	};
 
 	run_callback_t test = [&](sinsp* inspector) {
@@ -1109,35 +979,25 @@ TEST_F(sys_call_test32, quotactl_ko) {
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-		if(type == PPME_SYSCALL_QUOTACTL_E) {
-			++callnum;
-			switch(callnum) {
-			case 1:
-				EXPECT_EQ("Q_QUOTAON", e->get_param_value_str("cmd"));
-				EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
-				EXPECT_EQ("QFMT_VFS_V0", e->get_param_value_str("quota_fmt"));
-				break;
-			case 3:
-				EXPECT_EQ("Q_QUOTAOFF", e->get_param_value_str("cmd"));
-				EXPECT_EQ("GRPQUOTA", e->get_param_value_str("type"));
-			}
-		} else if(type == PPME_SYSCALL_QUOTACTL_X) {
-			++callnum;
-			switch(callnum) {
-			case 2:
-				EXPECT_EQ("-2", e->get_param_value_str("res", false));
-				EXPECT_EQ("/dev/xxx", e->get_param_value_str("special"));
-				EXPECT_EQ("/quota.user", e->get_param_value_str("quotafilepath"));
-				break;
-			case 4:
-				EXPECT_EQ("-2", e->get_param_value_str("res", false));
-				EXPECT_EQ("/dev/xxx", e->get_param_value_str("special"));
-			}
+		++callnum;
+		switch(callnum) {
+		case 1:
+			EXPECT_EQ("-2", e->get_param_value_str("res", false));
+			EXPECT_EQ("/dev/xxx", e->get_param_value_str("special"));
+			EXPECT_EQ("/quota.user", e->get_param_value_str("quotafilepath"));
+			EXPECT_EQ("Q_QUOTAON", e->get_param_value_str("cmd"));
+			EXPECT_EQ("USRQUOTA", e->get_param_value_str("type"));
+			EXPECT_EQ("QFMT_VFS_V0", e->get_param_value_str("quota_fmt"));
+			break;
+		case 2:
+			EXPECT_EQ("-2", e->get_param_value_str("res", false));
+			EXPECT_EQ("/dev/xxx", e->get_param_value_str("special"));
+			EXPECT_EQ("Q_QUOTAOFF", e->get_param_value_str("cmd"));
+			EXPECT_EQ("GRPQUOTA", e->get_param_value_str("type"));
 		}
 	};
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(4, callnum);
+	EXPECT_EQ(2, callnum);
 }
 
 #endif
@@ -1146,8 +1006,7 @@ TEST_F(sys_call_test, setns_test) {
 	int callnum = 0;
 	int fd;
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		return m_tid_filter(evt) &&
-		       (evt->get_type() == PPME_SYSCALL_SETNS_E || evt->get_type() == PPME_SYSCALL_SETNS_X);
+		return m_tid_filter(evt) && evt->get_type() == PPME_SYSCALL_SETNS_X;
 	};
 	run_callback_t test = [&](sinsp* inspector) {
 		fd = open("/proc/self/ns/net", O_RDONLY);
@@ -1157,59 +1016,53 @@ TEST_F(sys_call_test, setns_test) {
 	};
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-		switch(type) {
-		case PPME_SYSCALL_SETNS_E:
-			EXPECT_EQ("<f>/proc/self/ns/net", e->get_param_value_str("fd"));
-			break;
-		case PPME_SYSCALL_SETNS_X:
-			EXPECT_EQ("0", e->get_param_value_str("res"));
-			break;
-		}
+		EXPECT_EQ("0", e->get_param_value_str("res"));
+		EXPECT_EQ("<f>/proc/self/ns/net", e->get_param_value_str("fd"));
+		EXPECT_EQ((int64_t)fd, e->get_param_by_name("fd")->as<int64_t>());
+		ASSERT_EQ(PPM_CL_CLONE_NEWNET, e->get_param_by_name("nstype")->as<uint32_t>());
 		++callnum;
 	};
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(2, callnum);
+	EXPECT_EQ(1, callnum);
 }
 
 TEST_F(sys_call_test, unshare_) {
 	int callnum = 0;
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		auto tinfo = evt->get_thread_info(true);
-		return tinfo->get_comm() == "libsinsp_e2e_te" &&
-		       (evt->get_type() == PPME_SYSCALL_UNSHARE_E ||
-		        evt->get_type() == PPME_SYSCALL_UNSHARE_X);
+		auto tinfo = evt->get_thread_info();
+		if(tinfo == nullptr) {
+			auto sinsp = evt->get_inspector();
+			tinfo = sinsp->m_thread_manager->get_thread(evt->get_tid()).get();
+		}
+		return tinfo->get_comm() == "libsinsp_e2e_te" && evt->get_type() == PPME_SYSCALL_UNSHARE_X;
 	};
 	run_callback_t test = [&](sinsp* inspector) {
 		auto child = fork();
 		if(child == 0) {
 			unshare(CLONE_NEWUTS);
-			// _exit prevents asan from complaining for a false positive memory leak.
+			// _exit prevents asan from complaining about a false positive memory leak.
 			_exit(0);
 		}
 		waitpid(child, NULL, 0);
 	};
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-		switch(type) {
-		case PPME_SYSCALL_UNSHARE_E:
-			EXPECT_EQ("CLONE_NEWUTS", e->get_param_value_str("flags"));
-			break;
-		case PPME_SYSCALL_UNSHARE_X:
-			EXPECT_EQ("0", e->get_param_value_str("res"));
-			break;
-		}
+		EXPECT_EQ("CLONE_NEWUTS", e->get_param_value_str("flags"));
+		EXPECT_EQ("0", e->get_param_value_str("res"));
 		++callnum;
 	};
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(2, callnum);
+	EXPECT_EQ(1, callnum);
 }
 
 TEST_F(sys_call_test, sendmsg_recvmsg_SCM_RIGHTS) {
 	int callnum = 0;
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		auto tinfo = evt->get_thread_info(true);
+		auto tinfo = evt->get_thread_info();
+		if(tinfo == nullptr) {
+			auto sinsp = evt->get_inspector();
+			tinfo = sinsp->m_thread_manager->get_thread(evt->get_tid()).get();
+		}
 		return tinfo->get_comm() == "libsinsp_e2e_te" && evt->get_type() == PPME_SOCKET_RECVMSG_X;
 	};
 	run_callback_t test = [&](sinsp* inspector) {
@@ -1277,9 +1130,9 @@ TEST_F(sys_call_test, sendmsg_recvmsg_SCM_RIGHTS) {
 		sinsp_evt* e = param.m_evt;
 		if(e->get_num_params() >= 5) {
 			auto parinfo = e->get_param(4);
-			if(parinfo->m_len > sizeof(cmsghdr)) {
+			if(parinfo->len() > sizeof(cmsghdr)) {
 				cmsghdr cmsg = {};
-				memcpy(&cmsg, parinfo->m_val, sizeof(cmsghdr));
+				memcpy(&cmsg, parinfo->data(), sizeof(cmsghdr));
 				if(cmsg.cmsg_type == SCM_RIGHTS) {
 					++callnum;
 				}
@@ -1293,10 +1146,8 @@ TEST_F(sys_call_test, sendmsg_recvmsg_SCM_RIGHTS) {
 TEST_F(sys_call_test, ppoll_timeout) {
 	int callnum = 0;
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		auto ti = evt->get_thread_info(false);
-		return (evt->get_type() == PPME_SYSCALL_PPOLL_E ||
-		        evt->get_type() == PPME_SYSCALL_PPOLL_X) &&
-		       ti->m_comm == "test_helper";
+		return evt->get_type() == PPME_SYSCALL_PPOLL_X &&
+		       evt->get_thread_info()->m_comm == "test_helper";
 	};
 
 	run_callback_t test = [&](sinsp* inspector) {
@@ -1306,32 +1157,19 @@ TEST_F(sys_call_test, ppoll_timeout) {
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-
-		if(type == PPME_SYSCALL_PPOLL_E) {
-			//
-			// stdin and stdout can be a file or a fifo depending
-			// on how the tests are invoked
-			//
-			string fds = e->get_param_value_str("fds");
-			EXPECT_TRUE(fds == "3:p1 4:p4" || fds == "4:p1 5:p4");
-			EXPECT_EQ("1000000", e->get_param_value_str("timeout", false));
-			EXPECT_EQ("SIGHUP SIGCHLD", e->get_param_value_str("sigmask", false));
-			callnum++;
-		} else if(type == PPME_SYSCALL_PPOLL_X) {
-			int64_t res = stoi(e->get_param_value_str("res"));
-
-			EXPECT_EQ(res, 1);
-
-			string fds = e->get_param_value_str("fds");
-
-			EXPECT_TRUE(fds == "3:p0 4:p4" || fds == "4:p0 5:p4");
-
-			callnum++;
-		}
+		int64_t res = stoi(e->get_param_value_str("res"));
+		string fds = e->get_param_value_str("fds");
+		EXPECT_EQ(res, 1);
+		EXPECT_TRUE(fds == "3:p0 4:p4" || fds == "4:p0 5:p4");
+		// The Linux system call implementation updates the timeout to reflect the amount of
+		// time not slept, so we obtain here a value that is less than or equal to the
+		// configured timeout.
+		EXPECT_LE(e->get_param_by_name("timeout")->as<uint64_t>(), 1000000);
+		EXPECT_EQ("SIGHUP SIGCHLD", e->get_param_value_str("sigmask", false));
+		callnum++;
 	};
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(2, callnum);
+	EXPECT_EQ(1, callnum);
 }
 
 TEST_F(sys_call_test, getsetresuid_and_gid) {
@@ -1343,12 +1181,6 @@ TEST_F(sys_call_test, getsetresuid_and_gid) {
 
 	uint32_t orig_uids[3];
 	uint32_t orig_gids[3];
-
-	bool setresuid_e_ok = false;
-	bool setresgid_e_ok = false;
-
-	bool getresuid_e_ok = false;
-	bool getresgid_e_ok = false;
 
 	bool getresuid_ok = false;
 	bool getresgid_ok = false;
@@ -1371,14 +1203,16 @@ TEST_F(sys_call_test, getsetresuid_and_gid) {
 	//
 	event_filter_t filter = [&](sinsp_evt* evt) {
 		auto type = evt->get_type();
-		auto tinfo = evt->get_thread_info(true);
+		auto tinfo = evt->get_thread_info();
+		if(tinfo == nullptr) {
+			auto sinsp = evt->get_inspector();
+			tinfo = sinsp->m_thread_manager->get_thread(evt->get_tid()).get();
+		}
 		return tinfo->m_comm != "sudo" && tinfo->m_pid == self &&
 		       (type == PPME_USER_ADDED_E || type == PPME_USER_ADDED_X ||
 		        type == PPME_GROUP_ADDED_E || type == PPME_GROUP_ADDED_X ||
-		        type == PPME_SYSCALL_GETRESUID_E || type == PPME_SYSCALL_GETRESUID_X ||
-		        type == PPME_SYSCALL_GETRESGID_E || type == PPME_SYSCALL_GETRESGID_X ||
-		        type == PPME_SYSCALL_SETRESUID_E || type == PPME_SYSCALL_SETRESUID_X ||
-		        type == PPME_SYSCALL_SETRESGID_E || type == PPME_SYSCALL_SETRESGID_X);
+		        type == PPME_SYSCALL_GETRESUID_X || type == PPME_SYSCALL_GETRESGID_X ||
+		        type == PPME_SYSCALL_SETRESUID_X || type == PPME_SYSCALL_SETRESGID_X);
 	};
 
 	//
@@ -1407,40 +1241,26 @@ TEST_F(sys_call_test, getsetresuid_and_gid) {
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
-		if(type == PPME_SYSCALL_SETRESUID_E && e->get_param_value_str("ruid", false) != "-1" &&
-		   !setresuid_e_ok) {
+		if(type == PPME_SYSCALL_SETRESUID_X && !setresuid_ok) {
 			++callnum;
+			EXPECT_EQ("0", e->get_param_value_str("res", false));
 			EXPECT_EQ("5454", e->get_param_value_str("ruid", false));
 			EXPECT_EQ("testsetresuid", e->get_param_value_str("ruid"));
 			EXPECT_EQ("-1", e->get_param_value_str("euid", false));
 			EXPECT_EQ("<NONE>", e->get_param_value_str("euid"));
 			EXPECT_EQ("-1", e->get_param_value_str("suid", false));
 			EXPECT_EQ("<NONE>", e->get_param_value_str("suid"));
-			setresuid_e_ok = true;
-		} else if(type == PPME_SYSCALL_SETRESUID_X && !setresuid_ok) {
+			setresuid_ok = true;
+		} else if(type == PPME_SYSCALL_SETRESGID_X && !setresgid_ok) {
 			++callnum;
 			EXPECT_EQ("0", e->get_param_value_str("res", false));
-			setresuid_ok = true;
-		} else if(type == PPME_SYSCALL_SETRESGID_E &&
-		          e->get_param_value_str("rgid", false) != "-1" && !setresgid_e_ok) {
-			++callnum;
 			EXPECT_EQ("6565", e->get_param_value_str("rgid", false));
 			EXPECT_EQ("testsetresgid", e->get_param_value_str("rgid"));
 			EXPECT_EQ("-1", e->get_param_value_str("egid", false));
 			EXPECT_EQ("<NONE>", e->get_param_value_str("egid"));
 			EXPECT_EQ("-1", e->get_param_value_str("sgid", false));
 			EXPECT_EQ("<NONE>", e->get_param_value_str("sgid"));
-			setresgid_e_ok = true;
-		} else if(type == PPME_SYSCALL_SETRESGID_X && !setresgid_ok) {
-			++callnum;
-			EXPECT_EQ("0", e->get_param_value_str("res", false));
 			setresgid_ok = true;
-		} else if(type == PPME_SYSCALL_GETRESUID_E && !getresuid_e_ok) {
-			++callnum;
-			getresuid_e_ok = true;
-		} else if(type == PPME_SYSCALL_GETRESGID_E && !getresgid_e_ok) {
-			++callnum;
-			getresgid_e_ok = true;
 		} else if(type == PPME_SYSCALL_GETRESUID_X && !getresuid_ok) {
 			++callnum;
 			EXPECT_EQ("0", e->get_param_value_str("res", false));
@@ -1487,13 +1307,15 @@ TEST_F(sys_call_test, getsetresuid_and_gid) {
 		                   event_capture::do_nothing,
 		                   after_capture);
 	});
-	EXPECT_EQ(8, callnum);
+	EXPECT_EQ(4, callnum);
 }
 
 TEST_F(sys_call_test, failing_execve) {
 	int callnum = 0;
 
-	event_filter_t filter = [&](sinsp_evt* evt) { return m_tid_filter(evt); };
+	event_filter_t filter = [&](sinsp_evt* evt) {
+		return m_tid_filter(evt) && evt->get_type() == PPME_SYSCALL_EXECVE_19_X;
+	};
 
 	const char* eargv[] = {"/non/existent", "arg0", "arg1", "", "arg3", NULL};
 
@@ -1512,32 +1334,23 @@ TEST_F(sys_call_test, failing_execve) {
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
+		++callnum;
 
-		if(type == PPME_SYSCALL_EXECVE_19_E || type == PPME_SYSCALL_EXECVE_18_E) {
-			++callnum;
+		string res = e->get_param_value_str("res");
+		EXPECT_EQ(res, "ENOENT");
 
-			string filename = e->get_param_value_str("filename");
-			EXPECT_EQ(filename, eargv[0]);
-		} else if(type == PPME_SYSCALL_EXECVE_19_X || type == PPME_SYSCALL_EXECVE_18_X) {
-			++callnum;
+		string exe = e->get_param_value_str("exe");
+		EXPECT_EQ(exe, eargv[0]);
 
-			string res = e->get_param_value_str("res");
-			EXPECT_EQ(res, "ENOENT");
+		string args = e->get_param_value_str("args");
+		EXPECT_EQ(args, "arg0.arg1..arg3.");
 
-			string exe = e->get_param_value_str("exe");
-			EXPECT_EQ(exe, eargv[0]);
-
-			string args = e->get_param_value_str("args");
-			EXPECT_EQ(args, "arg0.arg1..arg3.");
-
-			string env = e->get_param_value_str("env");
-			EXPECT_EQ(env, "env0.env1..env3.");
-		}
+		string env = e->get_param_value_str("env");
+		EXPECT_EQ(env, "env0.env1..env3.");
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(2, callnum);
+	EXPECT_EQ(1, callnum);
 }
 
 TEST_F(sys_call_test, large_execve) {
@@ -1549,7 +1362,9 @@ TEST_F(sys_call_test, large_execve) {
 	int ctid;
 	int callnum = 0;
 
-	event_filter_t filter = [&](sinsp_evt* evt) { return evt->get_tid() == ctid; };
+	event_filter_t filter = [&](sinsp_evt* evt) {
+		return evt->get_tid() == ctid && evt->get_type() == PPME_SYSCALL_EXECVE_19_X;
+	};
 
 	srandom(42);
 
@@ -1591,50 +1406,33 @@ TEST_F(sys_call_test, large_execve) {
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
+		++callnum;
 
-		if(type == PPME_SYSCALL_EXECVE_19_E || type == PPME_SYSCALL_EXECVE_18_E) {
-			++callnum;
+		const auto exe = e->get_param_value_str("exe");
+		const auto args = e->get_param_value_str("args");
 
-			string filename = e->get_param_value_str("filename");
+		if(callnum == 1) {
+			// This is the failed execve. exe and
+			// args will be available, but env
+			// will not.
+			EXPECT_EQ(exe, non_existing_binary.c_str());
+			EXPECT_EQ(
+			        args,
+			        buf.substr(0, driver_truncation_size - non_existing_binary.length() - 2) + ".");
+		} else if(callnum == 2) {
+			const auto env = e->get_param_value_str("env");
 
-			if(callnum == 1) {
-				EXPECT_EQ(filename, non_existing_binary);
-			} else if(callnum == 3) {
-				EXPECT_EQ(filename, existing_binary);
-			} else {
-				FAIL();
-			}
-		} else if(type == PPME_SYSCALL_EXECVE_19_X || type == PPME_SYSCALL_EXECVE_18_X) {
-			++callnum;
-
-			string exe = e->get_param_value_str("exe");
-			string args = e->get_param_value_str("args");
-
-			if(callnum == 2) {
-				// This is the failed execve. exe and
-				// args will be available, but env
-				// will not.
-				EXPECT_EQ(exe, non_existing_binary.c_str());
-				EXPECT_EQ(args,
-				          buf.substr(0, driver_truncation_size - non_existing_binary.length() - 2) +
-				                  ".");
-			} else if(callnum == 4) {
-				string env = e->get_param_value_str("env");
-
-				EXPECT_EQ(exe, existing_binary);
-				EXPECT_EQ(
-				        args,
-				        buf.substr(0, driver_truncation_size - existing_binary.length() - 2) + ".");
-				EXPECT_EQ(env, buf.substr(0, driver_truncation_size - 1) + ".");
-			} else {
-				FAIL();
-			}
+			EXPECT_EQ(exe, existing_binary);
+			EXPECT_EQ(args,
+			          buf.substr(0, driver_truncation_size - existing_binary.length() - 2) + ".");
+			EXPECT_EQ(env, buf.substr(0, driver_truncation_size - 1) + ".");
+		} else {
+			FAIL();
 		}
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(4, callnum);
+	EXPECT_EQ(2, callnum);
 }
 
 #ifdef __x86_64__
@@ -1653,7 +1451,9 @@ TEST_F(sys_call_test32, failing_execve) {
 	//
 	// FILTER
 	//
-	event_filter_t filter = [&](sinsp_evt* evt) { return is_subprocess_execve->run(evt); };
+	event_filter_t filter = [&](sinsp_evt* evt) {
+		return is_subprocess_execve->run(evt) && evt->get_type() == PPME_SYSCALL_EXECVE_19_X;
+	};
 
 	//
 	// TEST CODE
@@ -1669,71 +1469,43 @@ TEST_F(sys_call_test32, failing_execve) {
 	// OUTPUT VALIDATION
 	//
 	captured_event_callback_t callback = [&](const callback_param& param) {
+		++callnum;
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-		auto tinfo = e->get_thread_info(true);
-		if(type == PPME_SYSCALL_EXECVE_19_E || type == PPME_SYSCALL_EXECVE_18_E ||
-		   type == PPME_SYSCALL_EXECVE_17_E) {
-			++callnum;
-			switch(callnum) {
-			case 1:
-				EXPECT_EQ(tinfo->m_comm, "libsinsp_e2e_te");
-				break;
-			case 3:
-				EXPECT_EQ(tinfo->m_comm, "sh");
-				break;
-			case 5:
-				EXPECT_EQ(tinfo->m_comm, "libsinsp_e2e_te");
-				break;
-			case 7:
-				EXPECT_EQ(tinfo->m_comm, "sh");
-				break;
-			case 9:
-				EXPECT_EQ(tinfo->m_comm, "execve32");
-				break;
-			default:
-				FAIL() << "Wrong execve entry callnum (" << callnum << ")";
-			}
-		} else if(type == PPME_SYSCALL_EXECVE_19_X || type == PPME_SYSCALL_EXECVE_18_X ||
-		          type == PPME_SYSCALL_EXECVE_17_X) {
-			++callnum;
-
-			auto res = e->get_param_value_str("res", false);
-			auto comm = e->get_param_value_str("comm", false);
-			auto exe = e->get_param_value_str("exe", false);
-			switch(callnum) {
-			case 2:
-				EXPECT_EQ("0", res);
-				EXPECT_EQ(comm, "sh");
-				break;
-			case 4:
-				EXPECT_EQ("-2", res);
-				EXPECT_EQ(comm, "sh");
-				EXPECT_EQ(exe, LIBSINSP_TEST_RESOURCES_PATH "execve32_fail");
-				break;
-			case 6:
-				EXPECT_EQ("0", res);
-				EXPECT_EQ(comm, "sh");
-				break;
-			case 8:
-				EXPECT_EQ("0", res);
-				EXPECT_EQ(comm, "execve32");
-				EXPECT_EQ(exe, LIBSINSP_TEST_RESOURCES_PATH "execve32");
-				break;
-			case 10:
-				EXPECT_EQ("-2", res);
-				EXPECT_EQ(comm, "execve32");
-				EXPECT_EQ(exe, "./fail");
-				break;
-			default:
-				FAIL() << "Wrong execve exit callnum (" << callnum << ")";
-			}
+		auto res = e->get_param_value_str("res", false);
+		auto comm = e->get_param_value_str("comm", false);
+		auto exe = e->get_param_value_str("exe", false);
+		switch(callnum) {
+		case 1:
+			EXPECT_EQ("0", res);
+			EXPECT_EQ(comm, "sh");
+			break;
+		case 2:
+			EXPECT_EQ("-2", res);
+			EXPECT_EQ(comm, "sh");
+			EXPECT_EQ(exe, LIBSINSP_TEST_RESOURCES_PATH "execve32_fail");
+			break;
+		case 3:
+			EXPECT_EQ("0", res);
+			EXPECT_EQ(comm, "sh");
+			break;
+		case 4:
+			EXPECT_EQ("0", res);
+			EXPECT_EQ(comm, "execve32");
+			EXPECT_EQ(exe, LIBSINSP_TEST_RESOURCES_PATH "execve32");
+			break;
+		case 5:
+			EXPECT_EQ("-2", res);
+			EXPECT_EQ(comm, "execve32");
+			EXPECT_EQ(exe, "./fail");
+			break;
+		default:
+			FAIL() << "Wrong execve exit callnum (" << callnum << ")";
 		}
 	};
 	ASSERT_NO_FATAL_FAILURE({
 		event_capture::run(test, callback, filter, event_capture::do_nothing, before_open);
 	});
-	EXPECT_EQ(10, callnum);
+	EXPECT_EQ(5, callnum);
 }
 
 TEST_F(sys_call_test32, mmap) {
@@ -1746,7 +1518,7 @@ TEST_F(sys_call_test32, mmap) {
 	// FILTER
 	//
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		auto tinfo = evt->get_thread_info(false);
+		auto tinfo = evt->get_thread_info();
 		return tinfo && tinfo->m_comm == "test_helper_32" && ps_filter(evt);
 	};
 
@@ -1771,10 +1543,9 @@ TEST_F(sys_call_test32, mmap) {
 		handle.wait();
 	};
 
-	uint32_t enter_vmsize;
-	uint32_t enter_vmrss;
 	uint32_t exit_vmsize;
 	uint32_t exit_vmrss;
+	uint32_t exit_vmswap;
 
 	//
 	// OUTPUT VALDATION
@@ -1783,18 +1554,25 @@ TEST_F(sys_call_test32, mmap) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_MUNMAP_E) {
+		if(type == PPME_SYSCALL_MUNMAP_X) {
 			callnum++;
 
-			enter_vmsize = e->get_thread_info(false)->m_vmsize_kb;
-			enter_vmrss = e->get_thread_info(false)->m_vmrss_kb;
+			exit_vmsize = e->get_param_by_name("vm_size")->as<uint32_t>();
+			exit_vmrss = e->get_param_by_name("vm_rss")->as<uint32_t>();
+			exit_vmswap = e->get_param_by_name("vm_swap")->as<uint32_t>();
+			EXPECT_EQ(e->get_thread_info()->m_vmsize_kb, exit_vmsize);
+			EXPECT_EQ(e->get_thread_info()->m_vmrss_kb, exit_vmrss);
+			EXPECT_EQ(e->get_thread_info()->m_vmswap_kb, exit_vmswap);
 
 			switch(callnum) {
 			case 1:
+				EXPECT_EQ("EINVAL", e->get_param_value_str("res"));
+				EXPECT_EQ("-22", e->get_param_value_str("res", false));
 				EXPECT_EQ("50", e->get_param_value_str("addr"));
 				EXPECT_EQ("300", e->get_param_value_str("length"));
 				break;
-			case 7: {
+			case 4: {
+				EXPECT_EQ("0", e->get_param_value_str("res"));
 				auto addr = e->get_param_by_name("addr")->as<uint64_t>();
 #ifdef __LP64__
 				EXPECT_EQ((uint64_t)p, addr);
@@ -1807,83 +1585,57 @@ TEST_F(sys_call_test32, mmap) {
 			default:
 				callnum--;
 			}
-		} else if(type == PPME_SYSCALL_MUNMAP_X) {
-			callnum++;
-
-			exit_vmsize = e->get_param_by_name("vm_size")->as<uint32_t>();
-			exit_vmrss = e->get_param_by_name("vm_rss")->as<uint32_t>();
-			EXPECT_EQ(e->get_thread_info(false)->m_vmsize_kb, exit_vmsize);
-			EXPECT_EQ(e->get_thread_info(false)->m_vmrss_kb, exit_vmrss);
-
-			switch(callnum) {
-			case 2:
-				EXPECT_EQ("EINVAL", e->get_param_value_str("res"));
-				EXPECT_EQ("-22", e->get_param_value_str("res", false));
-				break;
-			case 8:
-				EXPECT_EQ("0", e->get_param_value_str("res"));
-				EXPECT_GT(enter_vmsize, exit_vmsize + 500);
-				EXPECT_GE(enter_vmrss, enter_vmrss);
-				break;
-			default:
-				callnum--;
-			}
-		} else if(type == PPME_SYSCALL_MMAP_E || type == PPME_SYSCALL_MMAP2_E) {
-			callnum++;
-
-			enter_vmsize = e->get_thread_info(false)->m_vmsize_kb;
-			enter_vmrss = e->get_thread_info(false)->m_vmrss_kb;
-
-			switch(callnum) {
-			case 3:
-				EXPECT_EQ("0", e->get_param_value_str("addr"));
-				EXPECT_EQ("0", e->get_param_value_str("length"));
-				EXPECT_EQ("PROT_READ|PROT_WRITE|PROT_EXEC", e->get_param_value_str("prot"));
-				EXPECT_EQ("MAP_SHARED|MAP_PRIVATE|MAP_ANONYMOUS|MAP_DENYWRITE",
-				          e->get_param_value_str("flags"));
-				EXPECT_EQ("-1", e->get_param_value_str("fd", false));
-
-				if(type == PPME_SYSCALL_MMAP_E) {
-					EXPECT_EQ("0", e->get_param_value_str("offset"));
-				} else {
-					EXPECT_EQ("0", e->get_param_value_str("pgoffset"));
-				}
-				break;
-			case 5:
-				EXPECT_EQ("0", e->get_param_value_str("addr"));
-				EXPECT_EQ("1003520", e->get_param_value_str("length"));
-				EXPECT_EQ("PROT_READ|PROT_WRITE", e->get_param_value_str("prot"));
-				EXPECT_EQ("MAP_PRIVATE|MAP_ANONYMOUS", e->get_param_value_str("flags"));
-				EXPECT_EQ("-1", e->get_param_value_str("fd", false));
-
-				if(type == PPME_SYSCALL_MMAP_E) {
-					EXPECT_EQ("0", e->get_param_value_str("offset"));
-				} else {
-					EXPECT_EQ("0", e->get_param_value_str("pgoffset"));
-				}
-				break;
-			default:
-				callnum--;
-			}
 		} else if(type == PPME_SYSCALL_MMAP_X || type == PPME_SYSCALL_MMAP2_X) {
 			callnum++;
 
 			exit_vmsize = e->get_param_by_name("vm_size")->as<uint32_t>();
 			exit_vmrss = e->get_param_by_name("vm_rss")->as<uint32_t>();
-			EXPECT_EQ(e->get_thread_info(false)->m_vmsize_kb, exit_vmsize);
-			EXPECT_EQ(e->get_thread_info(false)->m_vmrss_kb, exit_vmrss);
+			exit_vmswap = e->get_param_by_name("vm_swap")->as<uint32_t>();
+			EXPECT_EQ(e->get_thread_info()->m_vmsize_kb, exit_vmsize);
+			EXPECT_EQ(e->get_thread_info()->m_vmrss_kb, exit_vmrss);
+			EXPECT_EQ(e->get_thread_info()->m_vmswap_kb, exit_vmswap);
 
 			switch(callnum) {
-			case 4: {
-				auto res = e->get_param_by_name("res")->as<int64_t>();
-				EXPECT_EQ(-errno2, res);
+			case 2: {
+				uint64_t res = e->get_param_by_name("res")->as<uint64_t>();
+				EXPECT_EQ(-errno2, (int64_t)res);
+				EXPECT_EQ("0", e->get_param_value_str("addr"));
+				EXPECT_EQ("0", e->get_param_value_str("length"));
+				EXPECT_EQ("PROT_READ|PROT_WRITE|PROT_EXEC", e->get_param_value_str("prot"));
+				EXPECT_EQ("MAP_SHARED|MAP_PRIVATE|MAP_ANONYMOUS|MAP_DENYWRITE",
+				          e->get_param_value_str("flags"));
+#ifdef __LP64__
+				// It looks that starting from kernel 4.9, fd is -1 also on 64bit
+				EXPECT_TRUE(e->get_param_value_str("fd", false) == "4294967295" ||
+				            e->get_param_value_str("fd", false) == "-1");
+#else
+				EXPECT_EQ("-1", e->get_param_value_str("fd", false));
+#endif
+				if(type == PPME_SYSCALL_MMAP_X) {
+					EXPECT_EQ("0", e->get_param_value_str("offset"));
+				} else {
+					EXPECT_EQ("0", e->get_param_value_str("pgoffset"));
+				}
 				break;
 			}
-			case 6: {
-				auto res = e->get_param_by_name("res")->as<int64_t>();
-				EXPECT_EQ(p, res);
-				EXPECT_GT(exit_vmsize, enter_vmsize + 500);
-				EXPECT_GE(exit_vmrss, enter_vmrss);
+			case 3: {
+				uint64_t res = e->get_param_by_name("res")->as<uint64_t>();
+				EXPECT_EQ((uint64_t)p, res);
+				EXPECT_EQ("0", e->get_param_value_str("addr"));
+				EXPECT_EQ("1003520", e->get_param_value_str("length"));
+				EXPECT_EQ("PROT_READ|PROT_WRITE", e->get_param_value_str("prot"));
+				EXPECT_EQ("MAP_PRIVATE|MAP_ANONYMOUS", e->get_param_value_str("flags"));
+#ifdef __LP64__
+				EXPECT_TRUE(e->get_param_value_str("fd", false) == "4294967295" ||
+				            e->get_param_value_str("fd", false) == "-1");
+#else
+				EXPECT_EQ("-1", e->get_param_value_str("fd", false));
+#endif
+				if(type == PPME_SYSCALL_MMAP_X) {
+					EXPECT_EQ("0", e->get_param_value_str("offset"));
+				} else {
+					EXPECT_EQ("0", e->get_param_value_str("pgoffset"));
+				}
 				break;
 			}
 			default:
@@ -1893,16 +1645,15 @@ TEST_F(sys_call_test32, mmap) {
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(8, callnum);
+	EXPECT_EQ(4, callnum);
 }
 
 TEST_F(sys_call_test32, ppoll_timeout) {
 	int callnum = 0;
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		auto tinfo = evt->get_thread_info(false);
-		return (evt->get_type() == PPME_SYSCALL_PPOLL_E ||
-		        evt->get_type() == PPME_SYSCALL_PPOLL_X) &&
-		       tinfo != nullptr && tinfo->m_comm == "test_helper_32";
+		auto tinfo = evt->get_thread_info();
+		return evt->get_type() == PPME_SYSCALL_PPOLL_X && tinfo != nullptr &&
+		       tinfo->m_comm == "test_helper_32";
 	};
 
 	std::string my_pipe[2];
@@ -1926,48 +1677,37 @@ TEST_F(sys_call_test32, ppoll_timeout) {
 
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
+		int64_t res = std::stol(e->get_param_value_str("res"));
 
-		if(type == PPME_SYSCALL_PPOLL_E) {
-			//
-			// stdin and stdout can be a file or a fifo depending
-			// on how the tests are invoked
-			//
-			std::string fds = e->get_param_value_str("fds");
-			std::string expected_fds = my_pipe[0] + ":p1 " + my_pipe[1] + ":p4";
+		EXPECT_GT(res, 0);
+		EXPECT_LE(res, 2);
 
+		string fds = e->get_param_value_str("fds");
+		std::string expected_fds = my_pipe[0] + ":p0 " + my_pipe[1] + ":p4";
+
+		switch(res) {
+		case 1:
 			EXPECT_EQ(expected_fds, fds);
-			EXPECT_EQ("1000000", e->get_param_value_str("timeout", false));
-			EXPECT_EQ("SIGHUP SIGCHLD", e->get_param_value_str("sigmask", false));
-			callnum++;
-		} else if(type == PPME_SYSCALL_PPOLL_X) {
-			int64_t res = std::stol(e->get_param_value_str("res"));
-
-			EXPECT_GT(res, 0);
-			EXPECT_LE(res, 2);
-
-			string fds = e->get_param_value_str("fds");
-			std::string expected_fds = my_pipe[0] + ":p0 " + my_pipe[1] + ":p4";
-
-			switch(res) {
-			case 1:
-				EXPECT_EQ(expected_fds, fds);
-				break;
-			case 2:
-				//
-				// On EC2 called from jenkins stdin returns POLLHUP
-				//
-				EXPECT_EQ(expected_fds, fds);
-				break;
-			default:
-				FAIL();
-			}
-
-			callnum++;
+			break;
+		case 2:
+			//
+			// On EC2 called from jenkins stdin returns POLLHUP
+			//
+			EXPECT_EQ(expected_fds, fds);
+			break;
+		default:
+			FAIL();
 		}
+
+		// The Linux system call implementation updates the timeout to reflect the amount of
+		// time not slept, so we obtain here a value that is less than or equal to the
+		// configured timeout.
+		EXPECT_LE(e->get_param_by_name("timeout")->as<uint64_t>(), 1000000);
+		EXPECT_EQ("SIGHUP SIGCHLD", e->get_param_value_str("sigmask", false));
+		callnum++;
 	};
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(2, callnum);
+	EXPECT_EQ(1, callnum);
 }
 
 TEST_F(sys_call_test32, fs_preadv) {
@@ -1982,11 +1722,10 @@ TEST_F(sys_call_test32, fs_preadv) {
 	// FILTER
 	//
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		auto tinfo = evt->get_thread_info(false);
+		auto tinfo = evt->get_thread_info();
 		if(tinfo && tinfo->m_comm == "test_helper_32") {
 			auto type = evt->get_type();
-			return (type == PPME_SYSCALL_PREADV_E || type == PPME_SYSCALL_PREADV_X ||
-			        type == PPME_SYSCALL_PWRITEV_E || type == PPME_SYSCALL_PWRITEV_X);
+			return type == PPME_SYSCALL_PREADV_X || type == PPME_SYSCALL_PWRITEV_X;
 		}
 		return false;
 	};
@@ -2014,50 +1753,43 @@ TEST_F(sys_call_test32, fs_preadv) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_PWRITEV_E) {
+		if(type == PPME_SYSCALL_PWRITEV_X) {
 			if(callnum == 0) {
-				EXPECT_EQ(fd, std::stoll(e->get_param_value_str("fd", false)));
-				EXPECT_EQ(987654321, std::stoll(e->get_param_value_str("pos")));
-				EXPECT_EQ(15, std::stoll(e->get_param_value_str("size")));
-				callnum++;
-			} else {
-				EXPECT_EQ(fd, std::stoll(e->get_param_value_str("fd", false)));
-				EXPECT_EQ(10, std::stoll(e->get_param_value_str("pos")));
-				EXPECT_EQ(15, std::stoll(e->get_param_value_str("size")));
-				callnum++;
-			}
-		} else if(type == PPME_SYSCALL_PWRITEV_X) {
-			if(callnum == 1) {
 				pwrite1_res = std::stoi(e->get_param_value_str("res", false));
 				EXPECT_EQ("aaaaabbbbbccccc", e->get_param_value_str("data"));
+				EXPECT_EQ(fd, std::stoll(e->get_param_value_str("fd", false)));
+				EXPECT_EQ(987654321, std::stoll(e->get_param_value_str("pos")));
+				EXPECT_EQ(15, std::stoll(e->get_param_value_str("size")));
 				callnum++;
-			} else {
+			} else if(callnum == 1) {
 				pwrite2_res = std::stoi(e->get_param_value_str("res", false));
 				EXPECT_EQ("aaaaabbbbbccccc", e->get_param_value_str("data"));
-				callnum++;
-			}
-		} else if(type == PPME_SYSCALL_PREADV_E) {
-			if(callnum == 4) {
-				EXPECT_EQ(fd1, std::stoll(e->get_param_value_str("fd", false)));
-				EXPECT_EQ(987654321, std::stoll(e->get_param_value_str("pos")));
-				callnum++;
-			} else {
-				EXPECT_EQ(fd1, std::stoll(e->get_param_value_str("fd", false)));
+				EXPECT_EQ(fd, std::stoll(e->get_param_value_str("fd", false)));
 				EXPECT_EQ(10, std::stoll(e->get_param_value_str("pos")));
+				EXPECT_EQ(15, std::stoll(e->get_param_value_str("size")));
 				callnum++;
 			}
 		} else if(type == PPME_SYSCALL_PREADV_X) {
-			if(callnum == 3) {
+			if(callnum == 2) {
 				EXPECT_EQ(15, std::stoi(e->get_param_value_str("res", false)));
-				EXPECT_EQ("aaaaabbbbb", e->get_param_value_str("data"));
+				EXPECT_EQ("aaaaabbbbbccccc", e->get_param_value_str("data"));
+				EXPECT_EQ(15, std::stoll(e->get_param_value_str("size")));
+				EXPECT_EQ(fd1, std::stoll(e->get_param_value_str("fd", false)));
+				EXPECT_EQ(987654321, std::stoll(e->get_param_value_str("pos")));
+				callnum++;
+			} else if(callnum == 3) {
+				EXPECT_EQ(30, std::stoi(e->get_param_value_str("res", false)));
+				EXPECT_EQ("aaaaabbbbbccccc...............", e->get_param_value_str("data"));
 				EXPECT_EQ(30, std::stoll(e->get_param_value_str("size")));
+				EXPECT_EQ(fd1, std::stoll(e->get_param_value_str("fd", false)));
+				EXPECT_EQ(10, std::stoll(e->get_param_value_str("pos")));
 				callnum++;
 			}
 		}
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
-	EXPECT_EQ(6, callnum);
+	EXPECT_EQ(4, callnum);
 	if(pwritev64_succeeded) {
 		EXPECT_EQ(15, pwrite1_res);
 	} else {
@@ -2152,7 +1884,7 @@ TEST_F(sys_call_test, thread_lookup_live) {
 		                         &scap_tinfo,
 		                         err_buf,
 		                         false) == SCAP_SUCCESS) {
-			auto tinfo = e->get_thread_info(false);
+			auto tinfo = e->get_thread_info();
 			if(!tinfo) {
 				return;
 			}

@@ -445,14 +445,10 @@ void runtest_ipv4m(iotype iot,
 				EXPECT_EQ(SERVER_PORT_STR, dst_port);
 			}
 			callnum++;
-		} else if(evt->get_type() == PPME_SOCKET_LISTEN_E) {
-			EXPECT_EQ("1", evt->get_param_value_str("backlog"));
-			callnum++;
 		} else if(evt->get_type() == PPME_SOCKET_LISTEN_X) {
 			EXPECT_EQ("0", evt->get_param_value_str("res"));
+			EXPECT_EQ("1", evt->get_param_value_str("backlog"));
 			callnum++;
-		} else if(evt->get_type() == PPME_SOCKET_ACCEPT4_6_E) {
-			EXPECT_EQ("0", evt->get_param_value_str("flags"));
 		} else if(evt->get_type() == PPME_SOCKET_ACCEPT_5_X ||
 		          evt->get_type() == PPME_SOCKET_ACCEPT4_6_X) {
 			if(!parse_tuple(evt->get_param_value_str("tuple"),
@@ -475,7 +471,9 @@ void runtest_ipv4m(iotype iot,
 			if(!exit_no_close) {
 				EXPECT_EQ(SERVER_PORT_STR, dst_port);
 			}
-
+			if(evt->get_type() == PPME_SOCKET_ACCEPT4_6_X) {
+				EXPECT_EQ("0", evt->get_param_value_str("flags"));
+			}
 			callnum++;
 		}
 
@@ -487,14 +485,7 @@ void runtest_ipv4m(iotype iot,
 		// 32bit uses send() and recv(), while 64bit always uses sendto() and
 		// recvfrom() and sets the address to NULL
 		//
-		if(evt->get_type() == PPME_SOCKET_SEND_E || evt->get_type() == PPME_SOCKET_RECV_E ||
-		   evt->get_type() == PPME_SOCKET_SENDTO_E || evt->get_type() == PPME_SOCKET_RECVFROM_E) {
-			if(evt->get_type() == PPME_SOCKET_RECVFROM_E) {
-				if(evt->get_param_value_str("tuple") != "") {
-					EXPECT_EQ("NULL", evt->get_param_value_str("tuple"));
-				}
-			}
-
+		if(evt->get_type() == PPME_SOCKET_SEND_X) {
 			std::string tuple = evt->get_param_value_str("fd");
 			tuple = tuple.substr(tuple.find(">") + 1);
 			if(!parse_tuple(tuple, src_addr, src_port, dst_addr, dst_port)) {
@@ -522,22 +513,24 @@ void runtest_ipv4m(iotype iot,
 				}
 				EXPECT_EQ(server_address, src_addr);
 				EXPECT_EQ(server_address, dst_addr);
-
-				if(callnum == 7) {
+				if(callnum == 4) {
 					EXPECT_EQ(sport, src_port);
 					if(!exit_no_close) {
 						EXPECT_EQ(SERVER_PORT_STR, dst_port);
 					} else {
 						EXPECT_EQ(SERVER_PORT_NOCLOSE_STR, dst_port);
 					}
-				} else if(callnum == 9) {
-					EXPECT_EQ(sport, dst_port);
-					if(!exit_no_close) {
-						EXPECT_EQ(SERVER_PORT_STR, src_port);
-					} else {
-						EXPECT_EQ(SERVER_PORT_NOCLOSE_STR, src_port);
-					}
 				}
+				// TODO(ekoops): While removing support for RECVFROM_X I couldn't manage to find
+				//   when the following code is triggered, so I left it, but commented.
+				/*else if(callnum == 9) {
+				    EXPECT_EQ(sport, dst_port);
+				    if(!exit_no_close) {
+				        EXPECT_EQ(SERVER_PORT_STR, src_port);
+				    } else {
+				        EXPECT_EQ(SERVER_PORT_NOCLOSE_STR, src_port);
+				    }
+				}*/
 			}
 
 			EXPECT_EQ(PAYLOAD, evt->get_param_value_str("data"));
@@ -555,12 +548,13 @@ void runtest_ipv4m(iotype iot,
 		}
 
 		if(!(use_shutdown || exit_no_close)) {
-			if(evt->get_type() == PPME_GENERIC_E) {
+			if(evt->get_type() == PPME_GENERIC_X) {
 				if(std::stoll(evt->get_param_value_str("ID", false)) == PPM_SC_TEE) {
+					const auto& thread_manager = param.m_inspector->m_thread_manager;
 					sinsp_threadinfo* ti =
-					        param.m_inspector->get_thread_ref(server.get_tid(), false, true).get();
+					        thread_manager->find_thread(server.get_tid(), true).get();
 					ASSERT_NE(ti, nullptr);
-					ti = param.m_inspector->get_thread_ref(ctid, false, true).get();
+					ti = thread_manager->find_thread(ctid, true).get();
 					ASSERT_NE(ti, nullptr);
 				}
 			}

@@ -35,7 +35,7 @@ public:
 	             const char* data,
 	             uint32_t original_len,
 	             uint32_t len) override {
-		ASSERT_EQ(evt->get_num(), 5);
+		ASSERT_EQ(evt->get_num(), 4);
 		ASSERT_EQ(fdinfo->m_fd, 4);
 		ASSERT_STREQ(data, "hello");
 		m_read_ctr++;
@@ -58,7 +58,7 @@ public:
 	               sinsp_fdinfo* new_fdinfo) override {}
 
 	void on_file_open(sinsp_evt* evt, const std::string& fullpath, uint32_t flags) override {
-		ASSERT_EQ(evt->get_num(), 4);
+		ASSERT_EQ(evt->get_num(), 3);
 		ASSERT_EQ(fullpath, "/home/file.txt");
 		m_open_ctr++;
 	}
@@ -71,7 +71,7 @@ public:
 	void on_socket_shutdown(sinsp_evt* evt) override {}
 	void on_execve(sinsp_evt* evt) override {
 		ASSERT_EQ(evt->get_num(),
-		          3);  // (we create both execve enter and exit; the callback is called on the exit)
+		          2);  // (we create both execve enter and exit; the callback is called on the exit)
 		m_execve_ctr++;
 	}
 
@@ -82,12 +82,6 @@ public:
 	}
 
 	void on_bind(sinsp_evt* evt) override {}
-
-	bool on_resolve_container(sinsp_container_manager* manager,
-	                          sinsp_threadinfo* tinfo,
-	                          bool query_os_for_missing_info) override {
-		return true;
-	}
 
 	void on_socket_status_changed(sinsp_evt* evt) override {}
 
@@ -155,10 +149,10 @@ TEST_F(sinsp_with_test_input, sinsp_observer) {
 	// Close the opened FD
 	add_event_advance_ts(increasing_ts(),
 	                     INIT_TID,
-	                     PPME_SYSCALL_CLOSE_E,
-	                     1,
-	                     (int64_t)4);  // default sinsp_test_input::open_params fd)
-	add_event_advance_ts(increasing_ts(), INIT_TID, PPME_SYSCALL_CLOSE_X, 1, (int64_t)0);
+	                     PPME_SYSCALL_CLOSE_X,
+	                     2,
+	                     (int64_t)0,
+	                     sinsp_test_input::open_params::default_fd);
 	ASSERT_EQ(observer.get_clone_counter(), 1);
 	ASSERT_EQ(observer.get_execve_counter(), 1);
 	ASSERT_EQ(observer.get_open_counter(), 1);

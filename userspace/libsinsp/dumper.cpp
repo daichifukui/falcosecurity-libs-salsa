@@ -67,7 +67,6 @@ void sinsp_dumper::open(sinsp* inspector, const std::string& filename, bool comp
 	}
 
 	inspector->m_thread_manager->dump_threads_to_file(m_dumper);
-	inspector->m_container_manager.dump_containers(*this);
 	inspector->m_usergroup_manager->dump_users_groups(*this);
 
 	// ask registered ASYNC plugins for a dump of their state
@@ -94,7 +93,6 @@ void sinsp_dumper::fdopen(sinsp* inspector, int fd, bool compress) {
 	}
 
 	inspector->m_thread_manager->dump_threads_to_file(m_dumper);
-	inspector->m_container_manager.dump_containers(*this);
 	inspector->m_usergroup_manager->dump_users_groups(*this);
 
 	// ask registered ASYNC plugins for a dump of their state
@@ -156,19 +154,6 @@ uint64_t sinsp_dumper::written_bytes() const {
 	}
 
 	return written_bytes;
-}
-
-uint64_t sinsp_dumper::next_write_position() const {
-	if(m_dumper == NULL) {
-		return 0;
-	}
-
-	int64_t position = scap_dump_ftell(m_dumper);
-	if(position == -1) {
-		throw sinsp_exception("error getting offset");
-	}
-
-	return position;
 }
 
 void sinsp_dumper::flush() {

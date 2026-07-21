@@ -16,6 +16,9 @@ limitations under the License.
 
 */
 
+#include <thread>
+#include <functional>
+#include <sstream>
 #include <gtest/gtest.h>
 #include <libsinsp/plugin.h>
 #include <libsinsp/test/helpers/threads_helpers.h>
@@ -102,6 +105,9 @@ TEST(plugins, broken_extract_capability) {
 	get_plugin_api_sample_plugin_extract(api);
 	sinsp inspector;
 
+	api.get_fields = []() { return "[]"; };
+	ASSERT_THROW(register_plugin_api(&inspector, api), sinsp_exception);
+
 	// `extract_fields` is defined but `get_fields` no
 	api.get_fields = NULL;
 	ASSERT_ANY_THROW(register_plugin_api(&inspector, api));
@@ -155,8 +161,8 @@ TEST_F(sinsp_with_test_input, plugin_syscall_extract) {
 	// This plugin tells that it can receive `syscall` events
 	add_plugin_filterchecks(&m_inspector, pl, sinsp_syscall_event_source_name, pl_flist);
 
-	// Since `%ample.is_open` field was requested by the plugin as an addOutput field,
-	// its filtercheck should have the EPF_FORMAT_SUGGESTED flag..
+	// Since `%sample.is_open` field was requested by the plugin as an addOutput field,
+	// its filtercheck shall have the EPF_FORMAT_SUGGESTED flag.
 	std::vector<const filter_check_info*> fields;
 	pl_flist.get_all_fields(fields);
 	for(const auto& field : fields) {
@@ -170,17 +176,10 @@ TEST_F(sinsp_with_test_input, plugin_syscall_extract) {
 	open_inspector();
 
 	// should extract legit values for non-ignored event codes
-	add_event_advance_ts(increasing_ts(),
-	                     1,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
-	                     "/tmp/the_file",
-	                     PPM_O_RDWR,
-	                     0);
 	auto evt = add_event_advance_ts(increasing_ts(),
 	                                1,
 	                                PPME_SYSCALL_OPEN_X,
-	                                (uint64_t)6,
+	                                6,
 	                                (uint64_t)3,
 	                                "/tmp/the_file",
 	                                PPM_O_RDWR,
@@ -375,6 +374,30 @@ TEST_F(sinsp_with_test_input, plugin_custom_source) {
 	ASSERT_FALSE(field_has_value(evt, "fd.name", filterlist));
 	ASSERT_EQ(get_field_as_string(evt, "evt.pluginname", filterlist), src_pl->name());
 	ASSERT_EQ(get_field_as_string(evt, "sample.hello", filterlist), "hello world");
+
+	auto offset = get_value_offset_start(evt, "sample.hello", filterlist, 0);
+	ASSERT_EQ(offset, PLUGIN_EVENT_PAYLOAD_OFFSET);
+	auto length = get_value_offset_length(evt, "sample.hello", filterlist, 0);
+	ASSERT_EQ(length, 11);
+
+	const auto raw_evt = reinterpret_cast<const char*>(evt->get_scap_evt());
+	for(uint32_t i = 0; i < evt->get_scap_evt()->len; i++) {
+		printf("%02x ", static_cast<unsigned char>(raw_evt[i]));
+	}
+	printf("\n");
+	for(uint32_t i = 0; i < evt->get_scap_evt()->len; i++) {
+		char c = ' ';
+		if(i >= offset && i < offset + length) {
+			c = '^';
+		}
+		printf("%c%c%c", c, c, c);
+	}
+	printf("\n");
+
+	// Note: here we are asserting that the exact bytes are present in the event payload
+	// This does not need to hold for all plugins (e.g. due to serialization format)
+	// but is a useful check here to validate we got the offsets correct.
+	ASSERT_EQ(memcmp(raw_evt + offset, "hello world", 11), 0);
 	ASSERT_EQ(next_event(), nullptr);  // EOF is expected
 }
 
@@ -415,9 +438,6 @@ private:
 // note: emscripten has trouble with the nodriver engine and async events
 #if !defined(__EMSCRIPTEN__)
 TEST_F(sinsp_with_test_input, plugin_dump) {
-	uint64_t max_count = 1;
-	uint64_t period_ns = 1000000;  // 1ms
-	std::string async_pl_cfg = std::to_string(max_count) + ":" + std::to_string(period_ns);
 	register_plugin(&m_inspector, get_plugin_api_sample_syscall_async);
 
 	// we will not use the test scap engine here, but open the src plugin instead
@@ -466,7 +486,7 @@ TEST(sinsp_plugin, plugin_extract_compatibility) {
 	/* The plugin doesn't declare a list of event types and for this reason, it can extract only
 	 * from pluginevent_e */
 	ASSERT_TRUE(p->extract_event_codes().contains(PPME_PLUGINEVENT_E));
-	ASSERT_FALSE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_E));
+	ASSERT_FALSE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_X));
 
 	// compatible event sources specified, event types specified (config-altered)
 	api.get_name = []() { return "p1-2"; };
@@ -480,12 +500,12 @@ TEST(sinsp_plugin, plugin_extract_compatibility) {
 	ASSERT_EQ(p->extract_event_codes().size(), 2);
 	ASSERT_TRUE(p->extract_event_codes().contains(PPME_PLUGINEVENT_E));
 	ASSERT_TRUE(p->extract_event_codes().contains(PPME_ASYNCEVENT_E));
-	ASSERT_FALSE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_E));
+	ASSERT_FALSE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_X));
 
 	// compatible event sources specified, event types specified
 	api.get_name = []() { return "p2"; };
 	api.get_extract_event_types = [](uint32_t* n, ss_plugin_t* s) {
-		static uint16_t ret[] = {PPME_SYSCALL_OPEN_E};
+		static uint16_t ret[] = {PPME_SYSCALL_OPEN_X};
 		*n = sizeof(ret) / sizeof(uint16_t);
 		return &ret[0];
 	};
@@ -497,7 +517,7 @@ TEST(sinsp_plugin, plugin_extract_compatibility) {
 	                                                sinsp_syscall_event_source_name));
 	ASSERT_EQ(p->extract_event_codes().size(), 1);
 	ASSERT_FALSE(p->extract_event_codes().contains(PPME_PLUGINEVENT_E));
-	ASSERT_TRUE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_E));
+	ASSERT_TRUE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_X));
 
 	// compatible event sources not specified, event types not specified
 	api.get_name = []() { return "p3"; };
@@ -510,7 +530,7 @@ TEST(sinsp_plugin, plugin_extract_compatibility) {
 	ASSERT_TRUE(sinsp_plugin::is_source_compatible(p->extract_event_sources(),
 	                                               sinsp_syscall_event_source_name));
 	ASSERT_TRUE(p->extract_event_codes().contains(PPME_PLUGINEVENT_E));
-	ASSERT_TRUE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_E));
+	ASSERT_TRUE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_X));
 
 	// compatible event sources not specified, event types not specified,
 	// event sourcing capability is detected with specific event source
@@ -530,7 +550,7 @@ TEST(sinsp_plugin, plugin_extract_compatibility) {
 	                                                sinsp_syscall_event_source_name));
 	ASSERT_EQ(p->extract_event_codes().size(), 1);
 	ASSERT_TRUE(p->extract_event_codes().contains(PPME_PLUGINEVENT_E));
-	ASSERT_FALSE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_E));
+	ASSERT_FALSE(p->extract_event_codes().contains(PPME_SYSCALL_OPEN_X));
 }
 
 // scenario: a plugin with event parsing capability and one with field
@@ -552,27 +572,23 @@ TEST_F(sinsp_with_test_input, plugin_syscall_parse) {
 	open_inspector();
 
 	// should extract and parse regularly for non-ignored event codes
+	add_filtered_event_advance_ts(increasing_ts(),
+	                              1,
+	                              PPME_SYSCALL_OPEN_E,
+	                              3,
+	                              "/tmp/the_file",
+	                              PPM_O_RDWR,
+	                              0);
 	auto evt = add_event_advance_ts(increasing_ts(),
 	                                1,
-	                                PPME_SYSCALL_OPEN_E,
-	                                3,
+	                                PPME_SYSCALL_OPEN_X,
+	                                6,
+	                                (uint64_t)3,
 	                                "/tmp/the_file",
 	                                PPM_O_RDWR,
-	                                0);
-	ASSERT_EQ(get_field_as_string(evt, "sample.open_count", pl_flist), "1");
-	ASSERT_EQ(get_field_as_string(evt, "sample.evt_count", pl_flist), "1");
-	ASSERT_EQ(get_field_as_string(evt, "sample.tick", pl_flist), "false");
-
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
-	                           PPME_SYSCALL_OPEN_X,
-	                           6,
-	                           (uint64_t)3,
-	                           "/tmp/the_file",
-	                           PPM_O_RDWR,
-	                           0,
-	                           5,
-	                           (uint64_t)123);
+	                                0,
+	                                5,
+	                                (uint64_t)123);
 	ASSERT_EQ(get_field_as_string(evt, "sample.open_count", pl_flist), "2");
 	ASSERT_EQ(get_field_as_string(evt, "sample.evt_count", pl_flist), "1");
 	ASSERT_EQ(get_field_as_string(evt, "sample.tick", pl_flist), "false");
@@ -646,6 +662,13 @@ TEST_F(sinsp_with_test_input, plugin_syscall_async) {
 	auto ext_pl = register_plugin(&m_inspector, get_plugin_api_sample_syscall_extract);
 	add_plugin_filterchecks(&m_inspector, ext_pl, srcname, filterlist);
 
+	// Check that the `sampleticker` async events was added to the list of events
+	auto event_set =
+	        libsinsp::events::names_to_event_set(std::unordered_set<std::string>{"sampleticker"});
+	libsinsp::events::set<ppm_event_code> event_set_truth = {PPME_ASYNCEVENT_E};
+	ASSERT_EQ(event_set.size(), 1);
+	ASSERT_PPM_EVENT_CODES_EQ(event_set_truth, event_set);
+
 	// check that the async event name is an accepted evt.type value
 	std::unique_ptr<sinsp_filter_check> chk(
 	        filterlist.new_filter_check_from_fldname("evt.type", &m_inspector, false));
@@ -665,8 +688,8 @@ TEST_F(sinsp_with_test_input, plugin_syscall_async) {
 	while(rc == SCAP_SUCCESS && cycles < max_cycles && count < max_count) {
 		cycles++;
 		rc = m_inspector.next(&evt);
-		/* The no driver engine sends only `PPME_SCAPEVENT_X` events */
-		if(rc == SCAP_TIMEOUT || evt->get_type() == PPME_SCAPEVENT_X) {
+		/* The no driver engine sends only `PPME_SCAPEVENT_E` events */
+		if(rc == SCAP_TIMEOUT || evt->get_type() == PPME_SCAPEVENT_E) {
 			// wait a bit so that the plugin can fire the async event
 			std::this_thread::sleep_for(std::chrono::nanoseconds(period_ns));
 			rc = SCAP_SUCCESS;
@@ -702,6 +725,7 @@ TEST_F(sinsp_with_test_input, plugin_syscall_async) {
 // Basically, we are verifying that the sinsp <-> plugin tables access
 // is bidirectional and consistent.
 TEST_F(sinsp_with_test_input, plugin_tables) {
+	libsinsp::state::sinsp_table_owner owner;
 	auto& reg = m_inspector.get_table_registry();
 
 	add_default_init_thread();
@@ -720,32 +744,25 @@ TEST_F(sinsp_with_test_input, plugin_tables) {
 	ASSERT_NE(reg->get_table<uint64_t>("plugin_sample"), nullptr);
 
 	// get the plugin table and check its fields and info
-	auto table = reg->get_table<uint64_t>("plugin_sample");
-	ASSERT_EQ(table->name(), "plugin_sample");
+	auto table_wrapper = sinsp_table<uint64_t>(&owner, reg->get_table<uint64_t>("plugin_sample"));
+	auto table = &table_wrapper;
+	ASSERT_EQ(table->name(), std::string("plugin_sample"));
 	ASSERT_EQ(table->entries_count(), 0);
 	ASSERT_EQ(table->key_info(), libsinsp::state::typeinfo::of<uint64_t>());
-	ASSERT_EQ(table->static_fields()->size(), 0);
-	ASSERT_EQ(table->dynamic_fields()->fields().size(), 1);
+	ASSERT_EQ(table->fields().size(), 1);
 
 	// get an already existing field form the plugin table
-	auto sfield = table->dynamic_fields()->fields().find("u64_val");
-	ASSERT_NE(sfield, table->dynamic_fields()->fields().end());
-	ASSERT_EQ(sfield->second.readonly(), false);
-	ASSERT_EQ(sfield->second.valid(), true);
-	ASSERT_EQ(sfield->second.index(), 0);
-	ASSERT_EQ(sfield->second.name(), "u64_val");
-	ASSERT_EQ(sfield->second.info(), libsinsp::state::typeinfo::of<uint64_t>());
+	auto field_info = table->get_field_info("u64_val");
+	ASSERT_NE(field_info, nullptr);
+	ASSERT_EQ(field_info->read_only, false);
+	ASSERT_EQ(field_info->field_type, ss_plugin_state_type::SS_PLUGIN_ST_UINT64);
 
 	// add a new field in the plugin table
-	const auto& dfield = table->dynamic_fields()->add_field<std::string>("str_val");
-	ASSERT_NE(table->dynamic_fields()->fields().find("str_val"),
-	          table->dynamic_fields()->fields().end());
-	ASSERT_EQ(dfield, table->dynamic_fields()->fields().find("str_val")->second);
-	ASSERT_EQ(dfield.readonly(), false);
-	ASSERT_EQ(dfield.valid(), true);
-	ASSERT_EQ(dfield.index(), 1);
-	ASSERT_EQ(dfield.name(), "str_val");
-	ASSERT_EQ(dfield.info(), libsinsp::state::typeinfo::of<std::string>());
+	table->add_field<std::string>("str_val");
+	field_info = table->get_field_info("str_val");
+	ASSERT_NE(field_info, nullptr);
+	ASSERT_EQ(field_info->read_only, false);
+	ASSERT_EQ(field_info->field_type, ss_plugin_state_type::SS_PLUGIN_ST_STRING);
 
 	// we open a capture and iterate, so that we make sure that all
 	// the state operations keep working at every round of the loop
@@ -767,71 +784,70 @@ TEST_F(sinsp_with_test_input, plugin_tables) {
 	}
 
 	// we play around with the plugin's table, like if it was a C++ one from sinsp
-	auto sfieldacc = sfield->second.new_accessor<uint64_t>();
-	auto dfieldacc = dfield.new_accessor<std::string>();
+	auto sfieldacc = table->get_field<uint64_t>("u64_val");
+	auto dfieldacc = table->get_field<std::string>("str_val");
 
 	for(uint64_t i = 0; i < max_iterations; i++) {
 		ASSERT_EQ(table->entries_count(), i);
 
 		// get non-existing entry
-		ASSERT_EQ(table->get_entry(i), nullptr);
+		ASSERT_ANY_THROW(table->get_entry(i));
 
 		// creating a destroying a thread without adding it to the table
 		table->new_entry();
 
 		// creating and adding a thread to the table
-		auto t = table->add_entry(i, table->new_entry());
-		ASSERT_NE(t, nullptr);
-		ASSERT_NE(table->get_entry(i), nullptr);
+		auto e = table->new_entry();
+		table->add_entry(i, e);
+		table->get_entry(i);
 		ASSERT_EQ(table->entries_count(), i + 1);
 
 		// read and write from newly-created thread (existing field)
 		uint64_t tmpu64 = (uint64_t)-1;
-		t->get_dynamic_field(sfieldacc, tmpu64);
+		e.read_field(sfieldacc, tmpu64);
 		ASSERT_EQ(tmpu64, 0);
 		tmpu64 = 5;
-		t->set_dynamic_field(sfieldacc, tmpu64);
+		e.write_field(sfieldacc, tmpu64);
 		tmpu64 = 0;
-		t->get_dynamic_field(sfieldacc, tmpu64);
+		e.read_field(sfieldacc, tmpu64);
 		ASSERT_EQ(tmpu64, 5);
 
 		// read and write from newly-created thread (added field)
 		std::string tmpstr = "test";
-		t->get_dynamic_field(dfieldacc, tmpstr);
+		e.read_field(dfieldacc, tmpstr);
 		ASSERT_EQ(tmpstr, "");
 		tmpstr = "hello";
-		t->set_dynamic_field(dfieldacc, tmpstr);
+		e.write_field(dfieldacc, tmpstr);
 		tmpstr = "";
-		t->get_dynamic_field(dfieldacc, tmpstr);
+		e.read_field(dfieldacc, tmpstr);
 		ASSERT_EQ(tmpstr, "hello");
 	}
 
 	// full iteration
-	auto it = [&](libsinsp::state::table_entry& e) -> bool {
+	auto it = [&](sinsp_table_entry& e) -> bool {
 		uint64_t tmpu64;
 		std::string tmpstr;
-		e.get_dynamic_field(sfieldacc, tmpu64);
+		e.read_field(sfieldacc, tmpu64);
 		EXPECT_EQ(tmpu64, 5);
-		e.get_dynamic_field(dfieldacc, tmpstr);
+		e.read_field(dfieldacc, tmpstr);
 		EXPECT_EQ(tmpstr, "hello");
 		return true;
 	};
 	ASSERT_TRUE(table->foreach_entry(it));
 
 	// iteration with break-out
-	ASSERT_FALSE(
-	        table->foreach_entry([&](libsinsp::state::table_entry& e) -> bool { return false; }));
+	ASSERT_FALSE(table->foreach_entry([&](sinsp_table_entry& e) -> bool { return false; }));
 
 	// iteration with error
 	ASSERT_ANY_THROW(table->foreach_entry(
-	        [&](libsinsp::state::table_entry& e) -> bool { throw sinsp_exception("some error"); }));
+	        [&](sinsp_table_entry& e) -> bool { throw sinsp_exception("some error"); }));
 
 	// erasing an unknown thread
-	ASSERT_EQ(table->erase_entry(max_iterations), false);
+	ASSERT_ANY_THROW(table->erase_entry(max_iterations));
 	ASSERT_EQ(table->entries_count(), max_iterations);
 
 	// erase one of the newly-created thread
-	ASSERT_EQ(table->erase_entry(0), true);
+	table->erase_entry(0);
 	ASSERT_EQ(table->entries_count(), max_iterations - 1);
 
 	// clear all
@@ -846,9 +862,10 @@ TEST_F(sinsp_with_test_input, plugin_subtables) {
 
 	register_plugin(&m_inspector, get_plugin_api_sample_syscall_subtables);
 
-	auto table = reg->get_table<int64_t>("threads");
+	auto table = dynamic_cast<libsinsp::state::built_in_table<int64_t>*>(
+	        reg->get_table<int64_t>("threads"));
 	ASSERT_NE(table, nullptr);
-	ASSERT_EQ(table->name(), "threads");
+	ASSERT_EQ(table->name(), std::string("threads"));
 	ASSERT_EQ(table->entries_count(), 0);
 	ASSERT_EQ(table->key_info(), libsinsp::state::typeinfo::of<int64_t>());
 	ASSERT_EQ(table->dynamic_fields()->fields().size(), 0);
@@ -862,9 +879,17 @@ TEST_F(sinsp_with_test_input, plugin_subtables) {
 
 	ASSERT_EQ(table->entries_count(), 0);
 
+	// start the event capture
+	// we coordinate with the plugin by sending open events: for each one received,
+	// the plugin will take a subsequent action on which we then assert the status
+	// note: we need to do this before adding our artificial threadinfo because
+	// the threads table is cleared up upon inspectors being opened
+	open_inspector();
+
 	// add a new entry to the thread table
-	ASSERT_NE(table->add_entry(5, table->new_entry()), nullptr);
-	auto entry = table->get_entry(5);
+	int64_t tid = 5;
+	ASSERT_NE(table->add_entry(tid, table->new_entry()), nullptr);
+	auto entry = table->get_entry(tid);
 	ASSERT_NE(entry, nullptr);
 	ASSERT_EQ(table->entries_count(), 1);
 
@@ -872,7 +897,7 @@ TEST_F(sinsp_with_test_input, plugin_subtables) {
 	auto subtable_acc = field->second.new_accessor<libsinsp::state::base_table*>();
 	auto subtable = dynamic_cast<sinsp_fdtable*>(entry->get_static_field(subtable_acc));
 	ASSERT_NE(subtable, nullptr);
-	ASSERT_EQ(subtable->name(), "file_descriptors");
+	ASSERT_EQ(subtable->name(), std::string("file_descriptors"));
 	ASSERT_EQ(subtable->entries_count(), 0);
 
 	// get an accessor to one of the static fields
@@ -890,19 +915,17 @@ TEST_F(sinsp_with_test_input, plugin_subtables) {
 	ASSERT_NE(dfield, subtable->dynamic_fields()->fields().end());
 	auto dfieldacc = dfield->second.new_accessor<std::string>();
 
-	// start the event capture
-	// we coordinate with the plugin by sending open events: for each one received,
-	// the plugin will take a subsequent action on which we then assert the status
-	open_inspector();
-
 	// step #0: the plugin should populate the fdtable
 	add_event_advance_ts(increasing_ts(),
-	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     tid,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	ASSERT_EQ(subtable->entries_count(), num_entries_from_plugin);
 
 	auto itt = [&](libsinsp::state::table_entry& e) -> bool {
@@ -918,22 +941,28 @@ TEST_F(sinsp_with_test_input, plugin_subtables) {
 
 	// step #1: the plugin should remove one entry from the fdtable
 	add_event_advance_ts(increasing_ts(),
-	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     tid,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	ASSERT_EQ(subtable->entries_count(), num_entries_from_plugin - 1);
 
 	// step #2: the plugin should cleae the fdtable
 	add_event_advance_ts(increasing_ts(),
-	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     tid,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	ASSERT_EQ(subtable->entries_count(), 0);
 }
 
@@ -944,9 +973,10 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array) {
 
 	register_plugin(&m_inspector, get_plugin_api_sample_syscall_subtables_array);
 
-	auto table = reg->get_table<int64_t>("threads");
+	auto table = dynamic_cast<libsinsp::state::built_in_table<int64_t>*>(
+	        reg->get_table<int64_t>("threads"));
 	ASSERT_NE(table, nullptr);
-	ASSERT_EQ(table->name(), "threads");
+	ASSERT_EQ(table->name(), std::string("threads"));
 	ASSERT_EQ(table->entries_count(), 0);
 	ASSERT_EQ(table->key_info(), libsinsp::state::typeinfo::of<int64_t>());
 	ASSERT_EQ(table->dynamic_fields()->fields().size(), 0);
@@ -960,9 +990,17 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array) {
 
 	ASSERT_EQ(table->entries_count(), 0);
 
+	// start the event capture
+	// we coordinate with the plugin by sending open events: for each one received,
+	// the plugin will take a subsequent action on which we then assert the status
+	// note: we need to do this before adding our artificial threadinfo because
+	// the threads table is cleared up upon inspectors being opened
+	open_inspector();
+
 	// add a new entry to the thread table
-	ASSERT_NE(table->add_entry(5, table->new_entry()), nullptr);
-	auto entry = table->get_entry(5);
+	int64_t tid = 5;
+	ASSERT_NE(table->add_entry(tid, table->new_entry()), nullptr);
+	auto entry = table->get_entry(tid);
 	ASSERT_NE(entry, nullptr);
 	ASSERT_EQ(table->entries_count(), 1);
 
@@ -972,7 +1010,7 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array) {
 	        dynamic_cast<libsinsp::state::stl_container_table_adapter<std::vector<std::string>>*>(
 	                entry->get_static_field(subtable_acc));
 	ASSERT_NE(subtable, nullptr);
-	ASSERT_EQ(subtable->name(), "env");
+	ASSERT_EQ(subtable->name(), std::string("env"));
 	ASSERT_EQ(subtable->entries_count(), 0);
 
 	// get an accessor to a dynamic field representing the array's values
@@ -985,19 +1023,17 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array) {
 	ASSERT_EQ(dfield->second.info(), libsinsp::state::typeinfo::of<std::string>());
 	auto dfieldacc = dfield->second.new_accessor<std::string>();
 
-	// start the event capture
-	// we coordinate with the plugin by sending open events: for each one received,
-	// the plugin will take a subsequent action on which we then assert the status
-	open_inspector();
-
 	// step #0: the plugin should populate the fdtable
 	add_event_advance_ts(increasing_ts(),
-	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     tid,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	ASSERT_EQ(subtable->entries_count(), num_entries_from_plugin);
 
 	auto itt = [&](libsinsp::state::table_entry& e) -> bool {
@@ -1010,22 +1046,28 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array) {
 
 	// step #1: the plugin should remove one entry from the fdtable
 	add_event_advance_ts(increasing_ts(),
-	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     tid,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	ASSERT_EQ(subtable->entries_count(), num_entries_from_plugin - 1);
 
 	// step #2: the plugin should cleae the fdtable
 	add_event_advance_ts(increasing_ts(),
-	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     tid,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	ASSERT_EQ(subtable->entries_count(), 0);
 }
 
@@ -1036,9 +1078,10 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array_pair) {
 
 	register_plugin(&m_inspector, get_plugin_api_sample_syscall_subtables_array_pair);
 
-	auto table = reg->get_table<int64_t>("threads");
+	auto table = dynamic_cast<libsinsp::state::built_in_table<int64_t>*>(
+	        reg->get_table<int64_t>("threads"));
 	ASSERT_NE(table, nullptr);
-	ASSERT_EQ(table->name(), "threads");
+	ASSERT_EQ(table->name(), std::string("threads"));
 	ASSERT_EQ(table->entries_count(), 0);
 	ASSERT_EQ(table->key_info(), libsinsp::state::typeinfo::of<int64_t>());
 	ASSERT_EQ(table->dynamic_fields()->fields().size(), 0);
@@ -1053,9 +1096,17 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array_pair) {
 
 	ASSERT_EQ(table->entries_count(), 0);
 
+	// start the event capture
+	// we coordinate with the plugin by sending open events: for each one received,
+	// the plugin will take a subsequent action on which we then assert the status
+	// note: we need to do this before adding our artificial threadinfo because
+	// the threads table is cleared up upon inspectors being opened
+	open_inspector();
+
 	// add a new entry to the thread table
-	ASSERT_NE(table->add_entry(5, table->new_entry()), nullptr);
-	auto entry = table->get_entry(5);
+	int64_t tid = 5;
+	ASSERT_NE(table->add_entry(tid, table->new_entry()), nullptr);
+	auto entry = table->get_entry(tid);
 	ASSERT_NE(entry, nullptr);
 	ASSERT_EQ(table->entries_count(), 1);
 
@@ -1066,7 +1117,7 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array_pair) {
 	        libsinsp::state::pair_table_entry_adapter<std::string, std::string>>*>(
 	        entry->get_static_field(subtable_acc));
 	ASSERT_NE(subtable, nullptr);
-	ASSERT_EQ(subtable->name(), "cgroups");
+	ASSERT_EQ(subtable->name(), std::string("cgroups"));
 	ASSERT_EQ(subtable->entries_count(), 0);
 	// get an accessor to a dynamic field representing the array's values
 	ASSERT_EQ(subtable->dynamic_fields()->fields().size(), 2);  // pair.first, pair.second
@@ -1087,19 +1138,17 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array_pair) {
 	ASSERT_EQ(dfield_second->second.info(), libsinsp::state::typeinfo::of<std::string>());
 	auto dfield_second_acc = dfield_second->second.new_accessor<std::string>();
 
-	// start the event capture
-	// we coordinate with the plugin by sending open events: for each one received,
-	// the plugin will take a subsequent action on which we then assert the status
-	open_inspector();
-
 	// step #0: the plugin should populate the fdtable
 	add_event_advance_ts(increasing_ts(),
-	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     tid,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	ASSERT_EQ(subtable->entries_count(), num_entries_from_plugin);
 
 	auto itt = [&](libsinsp::state::table_entry& e) -> bool {
@@ -1114,22 +1163,28 @@ TEST_F(sinsp_with_test_input, plugin_subtables_array_pair) {
 
 	// step #1: the plugin should remove one entry from the fdtable
 	add_event_advance_ts(increasing_ts(),
-	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     tid,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	ASSERT_EQ(subtable->entries_count(), num_entries_from_plugin - 1);
 
 	// step #2: the plugin should cleae the fdtable
 	add_event_advance_ts(increasing_ts(),
-	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     tid,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	ASSERT_EQ(subtable->entries_count(), 0);
 }
 
@@ -1209,11 +1264,14 @@ TEST_F(sinsp_with_test_input, plugin_metrics) {
 	for(int i = 0; i < events; i++) {
 		add_event_advance_ts(increasing_ts(),
 		                     0,
-		                     PPME_SYSCALL_OPEN_E,
-		                     3,
+		                     PPME_SYSCALL_OPEN_X,
+		                     6,
+		                     (int64_t)3,
 		                     "/tmp/the_file",
 		                     PPM_O_RDWR,
-		                     0);
+		                     (uint32_t)0,
+		                     (uint32_t)0,
+		                     (uint64_t)0);
 	}
 
 	libs_metrics_collector.snapshot();
@@ -1243,44 +1301,56 @@ TEST_F(sinsp_with_test_input, plugin_routines) {
 	// step #1: the plugin subscribes another routine
 	add_event_advance_ts(increasing_ts(),
 	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	routines_num = tp->routines_num();
 	ASSERT_EQ(routines_num, 2);
 
 	// step #2: the plugin unsubscribes the previous routine
 	add_event_advance_ts(increasing_ts(),
 	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	routines_num = tp->routines_num();
 	ASSERT_EQ(routines_num, 1);
 
 	// step #3: the plugin subscribes another routine
 	add_event_advance_ts(increasing_ts(),
 	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	routines_num = tp->routines_num();
 	ASSERT_EQ(routines_num, 2);
 
 	// step #4: the plugin sets a flag that causes the previous routine to be unsubscibed
 	add_event_advance_ts(increasing_ts(),
 	                     0,
-	                     PPME_SYSCALL_OPEN_E,
-	                     3,
+	                     PPME_SYSCALL_OPEN_X,
+	                     6,
+	                     (int64_t)3,
 	                     "/tmp/the_file",
 	                     PPM_O_RDWR,
-	                     0);
+	                     (uint32_t)0,
+	                     (uint32_t)0,
+	                     (uint64_t)0);
 	std::this_thread::sleep_for(
 	        std::chrono::milliseconds(100));  // wait for a bit to let routine finish
 	routines_num = tp->routines_num();
@@ -1294,5 +1364,146 @@ TEST_F(sinsp_with_test_input, plugin_routines) {
 	routines_num = tp->routines_num();
 	ASSERT_EQ(routines_num, 0);
 }
+
+// Schema version validation tests
+struct schema_version_test_case {
+	std::string test_name;
+	std::function<void(plugin_api&)> plugin_api_func;
+	std::string config;
+	sinsp_version test_version;
+	bool expected_success;
+	std::string expected_error_substring;
+
+	friend std::ostream& operator<<(std::ostream& os, const schema_version_test_case& test_case) {
+		os << "Test case: " << test_case.test_name
+		   << ", Test version: " << test_case.test_version.as_string()
+		   << ", Expected success: " << std::boolalpha << test_case.expected_success
+		   << ", Expected error substring: " << test_case.expected_error_substring;
+		return os;
+	}
+};
+
+class schema_version_test : public sinsp_with_test_input,
+                            public ::testing::WithParamInterface<schema_version_test_case> {};
+
+TEST_P(schema_version_test, plugin_schema_version_validation) {
+	const auto& param = GetParam();
+
+	auto pl = register_plugin(&m_inspector, param.plugin_api_func, param.config);
+	std::string err;
+	bool result = pl->check_required_schema_version(param.test_version, err);
+
+	ASSERT_EQ(result, param.expected_success) << "Test: " << param.test_name;
+
+	if(!param.expected_success) {
+		ASSERT_TRUE(err.find(param.expected_error_substring) != std::string::npos)
+		        << "Test: " << param.test_name << ", Error: " << err
+		        << ", Expected substring: " << param.expected_error_substring;
+	} else {
+		ASSERT_TRUE(err.empty()) << "Test: " << param.test_name << ", Unexpected error: " << err;
+	}
+}
+
+INSTANTIATE_TEST_CASE_P(
+        plugin_schema_version_validation,
+        schema_version_test,
+        ::testing::Values(
+                // Default compatible tests
+                schema_version_test_case{"default_compatible",
+                                         get_plugin_api_sample_extract_schema_version,
+                                         "",
+                                         sinsp_version("3.0.0"),
+                                         true,
+                                         ""},
+                schema_version_test_case{"no_required_schema_version",
+                                         get_plugin_api_sample_no_required_schema_version,
+                                         "{}",
+                                         sinsp_version("3.0.0"),
+                                         true,
+                                         ""},
+                // Extract plugin tests
+                schema_version_test_case{"extract_compatible_explicit",
+                                         get_plugin_api_sample_extract_schema_version,
+                                         R"({"required_schema_version": "3.69.0"})",
+                                         sinsp_version(3, 69, 0),
+                                         true,
+                                         ""},
+                schema_version_test_case{"extract_major_incompatible",
+                                         get_plugin_api_sample_extract_schema_version,
+                                         R"({"required_schema_version": "4.0.0"})",
+                                         sinsp_version(3, 0, 0),
+                                         false,
+                                         "major versions disagree"},
+                schema_version_test_case{"extract_minor_incompatible",
+                                         get_plugin_api_sample_extract_schema_version,
+                                         R"({"required_schema_version": "3.1.0"})",
+                                         sinsp_version(3, 0, 0),
+                                         false,
+                                         "minor version is less than the requested one"},
+                schema_version_test_case{"extract_patch_incompatible",
+                                         get_plugin_api_sample_extract_schema_version,
+                                         R"({"required_schema_version": "3.0.1"})",
+                                         sinsp_version(3, 0, 0),
+                                         false,
+                                         "patch version is less than the requested one"},
+                schema_version_test_case{"extract_invalid_format",
+                                         get_plugin_api_sample_extract_schema_version,
+                                         R"({"required_schema_version": "invalid.version"})",
+                                         sinsp_version("invalid.version"),
+                                         false,
+                                         "invalid required event schema version"},
+                // Parse plugin tests
+                schema_version_test_case{"parse_compatible_explicit",
+                                         get_plugin_api_sample_parse_schema_version,
+                                         R"({"required_schema_version": "3.0.0"})",
+                                         sinsp_version(3, 0, 0),
+                                         true,
+                                         ""},
+                schema_version_test_case{
+                        "parse_custom_event_types",
+                        get_plugin_api_sample_parse_schema_version,
+                        R"({"required_schema_version": "3.0.0", "event_types": [110, 322]})",
+                        sinsp_version(3, 0, 0),
+                        true,
+                        ""},
+                schema_version_test_case{"parse_major_incompatible",
+                                         get_plugin_api_sample_parse_schema_version,
+                                         R"({"required_schema_version": "4.0.0"})",
+                                         sinsp_version(3, 0, 0),
+                                         false,
+                                         "major versions disagree"},
+                schema_version_test_case{"parse_minor_incompatible",
+                                         get_plugin_api_sample_parse_schema_version,
+                                         R"({"required_schema_version": "3.1.0"})",
+                                         sinsp_version(3, 0, 0),
+                                         false,
+                                         "minor version is less than the requested one"},
+                schema_version_test_case{"parse_patch_incompatible",
+                                         get_plugin_api_sample_parse_schema_version,
+                                         R"({"required_schema_version": "3.0.1"})",
+                                         sinsp_version(3, 0, 0),
+                                         false,
+                                         "patch version is less than the requested one"},
+                schema_version_test_case{"parse_invalid_format",
+                                         get_plugin_api_sample_parse_schema_version,
+                                         R"({"required_schema_version": "invalid.version"})",
+                                         sinsp_version("invalid.version"),
+                                         false,
+                                         "invalid required event schema version"},
+                schema_version_test_case{"defaut_schema_version_compatible",
+                                         get_plugin_api_sample_extract_schema_version,
+                                         "",
+                                         sinsp_version("3.0.0"),
+                                         true,
+                                         ""},
+                schema_version_test_case{"defaut_schema_version_custom_event_source",
+                                         get_plugin_api_sample_custom_event_sources,
+                                         R"({"required_schema_version": "2.0.0"})",
+                                         sinsp_version("3.0.0"),
+                                         true,
+                                         ""}),
+        [](const ::testing::TestParamInfo<schema_version_test_case>& info) {
+	        return info.param.test_name;
+        });
 
 #endif

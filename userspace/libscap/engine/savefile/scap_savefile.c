@@ -37,11 +37,13 @@ struct iovec {
 #include <libscap/scap-int.h>
 #include <libscap/scap_platform.h>
 #include <libscap/scap_savefile.h>
+#include <libscap/strerror.h>
 #include <libscap/engine/savefile/savefile_platform.h>
 #include <libscap/engine/savefile/scap_reader.h>
 #include <libscap/engine/noop/noop.h>
 #include <libscap/strl.h>
 #include <libscap/engine/savefile/converter/converter.h>
+#include <libscap/strerror.h>
 
 //
 // Read the section header block
@@ -69,8 +71,7 @@ static int32_t scap_read_machine_info(scap_reader_t *r,
 	// Read the section header block
 	//
 	if(r->read(r, machine_info, sizeof(*machine_info)) != sizeof(*machine_info)) {
-		snprintf(error, SCAP_LASTERR_SIZE, "error reading from file (1)");
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "error reading from file (1)");
 	}
 
 	return SCAP_SUCCESS;
@@ -152,7 +153,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 			subreadsize += readsize;
 			break;
 		default:
-			snprintf(error, SCAP_LASTERR_SIZE, "corrupted process block type (fd1)");
+			scap_errprintf(error, 0, "corrupted process block type (fd1)");
 			ASSERT(false);
 			return SCAP_FAILURE;
 		}
@@ -201,7 +202,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 			subreadsize += readsize;
 			break;
 		default:
-			snprintf(error, SCAP_LASTERR_SIZE, "corrupted process block type (fd1)");
+			scap_errprintf(error, 0, "corrupted process block type (fd1)");
 			ASSERT(false);
 			return SCAP_FAILURE;
 		}
@@ -229,7 +230,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 			subreadsize += readsize;
 			break;
 		default:
-			snprintf(error, SCAP_LASTERR_SIZE, "corrupted process block type (fd1)");
+			scap_errprintf(error, 0, "corrupted process block type (fd1)");
 			ASSERT(false);
 			return SCAP_FAILURE;
 		}
@@ -241,8 +242,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 		CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 		if(stlen > SCAP_MAX_PATH_SIZE) {
-			snprintf(error, SCAP_LASTERR_SIZE, "invalid commlen %d", stlen);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "invalid commlen %d", stlen);
 		}
 
 		subreadsize += readsize;
@@ -262,8 +262,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 		CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 		if(stlen > SCAP_MAX_PATH_SIZE) {
-			snprintf(error, SCAP_LASTERR_SIZE, "invalid exelen %d", stlen);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "invalid exelen %d", stlen);
 		}
 
 		subreadsize += readsize;
@@ -297,8 +296,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 			CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 			if(stlen > SCAP_MAX_PATH_SIZE) {
-				snprintf(error, SCAP_LASTERR_SIZE, "invalid exepathlen %d", stlen);
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "invalid exepathlen %d", stlen);
 			}
 
 			subreadsize += readsize;
@@ -313,7 +311,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 
 			break;
 		default:
-			snprintf(error, SCAP_LASTERR_SIZE, "corrupted process block type (fd1)");
+			scap_errprintf(error, 0, "corrupted process block type (fd1)");
 			ASSERT(false);
 			return SCAP_FAILURE;
 		}
@@ -325,8 +323,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 		CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 		if(stlen > SCAP_MAX_ARGS_SIZE) {
-			snprintf(error, SCAP_LASTERR_SIZE, "invalid argslen %d", stlen);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "invalid argslen %d", stlen);
 		}
 
 		subreadsize += readsize;
@@ -350,8 +347,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 		CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 		if(stlen > SCAP_MAX_PATH_SIZE) {
-			snprintf(error, SCAP_LASTERR_SIZE, "invalid cwdlen %d", stlen);
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "invalid cwdlen %d", stlen);
 		}
 
 		subreadsize += readsize;
@@ -461,8 +457,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 				CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 				if(stlen > SCAP_MAX_ENV_SIZE) {
-					snprintf(error, SCAP_LASTERR_SIZE, "invalid envlen %d", stlen);
-					return SCAP_FAILURE;
+					return scap_errprintf(error, 0, "invalid envlen %d", stlen);
 				}
 
 				subreadsize += readsize;
@@ -506,8 +501,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 				CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 				if(stlen > SCAP_MAX_CGROUPS_SIZE) {
-					snprintf(error, SCAP_LASTERR_SIZE, "invalid cgroupslen %d", stlen);
-					return SCAP_FAILURE;
+					return scap_errprintf(error, 0, "invalid cgroupslen %d", stlen);
 				}
 				tinfo.cgroups.len = stlen;
 
@@ -525,8 +519,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 					CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 					if(stlen > SCAP_MAX_PATH_SIZE) {
-						snprintf(error, SCAP_LASTERR_SIZE, "invalid rootlen %d", stlen);
-						return SCAP_FAILURE;
+						return scap_errprintf(error, 0, "invalid rootlen %d", stlen);
 					}
 
 					subreadsize += readsize;
@@ -542,7 +535,7 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 			}
 			break;
 		default:
-			snprintf(error, SCAP_LASTERR_SIZE, "corrupted process block type (fd1)");
+			scap_errprintf(error, 0, "corrupted process block type (fd1)");
 			ASSERT(false);
 			return SCAP_FAILURE;
 		}
@@ -697,31 +690,30 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 		//
 		// All parsed. Add the entry to the table, or fire the notification callback
 		//
-		proclist->m_proc_callback(proclist->m_proc_callback_context,
-		                          error,
-		                          tinfo.tid,
-		                          &tinfo,
-		                          NULL,
-		                          NULL);
+		proclist->m_callbacks.m_proc_entry_cb(proclist->m_callbacks.m_callback_context,
+		                                      error,
+		                                      tinfo.tid,
+		                                      &tinfo,
+		                                      NULL,
+		                                      NULL);
 
 		if(sub_len && subreadsize != sub_len) {
 			if(subreadsize > sub_len) {
-				snprintf(error,
-				         SCAP_LASTERR_SIZE,
-				         "corrupted input file. Had read %lu bytes, but proclist entry have length "
-				         "%u.",
-				         subreadsize,
-				         sub_len);
-				return SCAP_FAILURE;
+				return scap_errprintf(
+				        error,
+				        0,
+				        "corrupted input file. Had read %lu bytes, but proclist entry have length "
+				        "%u.",
+				        subreadsize,
+				        sub_len);
 			}
 			toread = sub_len - subreadsize;
 			fseekres = (int)r->seek(r, (long)toread, SEEK_CUR);
 			if(fseekres == -1) {
-				snprintf(error,
-				         SCAP_LASTERR_SIZE,
-				         "corrupted input file. Can't skip %u bytes.",
-				         (unsigned int)toread);
-				return SCAP_FAILURE;
+				return scap_errprintf(error,
+				                      0,
+				                      "corrupted input file. Can't skip %u bytes.",
+				                      (unsigned int)toread);
 			}
 			subreadsize = sub_len;
 		}
@@ -734,11 +726,11 @@ static int32_t scap_read_proclist(scap_reader_t *r,
 	// Read the padding bytes so we properly align to the end of the data
 	//
 	if(totreadsize > block_length) {
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "scap_read_proclist read more %lu than a block %u",
-		         totreadsize,
-		         block_length);
+		scap_errprintf(error,
+		               0,
+		               "scap_read_proclist read more %lu than a block %u",
+		               totreadsize,
+		               block_length);
 		ASSERT(false);
 		return SCAP_FAILURE;
 	}
@@ -785,8 +777,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 	//
 	readbuf = (char *)malloc(block_length);
 	if(!readbuf) {
-		snprintf(error, SCAP_LASTERR_SIZE, "memory allocation error in scap_read_iflist");
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "memory allocation error in scap_read_iflist");
 	}
 
 	readsize = r->read(r, readbuf, block_length);
@@ -818,7 +809,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 			} else if(iftype == SCAP_II_IPV6_NOLINKSPEED) {
 				entrysize = sizeof(scap_ifinfo_ipv6_nolinkspeed) + ifnamlen - SCAP_MAX_PATH_SIZE;
 			} else {
-				snprintf(error, SCAP_LASTERR_SIZE, "trace file has corrupted interface list(1)");
+				scap_errprintf(error, 0, "trace file has corrupted interface list(1)");
 				res = SCAP_FAILURE;
 				goto scap_read_iflist_error;
 			}
@@ -830,11 +821,11 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 		}
 
 		if(toread < entrysize) {
-			snprintf(error,
-			         SCAP_LASTERR_SIZE,
-			         "trace file has corrupted interface list(2) toread=%u, entrysize=%u",
-			         toread,
-			         entrysize);
+			scap_errprintf(error,
+			               0,
+			               "trace file has corrupted interface list(2) toread=%u, entrysize=%u",
+			               toread,
+			               entrysize);
 			res = SCAP_FAILURE;
 			goto scap_read_iflist_error;
 		}
@@ -847,7 +838,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 		} else if(iftype == SCAP_II_IPV6 || iftype == SCAP_II_IPV6_NOLINKSPEED) {
 			ifcnt6++;
 		} else {
-			snprintf(error, SCAP_LASTERR_SIZE, "unknown interface type %d", (int)iftype);
+			scap_errprintf(error, 0, "unknown interface type %d", (int)iftype);
 			res = SCAP_FAILURE;
 			goto scap_read_iflist_error;
 		}
@@ -858,7 +849,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 	//
 	(*addrlist_p) = (scap_addrlist *)malloc(sizeof(scap_addrlist));
 	if(!(*addrlist_p)) {
-		snprintf(error, SCAP_LASTERR_SIZE, "scap_read_iflist allocation failed(1)");
+		scap_errprintf(error, 0, "scap_read_iflist allocation failed(1)");
 		res = SCAP_FAILURE;
 		goto scap_read_iflist_error;
 	}
@@ -872,7 +863,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 	if(ifcnt4 != 0) {
 		(*addrlist_p)->v4list = (scap_ifinfo_ipv4 *)malloc(ifcnt4 * sizeof(scap_ifinfo_ipv4));
 		if(!(*addrlist_p)->v4list) {
-			snprintf(error, SCAP_LASTERR_SIZE, "scap_read_iflist allocation failed(2)");
+			scap_errprintf(error, 0, "scap_read_iflist allocation failed(2)");
 			res = SCAP_FAILURE;
 			goto scap_read_iflist_error;
 		}
@@ -883,7 +874,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 	if(ifcnt6 != 0) {
 		(*addrlist_p)->v6list = (scap_ifinfo_ipv6 *)malloc(ifcnt6 * sizeof(scap_ifinfo_ipv6));
 		if(!(*addrlist_p)->v6list) {
-			snprintf(error, SCAP_LASTERR_SIZE, "getifaddrs allocation failed(3)");
+			scap_errprintf(error, 0, "getifaddrs allocation failed(3)");
 			res = SCAP_FAILURE;
 			goto scap_read_iflist_error;
 		}
@@ -920,7 +911,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 		memcpy(&ifnamlen, pif + 2, sizeof(ifnamlen));
 
 		if(ifnamlen >= SCAP_MAX_PATH_SIZE) {
-			snprintf(error, SCAP_LASTERR_SIZE, "trace file has corrupted interface list(0)");
+			scap_errprintf(error, 0, "trace file has corrupted interface list(0)");
 			res = SCAP_FAILURE;
 			goto scap_read_iflist_error;
 		}
@@ -946,7 +937,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 			         ifnamlen;
 
 			if(toread < ifsize) {
-				snprintf(error, SCAP_LASTERR_SIZE, "trace file has corrupted interface list(3)");
+				scap_errprintf(error, 0, "trace file has corrupted interface list(3)");
 				res = SCAP_FAILURE;
 				goto scap_read_iflist_error;
 			}
@@ -967,7 +958,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 			ifsize = sizeof(scap_ifinfo_ipv4_nolinkspeed) + ifnamlen - SCAP_MAX_PATH_SIZE;
 
 			if(toread < ifsize) {
-				snprintf(error, SCAP_LASTERR_SIZE, "trace file has corrupted interface list(4)");
+				scap_errprintf(error, 0, "trace file has corrupted interface list(4)");
 				res = SCAP_FAILURE;
 				goto scap_read_iflist_error;
 			}
@@ -998,7 +989,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 			         ifnamlen;
 
 			if(toread < ifsize) {
-				snprintf(error, SCAP_LASTERR_SIZE, "trace file has corrupted interface list(5)");
+				scap_errprintf(error, 0, "trace file has corrupted interface list(5)");
 				res = SCAP_FAILURE;
 				goto scap_read_iflist_error;
 			}
@@ -1018,7 +1009,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 			ifsize = sizeof(scap_ifinfo_ipv6_nolinkspeed) + ifnamlen - SCAP_MAX_PATH_SIZE;
 
 			if(toread < ifsize) {
-				snprintf(error, SCAP_LASTERR_SIZE, "trace file has corrupted interface list(6)");
+				scap_errprintf(error, 0, "trace file has corrupted interface list(6)");
 				res = SCAP_FAILURE;
 				goto scap_read_iflist_error;
 			}
@@ -1041,7 +1032,7 @@ static int32_t scap_read_iflist(scap_reader_t *r,
 			ifcnt6++;
 		} else {
 			ASSERT(false);
-			snprintf(error, SCAP_LASTERR_SIZE, "unknown interface type %d", (int)iftype);
+			scap_errprintf(error, 0, "unknown interface type %d", (int)iftype);
 			res = SCAP_FAILURE;
 			goto scap_read_iflist_error;
 		}
@@ -1102,8 +1093,7 @@ static int32_t scap_read_userlist(scap_reader_t *r,
 	//
 	(*userlist_p) = (scap_userlist *)malloc(sizeof(scap_userlist));
 	if((*userlist_p) == NULL) {
-		snprintf(error, SCAP_LASTERR_SIZE, "userlist allocation failed(2)");
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "userlist allocation failed(2)");
 	}
 
 	(*userlist_p)->nusers = 0;
@@ -1145,10 +1135,7 @@ static int32_t scap_read_userlist(scap_reader_t *r,
 			if(new_userlist == NULL) {
 				free((*userlist_p)->users);
 				(*userlist_p)->users = NULL;
-				snprintf(error,
-				         SCAP_LASTERR_SIZE,
-				         "memory allocation error in scap_read_userlist(1)");
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "memory allocation error in scap_read_userlist(1)");
 			}
 			(*userlist_p)->users = new_userlist;
 
@@ -1177,8 +1164,7 @@ static int32_t scap_read_userlist(scap_reader_t *r,
 			CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 			if(stlen >= MAX_CREDENTIALS_STR_LEN) {
-				snprintf(error, SCAP_LASTERR_SIZE, "invalid user name len %d", stlen);
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "invalid user name len %d", stlen);
 			}
 
 			subreadsize += readsize;
@@ -1198,8 +1184,7 @@ static int32_t scap_read_userlist(scap_reader_t *r,
 			CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 			if(stlen >= MAX_CREDENTIALS_STR_LEN) {
-				snprintf(error, SCAP_LASTERR_SIZE, "invalid user homedir len %d", stlen);
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "invalid user homedir len %d", stlen);
 			}
 
 			subreadsize += readsize;
@@ -1219,8 +1204,7 @@ static int32_t scap_read_userlist(scap_reader_t *r,
 			CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 			if(stlen >= MAX_CREDENTIALS_STR_LEN) {
-				snprintf(error, SCAP_LASTERR_SIZE, "invalid user shell len %d", stlen);
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "invalid user shell len %d", stlen);
 			}
 
 			subreadsize += readsize;
@@ -1251,10 +1235,7 @@ static int32_t scap_read_userlist(scap_reader_t *r,
 			if(new_grouplist == NULL) {
 				free((*userlist_p)->groups);
 				(*userlist_p)->groups = NULL;
-				snprintf(error,
-				         SCAP_LASTERR_SIZE,
-				         "memory allocation error in scap_read_userlist(2)");
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "memory allocation error in scap_read_userlist(2)");
 			}
 			(*userlist_p)->groups = new_grouplist;
 
@@ -1275,8 +1256,7 @@ static int32_t scap_read_userlist(scap_reader_t *r,
 			CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 			if(stlen >= MAX_CREDENTIALS_STR_LEN) {
-				snprintf(error, SCAP_LASTERR_SIZE, "invalid group name len %d", stlen);
-				return SCAP_FAILURE;
+				return scap_errprintf(error, 0, "invalid group name len %d", stlen);
 			}
 
 			subreadsize += readsize;
@@ -1301,22 +1281,21 @@ static int32_t scap_read_userlist(scap_reader_t *r,
 
 		if(sub_len && subreadsize != sub_len) {
 			if(subreadsize > sub_len) {
-				snprintf(error,
-				         SCAP_LASTERR_SIZE,
-				         "corrupted input file. Had read %lu bytes, but userlist entry have length "
-				         "%u.",
-				         subreadsize,
-				         sub_len);
-				return SCAP_FAILURE;
+				return scap_errprintf(
+				        error,
+				        0,
+				        "corrupted input file. Had read %lu bytes, but userlist entry have length "
+				        "%u.",
+				        subreadsize,
+				        sub_len);
 			}
 			toread = sub_len - subreadsize;
 			fseekres = (int)r->seek(r, (long)toread, SEEK_CUR);
 			if(fseekres == -1) {
-				snprintf(error,
-				         SCAP_LASTERR_SIZE,
-				         "corrupted input file. Can't skip %u bytes.",
-				         (unsigned int)toread);
-				return SCAP_FAILURE;
+				return scap_errprintf(error,
+				                      0,
+				                      "corrupted input file. Can't skip %u bytes.",
+				                      (unsigned int)toread);
 			}
 			subreadsize = sub_len;
 		}
@@ -1330,12 +1309,11 @@ static int32_t scap_read_userlist(scap_reader_t *r,
 	//
 	if(totreadsize > block_length) {
 		ASSERT(false);
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "scap_read_userlist read more %lu than a block %u",
-		         totreadsize,
-		         block_length);
-		return SCAP_FAILURE;
+		return scap_errprintf(error,
+		                      0,
+		                      "scap_read_userlist read more %lu than a block %u",
+		                      totreadsize,
+		                      block_length);
 	}
 	padding_len = block_length - totreadsize;
 
@@ -1368,8 +1346,7 @@ static uint32_t scap_fd_read_fname_from_disk(char *fname,
 	CHECK_READ_SIZE_ERR(readsize, sizeof(uint16_t), error);
 
 	if(stlen >= SCAP_MAX_PATH_SIZE) {
-		snprintf(error, SCAP_LASTERR_SIZE, "invalid filename len %" PRId32, stlen);
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "invalid filename len %" PRId32, stlen);
 	}
 
 	(*nbytes) += readsize;
@@ -1405,8 +1382,7 @@ static uint32_t scap_fd_read_from_disk(scap_fdinfo *fdi,
 	   scap_fd_read_prop_from_disk(&(fdi->fd), sizeof(fdi->fd), nbytes, r, error) ||
 	   scap_fd_read_prop_from_disk(&(fdi->ino), sizeof(fdi->ino), nbytes, r, error) ||
 	   scap_fd_read_prop_from_disk(&type, sizeof(uint8_t), nbytes, r, error)) {
-		snprintf(error, SCAP_LASTERR_SIZE, "Could not read prop block for fd");
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "Could not read prop block for fd");
 	}
 
 	// If new parameters are added, sub_len can be used to
@@ -1427,8 +1403,7 @@ static uint32_t scap_fd_read_from_disk(scap_fdinfo *fdi,
 		   r->read(r, &(fdi->info.ipv4info.sport), sizeof(uint16_t)) != sizeof(uint16_t) ||
 		   r->read(r, &(fdi->info.ipv4info.dport), sizeof(uint16_t)) != sizeof(uint16_t) ||
 		   r->read(r, &(fdi->info.ipv4info.l4proto), sizeof(uint8_t)) != sizeof(uint8_t)) {
-			snprintf(error, SCAP_LASTERR_SIZE, "error reading the fd info from file (1)");
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "error reading the fd info from file (1)");
 		}
 
 		(*nbytes) += (sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint16_t) + sizeof(uint16_t) +
@@ -1439,8 +1414,7 @@ static uint32_t scap_fd_read_from_disk(scap_fdinfo *fdi,
 		if(r->read(r, &(fdi->info.ipv4serverinfo.ip), sizeof(uint32_t)) != sizeof(uint32_t) ||
 		   r->read(r, &(fdi->info.ipv4serverinfo.port), sizeof(uint16_t)) != sizeof(uint16_t) ||
 		   r->read(r, &(fdi->info.ipv4serverinfo.l4proto), sizeof(uint8_t)) != sizeof(uint8_t)) {
-			snprintf(error, SCAP_LASTERR_SIZE, "error reading the fd info from file (2)");
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "error reading the fd info from file (2)");
 		}
 
 		(*nbytes) += (sizeof(uint32_t) + sizeof(uint16_t) + sizeof(uint8_t));
@@ -1453,7 +1427,7 @@ static uint32_t scap_fd_read_from_disk(scap_fdinfo *fdi,
 		   r->read(r, &(fdi->info.ipv6info.sport), sizeof(uint16_t)) != sizeof(uint16_t) ||
 		   r->read(r, &(fdi->info.ipv6info.dport), sizeof(uint16_t)) != sizeof(uint16_t) ||
 		   r->read(r, &(fdi->info.ipv6info.l4proto), sizeof(uint8_t)) != sizeof(uint8_t)) {
-			snprintf(error, SCAP_LASTERR_SIZE, "error writing to file (fi3)");
+			scap_errprintf(error, 0, "error writing to file (fi3)");
 		}
 		(*nbytes) += (sizeof(uint32_t) * 4 +  // sip
 		              sizeof(uint32_t) * 4 +  // dip
@@ -1466,7 +1440,7 @@ static uint32_t scap_fd_read_from_disk(scap_fdinfo *fdi,
 		           sizeof(uint32_t) * 4 ||
 		   r->read(r, &(fdi->info.ipv6serverinfo.port), sizeof(uint16_t)) != sizeof(uint16_t) ||
 		   r->read(r, &(fdi->info.ipv6serverinfo.l4proto), sizeof(uint8_t)) != sizeof(uint8_t)) {
-			snprintf(error, SCAP_LASTERR_SIZE, "error writing to file (fi4)");
+			scap_errprintf(error, 0, "error writing to file (fi4)");
 		}
 		(*nbytes) += (sizeof(uint32_t) * 4 +  // ip
 		              sizeof(uint16_t) +      // port
@@ -1476,8 +1450,7 @@ static uint32_t scap_fd_read_from_disk(scap_fdinfo *fdi,
 		if(r->read(r, &(fdi->info.unix_socket_info.source), sizeof(uint64_t)) != sizeof(uint64_t) ||
 		   r->read(r, &(fdi->info.unix_socket_info.destination), sizeof(uint64_t)) !=
 		           sizeof(uint64_t)) {
-			snprintf(error, SCAP_LASTERR_SIZE, "error reading the fd info from file (fi5)");
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "error reading the fd info from file (fi5)");
 		}
 
 		(*nbytes) += (sizeof(uint64_t) + sizeof(uint64_t));
@@ -1485,8 +1458,7 @@ static uint32_t scap_fd_read_from_disk(scap_fdinfo *fdi,
 		break;
 	case SCAP_FD_FILE_V2:
 		if(r->read(r, &(fdi->info.regularinfo.open_flags), sizeof(uint32_t)) != sizeof(uint32_t)) {
-			snprintf(error, SCAP_LASTERR_SIZE, "error reading the fd info from file (fi1)");
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "error reading the fd info from file (fi1)");
 		}
 
 		(*nbytes) += sizeof(uint32_t);
@@ -1495,8 +1467,7 @@ static uint32_t scap_fd_read_from_disk(scap_fdinfo *fdi,
 			break;
 		}
 		if(r->read(r, &(fdi->info.regularinfo.dev), sizeof(uint32_t)) != sizeof(uint32_t)) {
-			snprintf(error, SCAP_LASTERR_SIZE, "error reading the fd info from file (dev)");
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "error reading the fd info from file (dev)");
 		}
 		(*nbytes) += sizeof(uint32_t);
 		break;
@@ -1529,21 +1500,20 @@ static uint32_t scap_fd_read_from_disk(scap_fdinfo *fdi,
 
 	if(sub_len && *nbytes != sub_len) {
 		if(*nbytes > sub_len) {
-			snprintf(error,
-			         SCAP_LASTERR_SIZE,
-			         "corrupted input file. Had read %zu bytes, but fdlist entry have length %u.",
-			         *nbytes,
-			         sub_len);
-			return SCAP_FAILURE;
+			return scap_errprintf(
+			        error,
+			        0,
+			        "corrupted input file. Had read %zu bytes, but fdlist entry have length %u.",
+			        *nbytes,
+			        sub_len);
 		}
 		toread = (uint32_t)(sub_len - *nbytes);
 		fseekres = (int)r->seek(r, (long)toread, SEEK_CUR);
 		if(fseekres == -1) {
-			snprintf(error,
-			         SCAP_LASTERR_SIZE,
-			         "corrupted input file. Can't skip %u bytes.",
-			         (unsigned int)toread);
-			return SCAP_FAILURE;
+			return scap_errprintf(error,
+			                      0,
+			                      "corrupted input file. Can't skip %u bytes.",
+			                      (unsigned int)toread);
 		}
 		*nbytes = sub_len;
 	}
@@ -1582,7 +1552,12 @@ static int32_t scap_read_fdlist(scap_reader_t *r,
 		//
 		// Add the entry to the table, or fire the notification callback
 		//
-		proclist->m_proc_callback(proclist->m_proc_callback_context, error, tid, NULL, &fdi, NULL);
+		proclist->m_callbacks.m_proc_entry_cb(proclist->m_callbacks.m_callback_context,
+		                                      error,
+		                                      tid,
+		                                      NULL,
+		                                      &fdi,
+		                                      NULL);
 	}
 
 	//
@@ -1590,12 +1565,11 @@ static int32_t scap_read_fdlist(scap_reader_t *r,
 	//
 	if(totreadsize > block_length) {
 		ASSERT(false);
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "scap_read_fdlist read more %lu than a block %u",
-		         totreadsize,
-		         block_length);
-		return SCAP_FAILURE;
+		return scap_errprintf(error,
+		                      0,
+		                      "scap_read_fdlist read more %lu than a block %u",
+		                      totreadsize,
+		                      block_length);
 	}
 	padding_len = block_length - totreadsize;
 
@@ -1605,27 +1579,58 @@ static int32_t scap_read_fdlist(scap_reader_t *r,
 	return SCAP_SUCCESS;
 }
 
-static int32_t scap_read_section_header(scap_reader_t *r, char *error) {
+#define MIN_BLOCK_SIZE ((sizeof(block_header) + sizeof(uint32_t)))
+#define MIN_SECTION_HEADER_SIZE (MIN_BLOCK_SIZE + sizeof(section_header_block))
+
+static int32_t scap_read_section_header(scap_reader_t *r,
+                                        uint32_t block_total_length,
+                                        char *error) {
 	section_header_block sh;
 	uint32_t bt;
 
 	//
 	// Read the section header block
 	//
-	if(r->read(r, &sh, sizeof(sh)) != sizeof(sh) || r->read(r, &bt, sizeof(bt)) != sizeof(bt)) {
-		snprintf(error, SCAP_LASTERR_SIZE, "error reading from file (1)");
-		return SCAP_FAILURE;
+	if(r->read(r, &sh, sizeof(sh)) != sizeof(sh)) {
+		return scap_errprintf(error, 0, "error reading from file (1)");
 	}
 
-	if(sh.byte_order_magic != 0x1a2b3c4d) {
-		snprintf(error, SCAP_LASTERR_SIZE, "invalid magic number");
-		return SCAP_FAILURE;
+	if(block_total_length < MIN_SECTION_HEADER_SIZE) {
+		return scap_errprintf(error,
+		                      0,
+		                      "scap_read_section_header block length %u less than %u",
+		                      block_total_length,
+		                      (int)MIN_SECTION_HEADER_SIZE);
+	}
+
+	//
+	// See if we have a pcapng option block:
+	// https://ietf-opsawg-wg.github.io/draft-ietf-opsawg-pcap/draft-ietf-opsawg-pcapng.html#name-options
+	// It might be useful to look for comment blocks (opt_comment) and expose them
+	// somewhere in the API.
+	//
+	int64_t options_len = block_total_length - MIN_SECTION_HEADER_SIZE;
+	if(options_len) {
+		if(r->seek(r, options_len, SEEK_CUR) == -1) {
+			return scap_errprintf(error, 0, "error skipping section header options");
+		}
+	}
+
+	if(r->read(r, &bt, sizeof(bt)) != sizeof(bt)) {
+		return scap_errprintf(error, 0, "error reading from file (1)");
+	}
+
+	//
+	// According to the "Data format / Endianness" section of the pcapng
+	// spec we should catch the byte-swapped SHB_MAGIC value (0x4D3C2B1A)
+	// here and swap our inputs accordingly.
+	//
+	if(sh.byte_order_magic != SHB_MAGIC) {
+		return scap_errprintf(error, 0, "invalid magic number");
 	}
 
 	if(sh.major_version > CURRENT_MAJOR_VERSION) {
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "cannot correctly parse the capture. Upgrade your version.");
+		scap_errprintf(error, 0, "cannot correctly parse the capture. Upgrade your version.");
 		return SCAP_VERSION_MISMATCH;
 	}
 
@@ -1654,16 +1659,14 @@ static int32_t scap_read_init(struct savefile_engine *handle,
 	// Read the section header block
 	//
 	if(read_block_header(handle, r, &bh) != sizeof(bh)) {
-		snprintf(error, SCAP_LASTERR_SIZE, "error reading from file (1)");
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "error reading from file (1)");
 	}
 
 	if(bh.block_type != SHB_BLOCK_TYPE) {
-		snprintf(error, SCAP_LASTERR_SIZE, "invalid block type");
-		return SCAP_FAILURE;
+		return scap_errprintf(error, 0, "invalid block type");
 	}
 
-	if((rc = scap_read_section_header(r, error)) != SCAP_SUCCESS) {
+	if((rc = scap_read_section_header(r, bh.block_total_length, error)) != SCAP_SUCCESS) {
 		return rc;
 	}
 
@@ -1678,8 +1681,7 @@ static int32_t scap_read_init(struct savefile_engine *handle,
 		// it means there is no event in the file.
 		//
 		if(readsize == 0 && !found_ev) {
-			snprintf(error, SCAP_LASTERR_SIZE, "no events in file");
-			return SCAP_FAILURE;
+			return scap_errprintf(error, 0, "no events in file");
 		}
 
 		CHECK_READ_SIZE_ERR(readsize, sizeof(bh), error);
@@ -1773,12 +1775,12 @@ static int32_t scap_read_init(struct savefile_engine *handle,
 			toread = bh.block_total_length - sizeof(block_header) - 4;
 			fseekres = (int)r->seek(r, (long)toread, SEEK_CUR);
 			if(fseekres == -1) {
-				snprintf(error,
-				         SCAP_LASTERR_SIZE,
-				         "corrupted input file. Can't skip block of type %x and size %u.",
-				         (int)bh.block_type,
-				         (unsigned int)toread);
-				return SCAP_FAILURE;
+				return scap_errprintf(
+				        error,
+				        0,
+				        "corrupted input file. Can't skip block of type %x and size %u.",
+				        (int)bh.block_type,
+				        (unsigned int)toread);
 			}
 			break;
 		}
@@ -1794,12 +1796,11 @@ static int32_t scap_read_init(struct savefile_engine *handle,
 		CHECK_READ_SIZE_ERR(readsize, sizeof(bt), error);
 
 		if(bt != bh.block_total_length) {
-			snprintf(error,
-			         SCAP_LASTERR_SIZE,
-			         "wrong block total length, header=%u, trailer=%u",
-			         bh.block_total_length,
-			         bt);
-			return SCAP_FAILURE;
+			return scap_errprintf(error,
+			                      0,
+			                      "wrong block total length, header=%u, trailer=%u",
+			                      bh.block_total_length,
+			                      bt);
 		}
 	}
 
@@ -1842,12 +1843,11 @@ static int32_t next_event_from_file(struct savefile_engine *handle,
 			const char *err_str = r->error(r, &err_no);
 #endif
 			if(err_no) {
-				snprintf(handle->m_lasterr,
-				         SCAP_LASTERR_SIZE,
-				         "error reading file: %s, ernum=%d",
-				         err_str,
-				         err_no);
-				return SCAP_FAILURE;
+				return scap_errprintf(handle->m_lasterr,
+				                      0,
+				                      "error reading file: %s, ernum=%d",
+				                      err_str,
+				                      err_no);
 			}
 
 			if(readsize == 0) {
@@ -1864,10 +1864,10 @@ static int32_t next_event_from_file(struct savefile_engine *handle,
 		   bh.block_type != EV_BLOCK_TYPE_V2_LARGE && bh.block_type != EV_BLOCK_TYPE_INT &&
 		   bh.block_type != EVF_BLOCK_TYPE && bh.block_type != EVF_BLOCK_TYPE_V2 &&
 		   bh.block_type != EVF_BLOCK_TYPE_V2_LARGE) {
-			snprintf(handle->m_lasterr,
-			         SCAP_LASTERR_SIZE,
-			         "unexpected block type %u",
-			         (uint32_t)bh.block_type);
+			scap_errprintf(handle->m_lasterr,
+			               0,
+			               "unexpected block type %u",
+			               (uint32_t)bh.block_type);
 			handle->m_use_last_block_header = true;
 			return SCAP_UNEXPECTED_BLOCK;
 		}
@@ -1879,11 +1879,10 @@ static int32_t next_event_from_file(struct savefile_engine *handle,
 		}
 
 		if(bh.block_total_length < sizeof(bh) + hdr_len + 4) {
-			snprintf(handle->m_lasterr,
-			         SCAP_LASTERR_SIZE,
-			         "block length too short %u",
-			         (uint32_t)bh.block_total_length);
-			return SCAP_FAILURE;
+			return scap_errprintf(handle->m_lasterr,
+			                      0,
+			                      "block length too short %u",
+			                      (uint32_t)bh.block_total_length);
 		}
 
 		//
@@ -1893,12 +1892,12 @@ static int32_t next_event_from_file(struct savefile_engine *handle,
 		// Non-large block types have an uint16_max maximum size
 		if(bh.block_type != EV_BLOCK_TYPE_V2_LARGE && bh.block_type != EVF_BLOCK_TYPE_V2_LARGE) {
 			if(readlen > READER_BUF_SIZE) {
-				snprintf(handle->m_lasterr,
-				         SCAP_LASTERR_SIZE,
-				         "event block length %u greater than NON-LARGE read buffer size %u",
-				         readlen,
-				         READER_BUF_SIZE);
-				return SCAP_FAILURE;
+				return scap_errprintf(
+				        handle->m_lasterr,
+				        0,
+				        "event block length %u greater than NON-LARGE read buffer size %u",
+				        readlen,
+				        READER_BUF_SIZE);
 			}
 		} else if(readlen > handle->m_reader_evt_buf_size) {
 			// Try to allocate a buffer large enough
@@ -1906,12 +1905,11 @@ static int32_t next_event_from_file(struct savefile_engine *handle,
 			if(!tmp) {
 				free(handle->m_reader_evt_buf);
 				handle->m_reader_evt_buf = NULL;
-				snprintf(handle->m_lasterr,
-				         SCAP_LASTERR_SIZE,
-				         "event block length %u greater than read buffer size %zu",
-				         readlen,
-				         handle->m_reader_evt_buf_size);
-				return SCAP_FAILURE;
+				return scap_errprintf(handle->m_lasterr,
+				                      0,
+				                      "event block length %u greater than read buffer size %zu",
+				                      readlen,
+				                      handle->m_reader_evt_buf_size);
 			}
 			handle->m_reader_evt_buf = tmp;
 			handle->m_reader_evt_buf_size = readlen;
@@ -1950,13 +1948,13 @@ static int32_t next_event_from_file(struct savefile_engine *handle,
 			// Convert it to the current version.
 			//
 			if((readlen + sizeof(uint32_t)) > READER_BUF_SIZE) {
-				snprintf(handle->m_lasterr,
-				         SCAP_LASTERR_SIZE,
-				         "cannot convert v1 event block to v2 (%lu greater than read buffer size "
-				         "%u)",
-				         readlen + sizeof(uint32_t),
-				         READER_BUF_SIZE);
-				return SCAP_FAILURE;
+				return scap_errprintf(
+				        handle->m_lasterr,
+				        0,
+				        "cannot convert v1 event block to v2 (%lu greater than read buffer size "
+				        "%u)",
+				        readlen + sizeof(uint32_t),
+				        READER_BUF_SIZE);
 			}
 
 			memmove((char *)*pevent + sizeof(struct ppm_evt_hdr),
@@ -1973,7 +1971,7 @@ static int32_t next_event_from_file(struct savefile_engine *handle,
 			}
 
 			//
-			// The number of parameters needs to be calculated based on the block len.
+			// The number of parameters needs to be calculated based on the event len.
 			// Use the current number of parameters as starting point and decrease it
 			// until size matches.
 			//
@@ -1991,11 +1989,11 @@ static int32_t next_event_from_file(struct savefile_engine *handle,
 					valptr += lens[i];
 				}
 				if(valptr < end) {
-					snprintf(handle->m_lasterr,
-					         SCAP_LASTERR_SIZE,
-					         "cannot convert v1 event block to v2 (corrupted trace file - can't "
-					         "calculate nparams).");
-					return SCAP_FAILURE;
+					return scap_errprintf(
+					        handle->m_lasterr,
+					        0,
+					        "cannot convert v1 event block to v2 (corrupted trace file - can't "
+					        "calculate nparams).");
 				}
 				ASSERT(valptr >= end);
 				if(valptr == end) {
@@ -2004,13 +2002,19 @@ static int32_t next_event_from_file(struct savefile_engine *handle,
 				}
 			}
 			if(!done) {
-				snprintf(handle->m_lasterr,
-				         SCAP_LASTERR_SIZE,
-				         "cannot convert v1 event block to v2 (corrupted trace file - can't "
-				         "calculate nparams) (2).");
-				return SCAP_FAILURE;
+				return scap_errprintf(
+				        handle->m_lasterr,
+				        0,
+				        "cannot convert v1 event block to v2 (corrupted trace file - can't "
+				        "calculate nparams) (2).");
 			}
 			(*pevent)->nparams = nparams;
+
+			//
+			// It might be useful to look for pcpang comment blocks here and add them to
+			// the event. To do so we'd have to check to see if the block data len exceeds
+			// (*pevent)->len and parse the excess as block options.
+			//
 		}
 
 		break;
@@ -2033,9 +2037,26 @@ static int32_t next(struct scap_engine_handle engine,
 		return res;
 	}
 
-	// If we don't need a conversion terminate here.
-	if(!is_conversion_needed((*pevent))) {
+	conversion_result conv_res = test_event_convertibility(*pevent, handle->m_lasterr);
+	switch(conv_res) {
+	case CONVERSION_PASS:
 		return SCAP_SUCCESS;
+	case CONVERSION_DROP:
+		return SCAP_FILTERED_EVENT;
+	case CONVERSION_ERROR:
+		return SCAP_FAILURE;
+	case CONVERSION_CONTINUE:
+		break;
+	default:
+		scap_errprintf(handle->m_lasterr,
+		               0,
+		               "Bug. Unexpected conversion result '%d' while checking for event (type: %d, "
+		               "nparams: %d) convertibility.",
+		               conv_res,
+		               (*pevent)->type,
+		               (*pevent)->nparams);
+		ASSERT(false);
+		return SCAP_FAILURE;
 	}
 
 	// We do it only the first time if at least one conversion is needed.
@@ -2048,52 +2069,84 @@ static int32_t next(struct scap_engine_handle engine,
 
 	// Start the conversion loop.
 	int conv_num = 0;
-	conversion_result conv_res = CONVERSION_CONTINUE;
+	conv_res = CONVERSION_CONTINUE;
 	for(conv_num = 0; conv_num < MAX_CONVERSION_BOUNDARY && conv_res == CONVERSION_CONTINUE;
 	    conv_num++) {
-		// Before each conversion we move the current event into the storage
+		// Before each conversion we move the current event into the storage.
 		memcpy(handle->m_to_convert_evt, *pevent, (*pevent)->len);
-		conv_res = scap_convert_event((scap_evt *)handle->m_new_evt,
+		conv_res = scap_convert_event(handle->m_converter_buf,
+		                              (scap_evt *)handle->m_new_evt,
 		                              (scap_evt *)handle->m_to_convert_evt,
 		                              handle->m_lasterr);
-		// At the end of the conversion in any case we swith to the new event pointer
+		// At the end of the conversion in any case we switch to the new event pointer.
 		*pevent = (scap_evt *)handle->m_new_evt;
 	}
 
-	switch(conv_res) {
-	case CONVERSION_ERROR:
+	if(conv_res == CONVERSION_ERROR) {
+		// `scap_convert_event()` already took care of populating `handle->m_lasterr`.
 		return SCAP_FAILURE;
-
-	// today with CONVERSION_SKIP we send the event to userspace, tomorrow we could drop it.
-	case CONVERSION_SKIP:
-	case CONVERSION_COMPLETED:
-	case CONVERSION_CONTINUE:
-	default:
-		break;
 	}
 
 	if(conv_num == MAX_CONVERSION_BOUNDARY) {
-		if(conv_res == CONVERSION_COMPLETED) {
-			// We reached the max conversion boundary with a correct conversion
-			// we need to bump `MAX_CONVERSION_BOUNDARY` in the code.
-			snprintf(handle->m_lasterr,
-			         SCAP_LASTERR_SIZE,
-			         "reached '%d' with a correct resolution. Bump it in the code.",
-			         MAX_CONVERSION_BOUNDARY);
-		} else if(conv_res == CONVERSION_CONTINUE) {
-			// We forgot to end the conversion somewhere
-			snprintf(handle->m_lasterr,
-			         SCAP_LASTERR_SIZE,
-			         "reached '%d' conversions with evt (%d) without reaching an end",
-			         MAX_CONVERSION_BOUNDARY,
-			         (*pevent)->type);
-		} else {
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Unknown error");
+		switch(conv_res) {
+		case CONVERSION_PASS:
+		case CONVERSION_DROP:
+			// We reached the max conversion boundary with a correct conversion, so we need to bump
+			// `MAX_CONVERSION_BOUNDARY` in the code.
+			return scap_errprintf(
+			        handle->m_lasterr,
+			        0,
+			        "Reached '%d' conversions with a conversion result '%d' and resulting event "
+			        "(type: %d, nparams: %d). Bump the conversions max limit in the code.",
+			        MAX_CONVERSION_BOUNDARY,
+			        conv_res,
+			        (*pevent)->type,
+			        (*pevent)->nparams);
+		case CONVERSION_CONTINUE:
+			// We forgot to end the conversion somewhere.
+			return scap_errprintf(handle->m_lasterr,
+			                      0,
+			                      "Reached '%d' conversions with event (type: %d, nparams: %d) "
+			                      "without reaching an end.",
+			                      MAX_CONVERSION_BOUNDARY,
+			                      (*pevent)->type,
+			                      (*pevent)->nparams);
+		default:
+			return scap_errprintf(handle->m_lasterr,
+			                      0,
+			                      "Reached '%d' conversions with event (type: %d, nparams: %d) "
+			                      "with unknown conversion result '%d'.",
+			                      MAX_CONVERSION_BOUNDARY,
+			                      (*pevent)->type,
+			                      (*pevent)->nparams,
+			                      conv_res);
 		}
-		return SCAP_FAILURE;
 	}
 
-	return SCAP_SUCCESS;
+	switch(conv_res) {
+	case CONVERSION_PASS:
+		return SCAP_SUCCESS;
+	case CONVERSION_DROP:
+		return SCAP_FILTERED_EVENT;
+	case CONVERSION_CONTINUE:
+		// This cannot happen, but flag it as an error to quickly identify it if for some reason
+		// someone (wrongly) updates the conversion loop.
+		return scap_errprintf(handle->m_lasterr,
+		                      0,
+		                      "Bug. Conversion ended with unexpected conversion result '%d' and "
+		                      "resulting event (type: %d, nparams: %d).",
+		                      conv_res,
+		                      (*pevent)->type,
+		                      (*pevent)->nparams);
+	default:
+		return scap_errprintf(
+		        handle->m_lasterr,
+		        0,
+		        "Bug. Unknown conversion result '%d' for resulting event (type: %d, nparams: %d).",
+		        conv_res,
+		        (*pevent)->type,
+		        (*pevent)->nparams);
+	}
 }
 
 uint64_t scap_savefile_ftell(struct scap_engine_handle engine) {
@@ -2135,8 +2188,7 @@ static const struct scap_platform_vtable scap_savefile_platform_vtable = {
         .free_platform = scap_savefile_free_platform,
 };
 
-struct scap_platform *scap_savefile_alloc_platform(proc_entry_callback proc_callback,
-                                                   void *proc_callback_context) {
+struct scap_platform *scap_savefile_alloc_platform(scap_proc_callbacks callbacks) {
 	struct scap_savefile_platform *platform = calloc(1, sizeof(*platform));
 
 	if(platform == NULL) {
@@ -2146,7 +2198,7 @@ struct scap_platform *scap_savefile_alloc_platform(proc_entry_callback proc_call
 	platform->m_generic.m_vtable = &scap_savefile_platform_vtable;
 	platform->m_generic.m_machine_info.num_cpus = (uint32_t)-1;
 
-	init_proclist(&platform->m_generic.m_proclist, proc_callback, proc_callback_context);
+	init_proclist(&platform->m_generic.m_proclist, callbacks);
 
 	return &platform->m_generic;
 }
@@ -2180,11 +2232,9 @@ static int32_t init(struct scap *main_handle, struct scap_open_args *oargs) {
 
 	if(gzfile == NULL) {
 		if(fd != 0) {
-			snprintf(main_handle->m_lasterr, SCAP_LASTERR_SIZE, "can't open fd %d", fd);
-		} else {
-			snprintf(main_handle->m_lasterr, SCAP_LASTERR_SIZE, "can't open file %s", fname);
+			return scap_errprintf(main_handle->m_lasterr, 0, "can't open fd %d", fd);
 		}
-		return SCAP_FAILURE;
+		return scap_errprintf(main_handle->m_lasterr, 0, "can't open file %s", fname);
 	}
 
 	scap_reader_t *reader = scap_reader_open_gzfile(gzfile);
@@ -2226,8 +2276,7 @@ static int32_t init(struct scap *main_handle, struct scap_open_args *oargs) {
 
 	handle->m_reader_evt_buf = (char *)malloc(READER_BUF_SIZE);
 	if(!handle->m_reader_evt_buf) {
-		snprintf(main_handle->m_lasterr, SCAP_LASTERR_SIZE, "error allocating the read buffer");
-		return SCAP_FAILURE;
+		return scap_errprintf(main_handle->m_lasterr, 0, "error allocating the read buffer");
 	}
 	handle->m_reader_evt_buf_size = READER_BUF_SIZE;
 	handle->m_reader = reader;
@@ -2237,6 +2286,11 @@ static int32_t init(struct scap *main_handle, struct scap_open_args *oargs) {
 			scap_free_userlist(platform->m_userlist);
 			platform->m_userlist = NULL;
 		}
+	}
+
+	handle->m_converter_buf = scap_convert_alloc_buffer();
+	if(!handle->m_converter_buf) {
+		return scap_errprintf(main_handle->m_lasterr, 0, "error allocating the conversion buffer");
 	}
 
 	return SCAP_SUCCESS;
@@ -2268,6 +2322,11 @@ static int32_t scap_savefile_close(struct scap_engine_handle engine) {
 		handle->m_to_convert_evt = NULL;
 	}
 
+	if(handle->m_converter_buf) {
+		scap_convert_free_buffer(handle->m_converter_buf);
+		handle->m_converter_buf = NULL;
+	}
+
 	return SCAP_SUCCESS;
 }
 
@@ -2285,12 +2344,9 @@ static int32_t scap_savefile_restart_capture(scap_t *handle) {
 	                         &platform->m_addrlist,
 	                         &platform->m_userlist,
 	                         handle->m_lasterr)) != SCAP_SUCCESS) {
-		char error[SCAP_LASTERR_SIZE];
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "could not restart capture: %s",
-		         scap_getlasterr(handle));
-		strlcpy(handle->m_lasterr, error, SCAP_LASTERR_SIZE);
+		char error_copy[SCAP_LASTERR_SIZE];
+		scap_errprintf(error_copy, 0, "%s", scap_getlasterr(handle));
+		scap_errprintf(handle->m_lasterr, 0, "could not restart capture: %s", error_copy);
 	}
 	return res;
 }

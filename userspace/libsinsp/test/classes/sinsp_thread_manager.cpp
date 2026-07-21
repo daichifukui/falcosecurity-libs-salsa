@@ -19,33 +19,36 @@ limitations under the License.
 #include <helpers/threads_helpers.h>
 
 TEST(sinsp_thread_manager, remove_non_existing_thread) {
-	sinsp_thread_manager manager(nullptr);
-
-	int64_t unknown_tid = 100;
+	const sinsp m_inspector;
+	const auto& thread_manager_factory = m_inspector.get_thread_manager_factory();
+	const auto manager = thread_manager_factory.create();
+	constexpr int64_t unknown_tid = 100;
 	/* it should do nothing, here we are only checking that nothing will crash */
-	manager.remove_thread(unknown_tid);
-	manager.remove_thread(unknown_tid);
+	manager->remove_thread(unknown_tid);
+	manager->remove_thread(unknown_tid);
 }
 
 TEST(sinsp_thread_manager, thread_group_manager) {
-	sinsp_thread_manager manager(nullptr);
+	const sinsp m_inspector;
+	const auto& thread_manager_factory = m_inspector.get_thread_manager_factory();
+	const auto manager = thread_manager_factory.create();
 
 	/* We don't have thread group info here */
-	ASSERT_FALSE(manager.get_thread_group_info(8).get());
+	ASSERT_FALSE(manager->get_thread_group_info(8).get());
 
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	const auto tinfo = m_inspector.get_threadinfo_factory().create_shared();
 	tinfo->m_pid = 12;
 	auto tginfo = std::make_shared<thread_group_info>(tinfo->m_pid, false, tinfo);
 
-	manager.set_thread_group_info(tinfo->m_pid, tginfo);
-	ASSERT_TRUE(manager.get_thread_group_info(tinfo->m_pid).get());
+	manager->set_thread_group_info(tinfo->m_pid, tginfo);
+	ASSERT_TRUE(manager->get_thread_group_info(tinfo->m_pid).get());
 
-	auto new_tginfo = std::make_shared<thread_group_info>(tinfo->m_pid, false, tinfo);
+	const auto new_tginfo = std::make_shared<thread_group_info>(tinfo->m_pid, false, tinfo);
 
 	/* We should replace the old thread group info */
-	manager.set_thread_group_info(tinfo->m_pid, new_tginfo);
-	ASSERT_NE(manager.get_thread_group_info(tinfo->m_pid).get(), tginfo.get());
-	ASSERT_EQ(manager.get_thread_group_info(tinfo->m_pid).get(), new_tginfo.get());
+	manager->set_thread_group_info(tinfo->m_pid, new_tginfo);
+	ASSERT_NE(manager->get_thread_group_info(tinfo->m_pid).get(), tginfo.get());
+	ASSERT_EQ(manager->get_thread_group_info(tinfo->m_pid).get(), new_tginfo.get());
 }
 
 TEST(sinsp_thread_manager, create_thread_dependencies_null_pointer) {
@@ -55,7 +58,7 @@ TEST(sinsp_thread_manager, create_thread_dependencies_null_pointer) {
 	data.thread_count = 0;
 	m_inspector.open_test_input(&data, SINSP_MODE_TEST);
 
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	auto tinfo = m_inspector.get_threadinfo_factory().create_shared();
 	tinfo.reset();
 
 	/* The thread info is nullptr */
@@ -69,7 +72,7 @@ TEST(sinsp_thread_manager, create_thread_dependencies_invalid_tinfo) {
 	data.thread_count = 0;
 	m_inspector.open_test_input(&data, SINSP_MODE_TEST);
 
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	const auto tinfo = m_inspector.get_threadinfo_factory().create_shared();
 	tinfo->m_tid = 4;
 	tinfo->m_pid = -1;
 	tinfo->m_ptid = 1;
@@ -86,7 +89,7 @@ TEST(sinsp_thread_manager, create_thread_dependencies_tginfo_already_there) {
 	data.thread_count = 0;
 	m_inspector.open_test_input(&data, SINSP_MODE_TEST);
 
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	auto tinfo = m_inspector.get_threadinfo_factory().create_shared();
 	tinfo->m_tid = 4;
 	tinfo->m_pid = 4;
 	tinfo->m_ptid = 1;
@@ -106,7 +109,7 @@ TEST(sinsp_thread_manager, create_thread_dependencies_new_tginfo) {
 	data.thread_count = 0;
 	m_inspector.open_test_input(&data, SINSP_MODE_TEST);
 
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	const auto tinfo = m_inspector.get_threadinfo_factory().create_shared();
 	tinfo->m_tid = 51000;
 	tinfo->m_pid = 51000;
 	tinfo->m_ptid = 51001; /* we won't find it in the table, so we will default to 0 */
@@ -126,7 +129,8 @@ TEST(sinsp_thread_manager, create_thread_dependencies_use_existing_tginfo) {
 	data.thread_count = 0;
 	m_inspector.open_test_input(&data, SINSP_MODE_TEST);
 
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	const auto& threadinfo_factory = m_inspector.get_threadinfo_factory();
+	const auto tinfo = threadinfo_factory.create_shared();
 	tinfo->m_tid = 51000;
 	tinfo->m_pid = 51003;
 	tinfo->m_ptid = 51004; /* we won't find it in the table, so we will default to 1 */
@@ -136,7 +140,7 @@ TEST(sinsp_thread_manager, create_thread_dependencies_use_existing_tginfo) {
 		m_inspector.m_thread_manager->set_thread_group_info(tinfo->m_pid, tginfo);
 	}
 
-	auto other_tinfo = std::make_shared<sinsp_threadinfo>();
+	const auto other_tinfo = threadinfo_factory.create_shared();
 	other_tinfo->m_tid = 51003;
 	other_tinfo->m_pid = 51003;
 	other_tinfo->m_ptid = 51004;
@@ -149,7 +153,7 @@ TEST_F(sinsp_with_test_input, THRD_MANAGER_create_thread_dependencies_valid_pare
 	DEFAULT_TREE
 
 	/* new thread will be a child of p6_t1 */
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	auto tinfo = m_inspector.get_threadinfo_factory().create_shared();
 	tinfo->m_tid = 51000;
 	tinfo->m_pid = 51003;
 	tinfo->m_ptid = p6_t1_tid;
@@ -164,7 +168,7 @@ TEST_F(sinsp_with_test_input, THRD_MANAGER_create_thread_dependencies_invalid_pa
 	DEFAULT_TREE
 
 	/* new thread will be a child of p6_t1 */
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	auto tinfo = m_inspector.get_threadinfo_factory().create_shared();
 	tinfo->m_tid = 51000;
 	tinfo->m_pid = 51003;
 	tinfo->m_ptid = 8000;
@@ -176,47 +180,55 @@ TEST_F(sinsp_with_test_input, THRD_MANAGER_create_thread_dependencies_invalid_pa
 }
 
 TEST(sinsp_thread_manager, THRD_MANAGER_find_new_reaper_nullptr) {
-	sinsp_thread_manager manager(nullptr);
-	EXPECT_THROW(manager.find_new_reaper(nullptr), sinsp_exception);
+	const sinsp m_inspector;
+	const auto& thread_manager_factory = m_inspector.get_thread_manager_factory();
+	const auto manager = thread_manager_factory.create();
+	EXPECT_THROW(manager->find_new_reaper(nullptr), sinsp_exception);
 }
 
 TEST_F(sinsp_with_test_input, THRD_MANAGER_find_reaper_in_the_same_thread_group) {
 	DEFAULT_TREE
 
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
 	/* We mark it as dead otherwise it will be chosen as a new reaper */
-	auto p5_t1_tinfo = m_inspector.get_thread_ref(p5_t1_tid, false).get();
+	const auto p5_t1_tinfo = thread_manager->find_thread(p5_t1_tid, true).get();
 	ASSERT_TRUE(p5_t1_tinfo);
 	p5_t1_tinfo->set_dead();
 
 	/* Call the find reaper method, the reaper thread should be the unique thread alive in the group
 	 */
-	auto reaper = m_inspector.m_thread_manager->find_new_reaper(p5_t1_tinfo);
+	const auto reaper = thread_manager->find_new_reaper(p5_t1_tinfo);
 	ASSERT_EQ(reaper->m_tid, p5_t2_tid);
 }
 
 TEST_F(sinsp_with_test_input, THRD_MANAGER_find_reaper_in_the_tree) {
 	DEFAULT_TREE
 
-	auto p6_t1_tinfo = m_inspector.get_thread_ref(p6_t1_tid, false).get();
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
+	const auto p6_t1_tinfo = thread_manager->find_thread(p6_t1_tid, true).get();
 	ASSERT_TRUE(p6_t1_tinfo);
 
 	/* Call the find reaper method, the reaper for p6_t1 should be p4_t1  */
-	auto reaper = m_inspector.m_thread_manager->find_new_reaper(p6_t1_tinfo);
+	const auto reaper = thread_manager->find_new_reaper(p6_t1_tinfo);
 	ASSERT_EQ(reaper->m_tid, p4_t1_tid);
 }
 
 TEST_F(sinsp_with_test_input, THRD_MANAGER_find_new_reaper_detect_loop) {
 	DEFAULT_TREE
 
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
 	/* If we detect a loop the new reaper will be nullptr.
 	 * We set p2_t1 group as a reaper.
 	 */
-	auto p2_t1_tinfo = m_inspector.get_thread_ref(p2_t1_tid, false).get();
+	const auto p2_t1_tinfo = thread_manager->find_thread(p2_t1_tid, true).get();
 	ASSERT_TRUE(p2_t1_tinfo);
 	p2_t1_tinfo->m_tginfo->set_reaper(true);
 
 	/* We explicitly set p3_t1 ptid to p4_t1, so we create a loop */
-	auto p3_t1_tinfo = m_inspector.get_thread_ref(p3_t1_tid, false).get();
+	const auto p3_t1_tinfo = thread_manager->find_thread(p3_t1_tid, true).get();
 	ASSERT_TRUE(p3_t1_tinfo);
 	p3_t1_tinfo->m_ptid = p4_t1_tid;
 
@@ -228,7 +240,7 @@ TEST_F(sinsp_with_test_input, THRD_MANAGER_find_new_reaper_detect_loop) {
 	/* We call find_new_reaper on p4_t1.
 	 * The new reaper should be nullptr since we detected a loop.
 	 */
-	auto p4_t1_tinfo = m_inspector.get_thread_ref(p4_t1_tid, false).get();
+	const auto p4_t1_tinfo = thread_manager->find_thread(p4_t1_tid, true).get();
 	ASSERT_TRUE(p4_t1_tinfo);
-	ASSERT_EQ(m_inspector.m_thread_manager->find_new_reaper(p4_t1_tinfo), nullptr);
+	ASSERT_EQ(thread_manager->find_new_reaper(p4_t1_tinfo), nullptr);
 }

@@ -20,6 +20,7 @@ limitations under the License.
 #include <libsinsp/sinsp.h>
 #include <libsinsp/sinsp_int.h>
 #include <libsinsp/dns_manager.h>
+#include <libsinsp/filter_cache.h>
 
 using namespace std;
 
@@ -386,10 +387,7 @@ bool sinsp_filter_check_fd::extract_fdname_from_event(sinsp_evt *evt,
 
 	switch(etype) {
 	case PPME_SYSCALL_OPEN_X:
-	case PPME_SOCKET_ACCEPT_X:
 	case PPME_SOCKET_ACCEPT_5_X:
-	case PPME_SOCKET_ACCEPT4_X:
-	case PPME_SOCKET_ACCEPT4_5_X:
 	case PPME_SOCKET_ACCEPT4_6_X:
 	case PPME_SYSCALL_CREAT_X: {
 		const char *argstr =
@@ -415,35 +413,23 @@ bool sinsp_filter_check_fd::extract_fdname_from_event(sinsp_evt *evt,
 
 		return true;
 	}
-	case PPME_SYSCALL_OPENAT_X:
 	case PPME_SYSCALL_OPENAT_2_X:
 	case PPME_SYSCALL_OPENAT2_X: {
-		sinsp_evt enter_evt;
-		const sinsp_evt_param *parinfo;
-
-		if(etype == PPME_SYSCALL_OPENAT_X) {
-			//
-			// XXX This is highly inefficient, as it re-requests the enter event and then
-			// does unnecessary allocations and copies. We assume that failed openat() happen
-			// rarely enough that we don't care.
-			//
-			if(!m_inspector->get_parser()->retrieve_enter_event(&enter_evt, evt)) {
-				return false;
-			}
+		const auto dir_fd_param = evt->get_param(1);
+		const auto name_param = evt->get_param(2);
+		if(name_param->empty()) {
+			return false;
 		}
-
-		parinfo = etype == PPME_SYSCALL_OPENAT_X ? enter_evt.get_param(1) : evt->get_param(2);
-		std::string_view name = parinfo->as<std::string_view>();
-
-		parinfo = etype == PPME_SYSCALL_OPENAT_X ? enter_evt.get_param(0) : evt->get_param(1);
-		int64_t dirfd = parinfo->as<int64_t>();
-
-		std::string sdir = m_inspector->get_parser()->parse_dirfd(evt, name, dirfd);
-
+		const auto name = name_param->as<std::string_view>();
 		if(fd_nameraw) {
 			m_tstr = name;
 		} else {
 			// fullpath
+			if(dir_fd_param->empty()) {
+				return false;
+			}
+			const auto dir_fd = dir_fd_param->as<int64_t>();
+			const auto sdir = sinsp_parser::parse_dirfd(*evt, name, dir_fd);
 			m_tstr = sinsp_utils::concatenate_paths(sdir, name);  // here we'd like a string
 		}
 
@@ -470,6 +456,7 @@ bool sinsp_filter_check_fd::extract_fdname_from_event(sinsp_evt *evt,
 
 bool sinsp_filter_check_fd::extract_nocache(sinsp_evt *evt,
                                             std::vector<extract_value_t> &values,
+                                            std::vector<extract_offset_t> *,
                                             bool sanitize_strings) {
 	values.clear();
 
@@ -510,7 +497,7 @@ bool sinsp_filter_check_fd::extract_nocache(sinsp_evt *evt,
 		return true;
 	}
 
-	return sinsp_filter_check::extract_nocache(evt, values, sanitize_strings);
+	return sinsp_filter_check::extract_nocache(evt, values, nullptr, sanitize_strings);
 }
 
 uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
@@ -530,24 +517,13 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		RETURN_EXTRACT_VAR(m_tinfo->m_lastevent_fd);
 	}
 
+	std::string container_id;
+	if(m_tinfo != NULL) {
+		container_id = m_inspector->m_plugin_tables.get_container_id(*m_tinfo);
+	}
 	switch(m_field_id) {
 	case TYPE_FDNAME:
 	case TYPE_CONTAINERNAME:
-		if(evt->get_type() == PPME_SOCKET_CONNECT_X) {
-			int64_t retval = evt->get_syscall_return_value();
-			// this is a weird behavior, see the `net_connect_exit_event_fails` test for more info
-			if(retval < 0) {
-				if(!extract_fdname_from_event(evt, sanitize_strings)) {
-					return NULL;
-				}
-				if(m_field_id == TYPE_CONTAINERNAME) {
-					ASSERT(m_tinfo != NULL);
-					m_tstr = m_tinfo->m_container_id + ':' + m_tstr;
-				}
-				RETURN_EXTRACT_STRING(m_tstr);
-			}
-		}
-
 		if(m_fdinfo == NULL) {
 			if(!extract_fdname_from_event(evt, sanitize_strings)) {
 				return NULL;
@@ -558,7 +534,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 
 		if(m_field_id == TYPE_CONTAINERNAME) {
 			ASSERT(m_tinfo != NULL);
-			m_tstr = m_tinfo->m_container_id + ':' + m_tstr;
+			m_tstr = container_id + ':' + m_tstr;
 		}
 
 		if(sanitize_strings) {
@@ -591,7 +567,14 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			sanitize_string(m_tstr);
 		}
 
-		if(m_fdinfo != NULL && m_fdinfo->is_file()) {
+		// It is possible that `m_fdinfo` is still NULL, but `m_tstr` is
+		// set to a value which requires postprocessing. This can happen,
+		// e.g., when a syscall operation fails and therefore the syscall's
+		// parsing in `parsers.cpp` leaves `m_fdinfo` as NULL. In this case,
+		// `extract_fd()` leaves `m_fdinfo` as NULL, which leads
+		// `extract_fdname_from_event()` to set the value of `m_tstr`
+		// instead. This value will also require postprocessing.
+		if(m_fdinfo == NULL || m_fdinfo->is_file()) {
 			size_t pos = m_tstr.rfind('/');
 			if(pos != string::npos && pos != 0) {
 				if(pos < m_tstr.size() - 1) {
@@ -603,7 +586,8 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		}
 
 		if(m_field_id == TYPE_CONTAINERDIRECTORY) {
-			m_tstr = m_tinfo->m_container_id + ':' + m_tstr;
+			ASSERT(m_tinfo != NULL);
+			m_tstr = container_id + ':' + m_tstr;
 		}
 
 		RETURN_EXTRACT_STRING(m_tstr);
@@ -768,10 +752,12 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		if(evt_type == SCAP_FD_IPV4_SOCK) {
 			is_local = m_inspector->get_ifaddr_list().is_ipv4addr_in_local_machine(
 			        m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip,
+			        m_inspector->m_plugin_tables,
 			        m_tinfo);
 		} else {
 			is_local = m_inspector->get_ifaddr_list().is_ipv6addr_in_local_machine(
 			        m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip,
+			        m_inspector->m_plugin_tables,
 			        m_tinfo);
 		}
 
@@ -996,10 +982,12 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		if(evt_type == SCAP_FD_IPV4_SOCK) {
 			is_local = m_inspector->get_ifaddr_list().is_ipv4addr_in_local_machine(
 			        m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip,
+			        m_inspector->m_plugin_tables,
 			        m_tinfo);
 		} else {
 			is_local = m_inspector->get_ifaddr_list().is_ipv6addr_in_local_machine(
 			        m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip,
+			        m_inspector->m_plugin_tables,
 			        m_tinfo);
 		}
 
@@ -1056,10 +1044,12 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		if(evt_type == SCAP_FD_IPV4_SOCK) {
 			is_local = m_inspector->get_ifaddr_list().is_ipv4addr_in_local_machine(
 			        m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip,
+			        m_inspector->m_plugin_tables,
 			        m_tinfo);
 		} else {
 			is_local = m_inspector->get_ifaddr_list().is_ipv6addr_in_local_machine(
 			        m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip,
+			        m_inspector->m_plugin_tables,
 			        m_tinfo);
 		}
 
@@ -1136,10 +1126,12 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		} else if(m_fdinfo->m_type == SCAP_FD_IPV4_SOCK) {
 			m_val.u32 = m_inspector->get_ifaddr_list().is_ipv4addr_in_local_machine(
 			        m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip,
+			        m_inspector->m_plugin_tables,
 			        m_tinfo);
 		} else if(m_fdinfo->m_type == SCAP_FD_IPV6_SOCK) {
 			m_val.u32 = m_inspector->get_ifaddr_list().is_ipv6addr_in_local_machine(
 			        m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip,
+			        m_inspector->m_plugin_tables,
 			        m_tinfo);
 		} else {
 			m_val.u32 = false;
@@ -1520,10 +1512,12 @@ bool sinsp_filter_check_fd::compare_domain(sinsp_evt *evt) {
 			if(evt_type == SCAP_FD_IPV4_SOCK) {
 				is_local = m_inspector->get_ifaddr_list().is_ipv4addr_in_local_machine(
 				        m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip,
+				        m_inspector->m_plugin_tables,
 				        m_tinfo);
 			} else {
 				is_local = m_inspector->get_ifaddr_list().is_ipv6addr_in_local_machine(
 				        m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip,
+				        m_inspector->m_plugin_tables,
 				        m_tinfo);
 			}
 

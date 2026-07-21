@@ -121,6 +121,10 @@ class SinspProcessStreamer(SinspStreamer):
             if (datetime.now() - start).total_seconds() > self.timeout:
                 break
 
+        # flush remaining queue
+        while not self.queue.empty():
+            yield self.queue.get(block=False)
+
 
 class SinspStreamerBuilder:
     def __init__(self):
@@ -253,19 +257,27 @@ def assert_events(expected_events: dict,
         container (docker.Container): A container object to stream logs from.
         timeout (int): The seconds to wait for the events to be asserted
     """
-    for event in expected_events:
-        success = False
-        received_event = None
+    start = datetime.now()
+    for log in sinsp.read():
+        if not log:
+            continue
+        received_event = parse_log(log)
 
-        for log in sinsp.read():
-            if not log:
-                continue
-
-            received_event = parse_log(log)
+        for event in expected_events:
             if validate_event(event, received_event):
-                success = True
+                expected_events.remove(event)
                 break
-        assert success, f"Did not receive expected event: {event}"
+
+        if not expected_events:
+            # No more events to be matched. Leave.
+            break
+        if (datetime.now() - start).total_seconds() > timeout:
+            # Timeout :/
+            break
+
+    # If any event was unmatched, raise an assert.
+    if expected_events:
+        assert False, f"Did not receive expected events: {expected_events}"
 
 
 def sinsp_validation(container: docker.models.containers.Container) -> (bool, str):
@@ -303,7 +315,7 @@ def container_spec(image: str = 'sinsp-example:latest', args: list = [], env: di
         'privileged': True,
         'pid_mode': 'host',
         'network_mode': 'host',
-        'init_wait': 2,
+        'init_wait': 5,
         'post_validation': sinsp_validation,
     }
 
@@ -313,7 +325,7 @@ def process_spec(path: str, args: list, env: dict) -> dict:
         'path': path,
         'args': args,
         'env': env,
-        'init_wait': 2,
+        'init_wait': 5,
     }
 
 
@@ -330,28 +342,32 @@ def generate_specs(image: str = 'sinsp-example:latest',
     Returns:
         A dictionary describing how to run the sinsp-example container
     """
+    extended_args = args.copy()
+    extended_args.extend(['-p', os.environ.get('CONTAINER_PLUGIN')])
+
     specs = []
-    bpf_args = args.copy()
+    bpf_args = extended_args.copy()
     bpf_args.extend([
         '-b', os.environ.get('BPF_PROBE'),
     ])
-    modern_bpf_args = args.copy()
+
+    modern_bpf_args = extended_args.copy()
     modern_bpf_args.append('-m')
 
     kernel_module_env = {'KERNEL_MODULE': os.environ.get('KERNEL_MODULE', '')}
     bpf_env = {'BPF_PROBE': os.environ.get('BPF_PROBE', '')}
 
     if is_containerized():
-        specs.append(container_spec(image, args, kernel_module_env))
+        specs.append(container_spec(image, extended_args, kernel_module_env))
         specs.append(container_spec(image, bpf_args, bpf_env))
         if BTF_IS_AVAILABLE:
             specs.append(container_spec(image, modern_bpf_args, {}))
     else:
-        args.extend(['-j', '-a'])
+        extended_args.extend(['-j', '-a'])
         bpf_args.extend(['-j', '-a'])
         modern_bpf_args.extend(['-j', '-a'])
 
-        specs.append(process_spec(path, args, kernel_module_env))
+        specs.append(process_spec(path, extended_args, kernel_module_env))
         specs.append(process_spec(path, bpf_args, bpf_env))
         if BTF_IS_AVAILABLE:
             specs.append(process_spec(path, modern_bpf_args, {}))

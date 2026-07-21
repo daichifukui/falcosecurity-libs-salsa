@@ -42,6 +42,8 @@ class sinsp_evt;
 // Event arguments
 ///////////////////////////////////////////////////////////////////////////////
 
+#define MAX_EVENTINFO_SIZE 1024
+
 /** @defgroup event Event manipulation
  * Classes to manipulate events, extract their content and convert them into strings.
  *  @{
@@ -52,9 +54,11 @@ class sinsp_evt;
 */
 class SINSP_PUBLIC sinsp_evttables {
 public:
-	const struct ppm_event_info*
-	        m_event_info;  ///< List of events supported by the capture and analysis subsystems.
-	                       ///< Each entry fully documents an event and its parameters.
+	struct ppm_event_info
+	        m_event_info[MAX_EVENTINFO_SIZE];  ///< List of events supported by the capture and
+	                                           ///< analysis subsystems. Each entry fully documents
+	                                           ///< an event and its parameters.
+	size_t m_event_size;                       ///< Number of events in the event table.
 };
 
 template<class T>
@@ -65,18 +69,90 @@ inline T get_event_param_as(const class sinsp_evt_param& param);
   This class describes an event parameter coming from the driver.
 */
 class SINSP_PUBLIC sinsp_evt_param {
+	const char* m_data;  ///< Pointer to the event parameter data.
+	uint32_t m_len;      ///< Length of the parameter pointed by m_data_bufm_data.
+
 public:
+	const char* data() const { return m_data; }
+
+	uint32_t len() const { return m_len; }
+
+	/*!
+	 * @return true if the length is equal to zero.
+	 */
+	bool empty() const { return len() == 0; }
+
+	/*!
+	 *  @return a boolean indicating if, for this specific parameter "null" configuration (data and
+	 *  len configuration), the legacy null encoding ('<NA>') was used.
+	 *
+	 * Some specific types of parameter used a legacy encoding in specific scenarios. Specifically,
+	 * in the past, the parameters having the following types could be `<NA>` or `(NULL)` or empty:
+	 *
+	 *    - PT_CHARBUF
+	 *    - PT_FSRELPATH
+	 *    - PT_FSPATH
+	 *
+	 * Now they can be only empty (data: nullptr, len: 0)!
+	 *
+	 * The problem is that userspace is not able to manage `NULL` pointers... but it manages `<NA>`,
+	 * so we convert all these cases to `<NA>` when they are empty!
+	 *
+	 * If we read scap-files we could face `(NULL)` params, so also inthis case we convert them to
+	 *`<NA>`.
+	 *
+	 * To be honest there could be other corner cases, but right now we don't have to manage it:
+	 *
+	 *    - PT_SOCKADDR
+	 *    - PT_SOCKTUPLE
+	 *    - PT_FDLIST
+	 *
+	 * Could be empty, so we will have:
+	 * 	data = "pointer to the next param";
+	 *	len = 0;
+	 *
+	 * However, as we said in the previous case, the ideal outcome would be (data: nullptr, len: 0).
+	 *
+	 * The difference with the previous case is that the userspace can manage these params when they
+	 * have `len == 0`, so we don't have to use the `<NA>` workaround! We could also introduce the
+	 *`NULL` and so put in place the ideal solution for this parameter, but before doing this we
+	 * need to be sure that the userspace never tries to deference the pointer otherwise it will
+	 * trigger a segmentation fault at run-time. So as a first step we would keep them as they are.
+	 */
+	bool used_legacy_null_encoding() const {
+		switch(get_info()->type) {
+		case PT_CHARBUF:
+		case PT_FSRELPATH:
+		case PT_FSPATH: {
+			if(m_len == 0 || (m_len == 7 && strncmp(m_data, "(NULL)", 7) == 0)) {
+				return true;
+			}
+			return false;
+		}
+		default:
+			return false;
+		}
+	}
+
+	/*!
+	 * \brief A simple helper returning the untouched parameter data and len or a null-encoded
+	 * version of them depending on their values.
+	 */
+	std::pair<const char*, uint32_t> data_and_len_with_legacy_null_encoding() const {
+		if(!used_legacy_null_encoding()) {
+			return std::make_pair(m_data, m_len);
+		}
+		return {"<NA>", 5};
+	}
+
 	const sinsp_evt* m_evt;  ///< Pointer to the event that contains this param
 	uint32_t m_idx;          ///< Index of the parameter within the event
 
-	const char* m_val;  ///< Pointer to the event parameter data.
-	uint32_t m_len;     ///< Length of the parameter pointed by m_val.
-
-	sinsp_evt_param(const sinsp_evt* evt, uint32_t idx, const char* val, uint32_t len):
+	sinsp_evt_param(const sinsp_evt* evt, const uint32_t idx, const char* data, const uint32_t len):
+	        m_data(data),
+	        m_len(len),
 	        m_evt(evt),
-	        m_idx(idx),
-	        m_val(val),
-	        m_len(len) {}
+	        m_idx(idx) {}
 
 	/*!
 	  \brief Interpret the parameter as a specific type, like:
@@ -99,7 +175,9 @@ public:
 	// Throws a sinsp_exception detailing why the requested_len is incorrect.
 	// This is only meant to be called by get_event_param_as. This way, this function will not be
 	// inlined while get_event_param_as will be inlined.
+#if defined(__GNUC__) || defined(__clang__)
 	[[gnu::cold]]
+#endif
 	void throw_invalid_len_error(size_t requested_len) const;
 };
 
@@ -115,49 +193,52 @@ inline T get_event_param_as(const sinsp_evt_param& param) {
 
 	T ret;
 
-	if(param.m_len != sizeof(T)) {
+	const auto [param_data, param_len] = param.data_and_len_with_legacy_null_encoding();
+	if(param_len != sizeof(T)) {
 		// By moving this error string building operation to a separate function
 		// the compiler is more likely to inline this entire function.
 		param.throw_invalid_len_error(sizeof(T));
 	}
 
-	memcpy(&ret, param.m_val, sizeof(T));
+	memcpy(&ret, param_data, sizeof(T));
 
 	return ret;
 }
 
 template<>
 inline std::string_view get_event_param_as<std::string_view>(const sinsp_evt_param& param) {
-	if(param.m_len == 0) {
+	const auto [param_data, param_len] = param.data_and_len_with_legacy_null_encoding();
+	if(param_len == 0) {
 		return {};
 	}
 
-	size_t string_len = strnlen(param.m_val, param.m_len);
+	size_t string_len = strnlen(param_data, param_len);
 	// We expect the parameter to be exactly one null-terminated string
-	if(param.m_len != string_len + 1) {
+	if(param_len != string_len + 1) {
 		// By moving this error string building operation to a separate function
 		// the compiler is more likely to inline this entire function.
 		param.throw_invalid_len_error(string_len + 1);
 	}
 
-	return {param.m_val, string_len};
+	return {param_data, string_len};
 }
 
 template<>
 inline std::string get_event_param_as<std::string>(const sinsp_evt_param& param) {
-	if(param.m_len == 0) {
+	const auto [param_data, param_len] = param.data_and_len_with_legacy_null_encoding();
+	if(param_len == 0) {
 		return "";
 	}
 
-	size_t string_len = strnlen(param.m_val, param.m_len);
+	size_t string_len = strnlen(param_data, param_len);
 	// We expect the parameter to be exactly one null-terminated string
-	if(param.m_len != string_len + 1) {
+	if(param_len != string_len + 1) {
 		// By moving this error string building operation to a separate function
 		// the compiler is more likely to inline this entire function.
 		param.throw_invalid_len_error(string_len + 1);
 	}
 
-	return std::string(param.m_val);
+	return std::string(param_data);
 }
 
 template<>
@@ -165,12 +246,26 @@ inline std::vector<std::string> get_event_param_as<std::vector<std::string>>(
         const sinsp_evt_param& param) {
 	// vector string parameters coming from the driver may be NUL-terminated or not. Either way,
 	// remove the NUL terminator
-	uint32_t len = param.m_len;
-	if(len > 0 && param.m_val[param.m_len - 1] == '\0') {
+	const auto [param_data, param_len] = param.data_and_len_with_legacy_null_encoding();
+	uint32_t len = param_len;
+	if(len > 0 && param_data[param_len - 1] == '\0') {
 		len--;
 	}
 
-	return sinsp_split({param.m_val, static_cast<std::string_view::size_type>(len)}, '\0');
+	return sinsp_split({param_data, static_cast<std::string_view::size_type>(len)}, '\0');
+}
+
+template<>
+inline std::vector<uint8_t> get_event_param_as<std::vector<uint8_t>>(const sinsp_evt_param& param) {
+	const auto [param_data, param_len] = param.data_and_len_with_legacy_null_encoding();
+
+	// copy content of the event parameter to a new vector
+	std::vector<uint8_t> res;
+	for(size_t i = 0; i < param_len; ++i) {
+		res.push_back(uint8_t(param_data[i]));
+	}
+
+	return res;
 }
 
 /*!
@@ -342,11 +437,8 @@ public:
 	/*!
 	  \brief Return the information about the thread that generated the event.
 
-	  \param query_os_if_not_found if this is a live a capture and this flag is
-	   set to true, scan the /proc file system to find process information in
-	   case the thread is not in the table.
 	*/
-	sinsp_threadinfo* get_thread_info(bool query_os_if_not_found = false);
+	sinsp_threadinfo* get_thread_info();
 
 	/*!
 	  \brief Return the information about the FD on which this event operated.
@@ -483,25 +575,19 @@ public:
 	                                const char** resolved_str,
 	                                param_fmt fmt = PF_NORMAL);
 
-	inline void init_keep_threadinfo() {
+	inline void init() {
 		m_flags = EF_NONE;
 		m_info = &(m_event_info_table[m_pevt->type]);
-		m_fdinfo = NULL;
+		m_tinfo_ref.reset();
+		m_tinfo = NULL;
 		m_fdinfo_ref.reset();
+		m_fdinfo = NULL;
 		m_fdinfo_name_changed = false;
 		m_iosize = 0;
 		m_source_idx = sinsp_no_event_source_idx;
 		m_source_name = sinsp_no_event_source_name;
 	}
-	inline void init() {
-		init_keep_threadinfo();
-		m_tinfo_ref.reset();
-		m_tinfo = NULL;
-		m_fdinfo = NULL;
-		m_fdinfo_ref.reset();
-		m_fdinfo_name_changed = false;
-	}
-	inline void init(uint8_t* evdata, uint16_t cpuid) {
+	inline void init_from_raw(uint8_t* evdata, uint16_t cpuid) {
 		m_flags = EF_NONE;
 		m_pevt = (scap_evt*)evdata;
 		m_info = &(m_event_info_table[m_pevt->type]);
@@ -515,102 +601,27 @@ public:
 		m_source_idx = sinsp_no_event_source_idx;
 		m_source_name = sinsp_no_event_source_name;
 	}
-	inline void init(scap_evt* scap_event,
-	                 ppm_event_info* ppm_event,
-	                 sinsp_threadinfo* threadinfo,
-	                 sinsp_fdinfo* fdinfo) {
-		m_pevt = scap_event;
-		m_info = ppm_event;
-		m_tinfo_ref.reset();  // we don't own the threadinfo so don't try to manage its lifetime
-		m_tinfo = threadinfo;
-		m_tinfo_ref.reset();
-		m_fdinfo = fdinfo;
-		m_source_idx = sinsp_no_event_source_idx;
-		m_source_name = sinsp_no_event_source_name;
-	}
-	inline void init(scap_evt* scap_event, ppm_event_info* ppm_event, int32_t errorcode) {
-		m_pevt = scap_event;
-		m_info = ppm_event;
-		m_errorcode = errorcode;
-	}
 
 	static std::unique_ptr<sinsp_evt> from_scap_evt(std::unique_ptr<uint8_t[]> scap_event) {
 		auto ret = std::make_unique<sinsp_evt>();
 		auto evdata = scap_event.release();
-		ret->init(evdata, 0);
+		ret->init_from_raw(evdata, 0);
 		ret->m_pevt_storage = (char*)evdata;
 		return ret;
 	}
 
 	inline void load_params() {
-		uint32_t j;
 		struct scap_sized_buffer params[PPM_MAX_EVENT_PARAMS];
 
 		m_params.clear();
 
 		uint32_t nparams = scap_event_decode_params(m_pevt, params);
 
-		/* We need the event info to overwrite some parameters if necessary. */
-		const struct ppm_event_info* event_info = &m_event_info_table[m_pevt->type];
-		int param_type = 0;
-
-		for(j = 0; j < nparams; j++) {
-			/* Here we need to manage a particular case:
-			 *
-			 *    - PT_CHARBUF
-			 *    - PT_FSRELPATH
-			 *    - PT_BYTEBUF
-			 *    - PT_BYTEBUF
-			 *
-			 * In the past these params could be `<NA>` or `(NULL)` or empty.
-			 * Now they can be only empty! The ideal solution would be:
-			 * 	params[i].buf = NULL;
-			 *	params[i].size = 0;
-			 *
-			 * The problem is that userspace is not
-			 * able to manage `NULL` pointers... but it manages `<NA>` so we
-			 * convert all these cases to `<NA>` when they are empty!
-			 *
-			 * If we read scap-files we could face `(NULL)` params, so also in
-			 * this case we convert them to `<NA>`.
-			 *
-			 * To be honest there could be another corner case, but right now
-			 * we don't have to manage it:
-			 *
-			 *    - PT_SOCKADDR
-			 *    - PT_SOCKTUPLE
-			 *    - PT_FDLIST
-			 *
-			 * Could be empty, so we will have:
-			 * 	params[i].buf = "pointer to the next param";
-			 *	params[i].size = 0;
-			 *
-			 * However, as we said in the previous case, the ideal outcome would be:
-			 * 	params[i].buf = NULL;
-			 *	params[i].size = 0;
-			 *
-			 * The difference with the previous case is that the userspace can manage
-			 * these params when they have `params[i].size == 0`, so we don't have
-			 * to use the `<NA>` workaround! We could also introduce the `NULL` and so
-			 * put in place the ideal solution for this parameter, but before doing this
-			 * we need to be sure that the userspace never tries to deference the pointer
-			 * otherwise it will trigger a segmentation fault at run-time. So as a first
-			 * step we would keep them as they are.
-			 */
-			param_type = event_info->params[j].type;
-
-			if((param_type == PT_CHARBUF || param_type == PT_FSRELPATH ||
-			    param_type == PT_FSPATH) &&
-			   (params[j].size == 0 ||
-			    (params[j].size == 7 && strncmp((char*)params[j].buf, "(NULL)", 7) == 0))) {
-				/* Overwrite the value and the size of the param.
-				 * 5 = strlen("<NA>") + `\0`.
-				 */
-				params[j].buf = (void*)"<NA>";
-				params[j].size = 5;
-			}
-
-			m_params.emplace_back(this, j, static_cast<const char*>(params[j].buf), params[j].size);
+		for(uint32_t i = 0; i < nparams; i++) {
+			m_params.emplace_back(this,
+			                      i,
+			                      static_cast<const char*>(params[i].buf),
+			                      static_cast<uint32_t>(params[i].size));
 		}
 	}
 
@@ -622,15 +633,8 @@ public:
 	                   sinsp_evt::param_fmt fmt);
 	inline uint32_t get_dump_flags() const { return m_dump_flags; }
 	inline void set_dump_flags(uint32_t v) { m_dump_flags = v; }
-	static bool clone_event(sinsp_evt& dest, const sinsp_evt& src);
 	int32_t get_errorcode() const { return m_errorcode; }
 	inline void set_errorcode(int32_t v) { m_errorcode = v; }
-
-	// Save important values from the provided enter event. They
-	// are accessible from get_enter_evt_param().
-	void save_enter_event_params(sinsp_evt* enter_evt);
-	std::optional<std::reference_wrapper<const std::string>> get_enter_evt_param(
-	        const std::string& param) const;
 
 	inline const scap_evt* get_scap_evt() const { return m_pevt; }
 
@@ -681,18 +685,14 @@ public:
 	inline std::vector<sinsp_evt_param>& get_params() { return m_params; }
 
 	inline char extract_typechar() {
-		switch(PPME_MAKE_ENTER(get_type())) {
-		case PPME_SYSCALL_OPENAT_E:
-		case PPME_SYSCALL_OPENAT_2_E:
-		case PPME_SYSCALL_OPENAT2_E:
-		case PPME_SYSCALL_CREAT_E:
+		switch(PPME_MAKE_EXIT(get_type())) {
+		case PPME_SYSCALL_OPENAT_2_X:
+		case PPME_SYSCALL_OPENAT2_X:
+		case PPME_SYSCALL_CREAT_X:
 			return CHAR_FD_FILE;
-		case PPME_SOCKET_SOCKET_E:
-		case PPME_SOCKET_ACCEPT_E:
-		case PPME_SOCKET_ACCEPT_5_E:
-		case PPME_SOCKET_ACCEPT4_E:
-		case PPME_SOCKET_ACCEPT4_5_E:
-		case PPME_SOCKET_ACCEPT4_6_E:
+		case PPME_SOCKET_SOCKET_X:
+		case PPME_SOCKET_ACCEPT_5_X:
+		case PPME_SOCKET_ACCEPT4_6_X:
 			//
 			// Note, this is not accurate, because it always
 			// returns IPv4 even if this could be IPv6 or unix.
@@ -700,19 +700,19 @@ public:
 			// real event parsing here would be a pain.
 			//
 			return CHAR_FD_IPV4_SOCK;
-		case PPME_SYSCALL_PIPE_E:
-		case PPME_SYSCALL_PIPE2_E:
+		case PPME_SYSCALL_PIPE_X:
+		case PPME_SYSCALL_PIPE2_X:
 			return CHAR_FD_FIFO;
-		case PPME_SYSCALL_EVENTFD_E:
-		case PPME_SYSCALL_EVENTFD2_E:
+		case PPME_SYSCALL_EVENTFD_X:
+		case PPME_SYSCALL_EVENTFD2_X:
 			return CHAR_FD_EVENT;
-		case PPME_SYSCALL_SIGNALFD_E:
-		case PPME_SYSCALL_SIGNALFD4_E:
+		case PPME_SYSCALL_SIGNALFD_X:
+		case PPME_SYSCALL_SIGNALFD4_X:
 			return CHAR_FD_SIGNAL;
-		case PPME_SYSCALL_TIMERFD_CREATE_E:
+		case PPME_SYSCALL_TIMERFD_CREATE_X:
 			return CHAR_FD_TIMERFD;
-		case PPME_SYSCALL_INOTIFY_INIT_E:
-		case PPME_SYSCALL_INOTIFY_INIT1_E:
+		case PPME_SYSCALL_INOTIFY_INIT_X:
+		case PPME_SYSCALL_INOTIFY_INIT1_X:
 			return CHAR_FD_INOTIFY;
 		default:
 			return 'o';
@@ -758,7 +758,7 @@ public:
 		}
 
 		// the only return values should be on 32 or 64 bits
-		switch(p->m_len) {
+		switch(p->len()) {
 		case sizeof(int32_t):
 			return (int64_t)p->as<int32_t>();
 		case sizeof(int64_t):
@@ -806,9 +806,6 @@ private:
 	const struct ppm_event_info* m_event_info_table;
 
 	std::shared_ptr<sinsp_fdinfo> m_fdinfo_ref;
-	// For some exit events, the "path" argument from the
-	// corresponding enter event is stored here.
-	std::unordered_map<std::string, std::string> m_enter_path_param;
 
 	size_t m_source_idx;
 	const char* m_source_name;

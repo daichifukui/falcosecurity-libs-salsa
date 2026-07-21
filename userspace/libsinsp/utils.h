@@ -120,7 +120,7 @@ public:
 	//
 	// Determines if an IPv6 address is IPv4-mapped
 	//
-	static bool is_ipv4_mapped_ipv6(uint8_t* paddr);
+	static bool is_ipv4_mapped_ipv6(const uint8_t* paddr);
 
 	//
 	// Given a string, scan the event list and find the longest argument that the input string
@@ -140,14 +140,6 @@ public:
 	//
 	static void bt(void);
 #endif  // _WIN32
-
-	static void split_container_image(const std::string& image,
-	                                  std::string& hostname,
-	                                  std::string& port,
-	                                  std::string& name,
-	                                  std::string& tag,
-	                                  std::string& digest,
-	                                  bool split_repo = true);
 
 	/*
 	 * \param res [out] the generated string representation of the provided timestamp
@@ -240,10 +232,10 @@ std::string sinsp_gethostname();
 
 // each of these functions uses values in network byte order
 
-std::string ipv4tuple_to_string(ipv4tuple* tuple, bool resolve);
-std::string ipv6tuple_to_string(ipv6tuple* tuple, bool resolve);
-std::string ipv4serveraddr_to_string(ipv4serverinfo* addr, bool resolve);
-std::string ipv6serveraddr_to_string(ipv6serverinfo* addr, bool resolve);
+std::string ipv4tuple_to_string(const ipv4tuple& tuple, bool resolve);
+std::string ipv6tuple_to_string(const ipv6tuple& tuple, bool resolve);
+std::string ipv4serveraddr_to_string(const ipv4serverinfo& addr, bool resolve);
+std::string ipv6serveraddr_to_string(const ipv6serverinfo& addr, bool resolve);
 
 // `l4proto` should be of type scap_l4_proto, but since it's an enum sometimes
 // is used as int and we would have to cast

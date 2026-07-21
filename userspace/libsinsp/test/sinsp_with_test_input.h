@@ -72,6 +72,57 @@ struct socket_params {
 	};
 };
 
+struct connect_params {
+	static constexpr int64_t default_fd = 4;
+	static constexpr int64_t default_family = AF_INET;
+	static constexpr int64_t default_src_pointer = 0xaaaaaaaaaaaaaaaa;
+	static constexpr int64_t default_dst_pointer = 0xbbbbbbbbbbbbbbbb;
+
+	int64_t fd = default_fd;
+	int family = default_family;
+
+	// AF_INET parameters.
+	uint32_t client_in_port = DEFAULT_CLIENT_PORT;
+	uint32_t server_in_port = DEFAULT_SERVER_PORT;
+	const char* client_in_addr_string = DEFAULT_IPV4_CLIENT_STRING;
+	const char* server_in_addr_string = DEFAULT_IPV4_SERVER_STRING;
+
+	// AF_INET6 parameters.
+	uint32_t client_in6_port = DEFAULT_CLIENT_PORT;
+	uint32_t server_in6_port = DEFAULT_SERVER_PORT;
+	const char* client_in6_addr_string = DEFAULT_IPV6_CLIENT_STRING;
+	const char* server_in6_addr_string = DEFAULT_IPV6_SERVER_STRING;
+
+	// AF_UNIX parameters.
+	uint64_t un_src_pointer = default_src_pointer;
+	uint64_t un_dst_pointer = default_dst_pointer;
+	const char* un_path = DEFAULT_UNIX_SOCKET_PATH_STRING;
+
+	explicit connect_params(const int family): family{family} {}
+
+	connect_params() {
+		fd = default_fd;
+		family = default_family;
+
+		// AF_INET parameters.
+		client_in_port = DEFAULT_CLIENT_PORT;
+		server_in_port = DEFAULT_SERVER_PORT;
+		client_in_addr_string = DEFAULT_IPV4_CLIENT_STRING;
+		server_in_addr_string = DEFAULT_IPV4_SERVER_STRING;
+
+		// AF_INET6 parameters.
+		client_in6_port = DEFAULT_CLIENT_PORT;
+		server_in6_port = DEFAULT_SERVER_PORT;
+		client_in6_addr_string = DEFAULT_IPV6_CLIENT_STRING;
+		server_in6_addr_string = DEFAULT_IPV6_SERVER_STRING;
+
+		// AF_UNIX parameters.
+		un_src_pointer = default_src_pointer;
+		un_dst_pointer = default_dst_pointer;
+		un_path = DEFAULT_UNIX_SOCKET_PATH_STRING;
+	}
+};
+
 struct fd_info_fields {
 	std::optional<int64_t> fd_num = std::nullopt;
 	std::optional<std::string> fd_name = std::nullopt;
@@ -107,7 +158,7 @@ protected:
 		(
 		        [&] {
 			        const struct ppm_event_info* event_info =
-			                &scap_get_event_info_table()[event_type];
+			                &g_infotables.m_event_info[event_type];
 			        const struct ppm_param_info* pi = &event_info->params[i];
 			        switch(pi->type) {
 			        case PT_INT8:
@@ -189,25 +240,82 @@ protected:
 	_add_event(ts, tid, code, n, ##__VA_ARGS__); \
 	_check_event_params(__FILE__, __LINE__, code, n, ##__VA_ARGS__)
 
-	scap_evt* _add_event(uint64_t ts, uint64_t tid, ppm_event_code, uint32_t n, ...);
-	sinsp_evt* advance_ts_get_event(uint64_t ts);
+#define add_event_with_empty_params(ts, tid, code, empty_params_set, n, ...)         \
+	_add_event_with_empty_params(ts, tid, code, empty_params_set, n, ##__VA_ARGS__); \
+	_check_event_params(__FILE__, __LINE__, code, n, ##__VA_ARGS__)
 
 #define add_event_advance_ts(ts, tid, code, n, ...)         \
 	_add_event_advance_ts(ts, tid, code, n, ##__VA_ARGS__); \
 	_check_event_params(__FILE__, __LINE__, code, n, ##__VA_ARGS__)
 
-	sinsp_evt* _add_event_advance_ts(uint64_t ts, uint64_t tid, ppm_event_code, uint32_t n, ...);
+#define add_filtered_event_advance_ts(ts, tid, code, n, ...)         \
+	_add_filtered_event_advance_ts(ts, tid, code, n, ##__VA_ARGS__); \
+	_check_event_params(__FILE__, __LINE__, code, n, ##__VA_ARGS__)
+
+#define add_event_advance_ts_with_empty_params(ts, tid, code, empty_params_set, n, ...)         \
+	_add_event_advance_ts_with_empty_params(ts, tid, code, empty_params_set, n, ##__VA_ARGS__); \
+	_check_event_params(__FILE__, __LINE__, code, n, ##__VA_ARGS__)
+
+	sinsp_evt* advance_ts_get_event(uint64_t ts);
+
+	scap_evt* _add_event(uint64_t ts, uint64_t tid, ppm_event_code event_type, uint32_t n, ...);
+	scap_evt* _add_event_with_empty_params(uint64_t ts,
+	                                       uint64_t tid,
+	                                       ppm_event_code event_type,
+	                                       const scap_empty_params_set* empty_params_set,
+	                                       uint32_t n,
+	                                       ...);
+
+	sinsp_evt* _add_event_advance_ts(uint64_t ts,
+	                                 uint64_t tid,
+	                                 ppm_event_code event_type,
+	                                 uint32_t n,
+	                                 ...);
+	void _add_filtered_event_advance_ts(uint64_t ts,
+	                                    uint64_t tid,
+	                                    ppm_event_code event_type,
+	                                    uint32_t n,
+	                                    ...);
+	sinsp_evt* _add_event_advance_ts_with_empty_params(
+	        uint64_t ts,
+	        uint64_t tid,
+	        ppm_event_code event_type,
+	        const scap_empty_params_set* empty_params_set,
+	        uint32_t n,
+	        ...);
 	sinsp_evt* add_event_advance_ts_v(uint64_t ts,
 	                                  uint64_t tid,
-	                                  ppm_event_code,
+	                                  ppm_event_code event_type,
+	                                  const scap_empty_params_set* empty_params_set,
 	                                  uint32_t n,
 	                                  va_list args);
-	scap_evt* create_event_v(uint64_t ts, uint64_t tid, ppm_event_code, uint32_t n, va_list args);
-	scap_evt* add_event_v(uint64_t ts, uint64_t tid, ppm_event_code, uint32_t n, va_list args);
-	scap_evt* add_async_event(uint64_t ts, uint64_t tid, ppm_event_code, uint32_t n, ...);
+	void add_filtered_event_advance_ts_v(uint64_t ts,
+	                                     uint64_t tid,
+	                                     ppm_event_code event_type,
+	                                     const scap_empty_params_set* empty_params_set,
+	                                     uint32_t n,
+	                                     va_list args);
+	scap_evt* create_event_v(uint64_t ts,
+	                         uint64_t tid,
+	                         ppm_event_code event_type,
+	                         const scap_empty_params_set* empty_params_set,
+	                         uint32_t n,
+	                         va_list args);
+	scap_evt* add_event_v(uint64_t ts,
+	                      uint64_t tid,
+	                      ppm_event_code event_type,
+	                      const scap_empty_params_set* empty_params_set,
+	                      uint32_t n,
+	                      va_list args);
+	scap_evt* add_async_event(uint64_t ts,
+	                          uint64_t tid,
+	                          ppm_event_code event_type,
+	                          uint32_t n,
+	                          ...);
 	scap_evt* add_async_event_v(uint64_t ts,
 	                            uint64_t tid,
-	                            ppm_event_code,
+	                            ppm_event_code event_type,
+	                            const scap_empty_params_set* empty_params_set,
 	                            uint32_t n,
 	                            va_list args);
 
@@ -236,14 +344,39 @@ protected:
 	        const std::string& resolved_kernel_path = "/bin/test-exe",
 	        const std::vector<std::string>& cgroup_vec = {},
 	        int64_t pgid = 0);
+	sinsp_evt* generate_execveat_enter_and_exit_event(
+	        int64_t retval,
+	        int64_t old_tid,
+	        int64_t new_tid,
+	        int64_t pid,
+	        int64_t ppid,
+	        const std::string& pathname = "/bin/test-exe",
+	        const std::string& comm = "test-exe",
+	        const std::string& resolved_kernel_path = "/bin/test-exe",
+	        const std::vector<std::string>& cgroup_vec = {},
+	        int64_t pgid = 0);
+
+	sinsp_evt* generate_execve_exit_event_with_default_params(int64_t pid,
+	                                                          const std::string& file_to_run,
+	                                                          const std::string& comm);
+	// Generate a PPME_SYSCALL_EXECVE_19_X event with empty parameters in the range 18-29.
+	sinsp_evt* generate_execve_exit_event_with_empty_params(int64_t pid,
+	                                                        const std::string& file_to_run,
+	                                                        const std::string& comm);
+
 	void remove_thread(int64_t tid_to_remove, int64_t reaper_tid);
 	sinsp_evt* generate_proc_exit_event(int64_t tid_to_remove, int64_t reaper_tid);
 	sinsp_evt* generate_random_event(int64_t tid_caller = INIT_TID);
 	sinsp_evt* generate_getcwd_failed_entry_event(int64_t tid_caller = INIT_TID);
 	sinsp_evt* generate_open_x_event(sinsp_test_input::open_params params = {},
 	                                 int64_t tid_caller = INIT_TID);
-	sinsp_evt* generate_socket_events(sinsp_test_input::socket_params params = {},
-	                                  int64_t tid_caller = INIT_TID);
+	sinsp_evt* generate_socket_exit_event(sinsp_test_input::socket_params params = {},
+	                                      int64_t tid_caller = INIT_TID);
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+	sinsp_evt* generate_connect_exit_event(const sinsp_test_input::connect_params& params = {},
+	                                       int64_t tid_caller = INIT_TID);
+#endif
 
 	//=============================== PROCESS GENERATION ===========================
 
@@ -300,6 +433,18 @@ protected:
 	bool field_has_value(sinsp_evt*, std::string_view field_name, filter_check_list&);
 	std::string get_field_as_string(sinsp_evt*, std::string_view field_name);
 	std::string get_field_as_string(sinsp_evt*, std::string_view field_name, filter_check_list&);
+	extract_offset_t get_value_offsets(sinsp_evt*,
+	                                   std::string_view field_name,
+	                                   filter_check_list&,
+	                                   size_t val_idx);
+	uint32_t get_value_offset_start(sinsp_evt*,
+	                                std::string_view field_name,
+	                                filter_check_list&,
+	                                size_t val_idx);
+	uint32_t get_value_offset_length(sinsp_evt*,
+	                                 std::string_view field_name,
+	                                 filter_check_list&,
+	                                 size_t val_idx);
 	bool eval_filter(sinsp_evt* evt,
 	                 std::string_view filter_str,
 	                 std::shared_ptr<sinsp_filter_cache_factory> cachef = nullptr);
@@ -319,6 +464,12 @@ protected:
 
 	sinsp_evt* next_event();
 
+	// Return an empty value for the type T.
+	template<typename T>
+	constexpr static T empty_value() {
+		return static_cast<T>(0);
+	}
+
 	scap_test_input_data m_test_data;
 	std::vector<scap_evt*> m_events;
 	std::vector<scap_evt*> m_async_events;
@@ -331,3 +482,13 @@ protected:
 	uint64_t m_test_timestamp = 1566230400000000000;
 	uint64_t m_last_recorded_timestamp = 0;
 };
+
+template<>
+constexpr scap_const_sized_buffer sinsp_with_test_input::empty_value() {
+	return {nullptr, 0};
+}
+
+template<>
+constexpr char* sinsp_with_test_input::empty_value() {
+	return nullptr;
+}

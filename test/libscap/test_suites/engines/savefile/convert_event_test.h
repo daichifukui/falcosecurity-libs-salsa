@@ -27,35 +27,65 @@ class convert_event_test : public testing::Test {
 	static constexpr uint16_t safe_margin = 100;
 
 protected:
-	virtual void TearDown() {
-		// At every iteration we want to clear the storage in the converter
-		scap_clear_converter_storage();
+	// Return an empty value for the type T.
+	template<typename T>
+	constexpr static T empty_value() {
+		return static_cast<T>(0);
 	}
-	safe_scap_evt_t create_safe_scap_event(uint64_t ts,
-	                                       uint64_t tid,
-	                                       ppm_event_code event_type,
-	                                       uint32_t n,
-	                                       ...) {
+
+	virtual void SetUp() {
+		m_converter_buf = scap_convert_alloc_buffer();
+		ASSERT_NE(m_converter_buf, nullptr);
+	}
+
+	virtual void TearDown() { scap_convert_free_buffer(m_converter_buf); }
+
+	static safe_scap_evt_t create_safe_scap_event(uint64_t ts,
+	                                              uint64_t tid,
+	                                              ppm_event_code event_type,
+	                                              uint32_t n,
+	                                              ...) {
 		char error[SCAP_LASTERR_SIZE] = {'\0'};
 		va_list args;
 		va_start(args, n);
-		scap_evt *evt = scap_create_event_v(error, ts, tid, event_type, n, args);
+		scap_evt *evt = scap_create_event_v(error, ts, tid, event_type, nullptr, n, args);
 		va_end(args);
 		if(evt == NULL) {
 			throw std::runtime_error("Error creating event: " + std::string(error));
 		}
 		return new_safe_scap_evt(evt);
 	}
+
+	static safe_scap_evt_t create_safe_scap_event_with_empty_params(
+	        uint64_t ts,
+	        uint64_t tid,
+	        ppm_event_code event_type,
+	        const scap_empty_params_set *empty_params_set,
+	        uint32_t n,
+	        ...) {
+		char error[SCAP_LASTERR_SIZE] = {'\0'};
+		va_list args;
+		va_start(args, n);
+		scap_evt *evt = scap_create_event_v(error, ts, tid, event_type, empty_params_set, n, args);
+		va_end(args);
+		if(evt == NULL) {
+			throw std::runtime_error("Error creating event: " + std::string(error));
+		}
+		return new_safe_scap_evt(evt);
+	}
+
 	// The expected result can be either CONVERSION_CONTINUE or CONVERSION_COMPLETED
-	void assert_single_conversion_success(enum conversion_result expected_res,
-	                                      safe_scap_evt_t evt_to_convert,
-	                                      safe_scap_evt_t expected_evt) {
+	void assert_single_conversion_success(const conversion_result expected_res,
+	                                      const safe_scap_evt_t &evt_to_convert,
+	                                      const safe_scap_evt_t &expected_evt) const {
 		char error[SCAP_LASTERR_SIZE] = {'\0'};
 		// We assume it's okay to create a new event with the same size as the expected event
 		auto storage = new_safe_scap_evt((scap_evt *)calloc(1, expected_evt->len));
 		// First we check the conversion result matches the expected result
-		ASSERT_EQ(scap_convert_event(storage.get(), evt_to_convert.get(), error), expected_res)
+		ASSERT_EQ(scap_convert_event(m_converter_buf, storage.get(), evt_to_convert.get(), error),
+		          expected_res)
 		        << "Different conversion results: " << error;
+
 		if(!scap_compare_events(storage.get(), expected_evt.get(), error)) {
 			printf("\nExpected event:\n");
 			scap_print_event(expected_evt.get(), PRINT_FULL);
@@ -64,23 +94,49 @@ protected:
 			FAIL() << error;
 		}
 	}
-	void assert_single_conversion_failure(safe_scap_evt_t evt_to_convert) {
+
+	void assert_single_conversion_failure(const safe_scap_evt_t &evt_to_convert) const {
 		char error[SCAP_LASTERR_SIZE] = {'\0'};
 		// We assume it's okay to create a new event with the same size as the expected event
 		auto storage = new_safe_scap_evt((scap_evt *)calloc(1, evt_to_convert->len));
 		// First we check the conversion result matches the expected result
-		ASSERT_EQ(scap_convert_event(storage.get(), evt_to_convert.get(), error), CONVERSION_ERROR)
+		ASSERT_EQ(scap_convert_event(m_converter_buf, storage.get(), evt_to_convert.get(), error),
+		          CONVERSION_ERROR)
 		        << "The conversion is not failed: " << error;
 	}
-	void assert_single_conversion_skip(safe_scap_evt_t evt_to_convert) {
+
+	void assert_single_conversion_pass(const safe_scap_evt_t &evt_to_convert) const {
 		char error[SCAP_LASTERR_SIZE] = {'\0'};
 		// We assume it's okay to create a new event with the same size as the expected event
 		auto storage = new_safe_scap_evt((scap_evt *)calloc(1, evt_to_convert->len));
 		// First we check the conversion result matches the expected result
-		ASSERT_EQ(scap_convert_event(storage.get(), evt_to_convert.get(), error), CONVERSION_SKIP)
-		        << "The conversion is not skipped: " << error;
+		ASSERT_EQ(scap_convert_event(m_converter_buf, storage.get(), evt_to_convert.get(), error),
+		          CONVERSION_PASS)
+		        << "Event is not allowed to pass: " << error;
 	}
-	void assert_full_conversion(safe_scap_evt_t evt_to_convert, safe_scap_evt_t expected_evt) {
+
+	void assert_single_conversion_drop(const safe_scap_evt_t &evt_to_convert) const {
+		char error[SCAP_LASTERR_SIZE] = {'\0'};
+		// We assume it's okay to create a new event with the same size as the expected event
+		auto storage = new_safe_scap_evt((scap_evt *)calloc(1, evt_to_convert->len));
+		// First we check the conversion result matches the expected result
+		ASSERT_EQ(scap_convert_event(m_converter_buf, storage.get(), evt_to_convert.get(), error),
+		          CONVERSION_DROP)
+		        << "Event is not dropped: " << error;
+	}
+
+	static void assert_no_conversion_drop(const safe_scap_evt_t &evt_to_convert) {
+		char error[SCAP_LASTERR_SIZE] = {'\0'};
+		// We assume it's okay to create a new event with the same size as the expected event
+		auto storage = new_safe_scap_evt((scap_evt *)calloc(1, evt_to_convert->len));
+		// First we check the conversion result matches the expected result
+		const auto conv_res = test_event_convertibility(evt_to_convert.get(), error);
+		ASSERT_EQ(conv_res, CONVERSION_DROP)
+		        << "Expected event '" << evt_to_convert->type << "' to be dropped: " << error;
+	}
+
+	void assert_full_conversion(const safe_scap_evt_t &evt_to_convert,
+	                            const safe_scap_evt_t &expected_evt) const {
 		char error[SCAP_LASTERR_SIZE] = {'\0'};
 		// Here we need to allocate more space than the expected event because in the middle we
 		// could have larger events. We could also use `MAX_EVENT_SIZE` but probably it will just
@@ -99,15 +155,16 @@ protected:
 		    conv_num++) {
 			// Copy the new event into the one to convert for the next conversion.
 			memcpy(to_convert_evt.get(), new_evt.get(), new_evt->len);
-			conv_res = scap_convert_event((scap_evt *)new_evt.get(),
+			conv_res = scap_convert_event(m_converter_buf,
+			                              (scap_evt *)new_evt.get(),
 			                              (scap_evt *)to_convert_evt.get(),
 			                              error);
 		}
 		switch(conv_res) {
 		case CONVERSION_ERROR:
 			FAIL() << "Unexpected CONVERSION_ERROR: " << error;
-		case CONVERSION_SKIP:
-			FAIL() << "Unexpected CONVERSION_SKIP";
+		case CONVERSION_DROP:
+			FAIL() << "Unexpected CONVERSION_DROP";
 		case CONVERSION_CONTINUE:
 			if(conv_num < MAX_CONVERSION_BOUNDARY) {
 				FAIL() << "Unexpected CONVERSION_CONTINUE without reaching max boundary";
@@ -117,6 +174,7 @@ protected:
 		default:
 			break;
 		}
+
 		if(!scap_compare_events(new_evt.get(), expected_evt.get(), error)) {
 			printf("\nExpected event:\n");
 			scap_print_event(expected_evt.get(), PRINT_FULL);
@@ -125,10 +183,10 @@ protected:
 			FAIL() << error;
 		}
 	}
-	void assert_event_storage_presence(safe_scap_evt_t expected_evt) {
+	void assert_event_storage_presence(const safe_scap_evt_t &expected_evt) const {
 		char error[SCAP_LASTERR_SIZE] = {'\0'};
-		int64_t tid = expected_evt.get()->tid;
-		auto event = scap_retrieve_evt_from_converter_storage(tid);
+		const auto tid = expected_evt.get()->tid;
+		const auto event = scap_retrieve_evt_from_converter_storage(m_converter_buf, tid);
 		if(!event) {
 			FAIL() << "Event with tid " << tid << " not found in the storage";
 		}
@@ -136,4 +194,25 @@ protected:
 			FAIL() << "Different events: " << error;
 		}
 	}
+
+	void assert_event_storage_absence(const safe_scap_evt_t &expected_evt) const {
+		char error[SCAP_LASTERR_SIZE] = {'\0'};
+		const auto tid = expected_evt.get()->tid;
+		if(const auto event = scap_retrieve_evt_from_converter_storage(m_converter_buf, tid);
+		   event && scap_compare_events(event, expected_evt.get(), error)) {
+			FAIL() << "Event with tid " << tid << " found in the storage";
+		}
+	}
+
+	struct scap_convert_buffer *m_converter_buf = nullptr;
 };
+
+template<>
+constexpr scap_const_sized_buffer convert_event_test::empty_value() {
+	return {nullptr, 0};
+}
+
+template<>
+constexpr char *convert_event_test::empty_value() {
+	return nullptr;
+}

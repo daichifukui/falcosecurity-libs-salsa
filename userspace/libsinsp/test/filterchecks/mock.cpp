@@ -73,6 +73,7 @@ public:
 protected:
 	bool extract_nocache(sinsp_evt* evt,
 	                     std::vector<extract_value_t>& values,
+	                     std::vector<extract_offset_t>*,
 	                     bool sanitize_strings) override {
 		static const char* list_value_1 = "value1";
 		static const char* list_value_2 = "charbuf";
@@ -91,7 +92,7 @@ protected:
 			values.push_back(val2);
 			return true;
 		}
-		return sinsp_filter_check::extract_nocache(evt, values, sanitize_strings);
+		return sinsp_filter_check::extract_nocache(evt, values, nullptr, sanitize_strings);
 	}
 
 	uint8_t* extract_single(sinsp_evt*, uint32_t* len, bool sanitize_strings = true) override {
@@ -342,34 +343,27 @@ TEST_F(sinsp_with_test_input, check_some_fd_fields) {
 	open_inspector();
 
 	// Prepare the setup to extract something from the filter checks `fd.cip`.
-	generate_socket_events(sinsp_test_input::socket_params(PPM_AF_INET6, SOCK_DGRAM));
+	generate_socket_exit_event(sinsp_test_input::socket_params(PPM_AF_INET6, SOCK_DGRAM));
 
 	sockaddr_in6 client =
 	        test_utils::fill_sockaddr_in6(DEFAULT_CLIENT_PORT, DEFAULT_IPV6_CLIENT_STRING);
 	sockaddr_in6 server =
 	        test_utils::fill_sockaddr_in6(DEFAULT_SERVER_PORT, DEFAULT_IPV6_SERVER_STRING);
-	std::vector<uint8_t> server_sockaddr =
-	        test_utils::pack_sockaddr(reinterpret_cast<sockaddr*>(&server));
-
-	/* The connect enter event populates the destination ip and the destination port thanks to the
-	 * `server_sockaddr`
-	 */
-	add_event_advance_ts(increasing_ts(),
-	                     1,
-	                     PPME_SOCKET_CONNECT_E,
-	                     2,
-	                     sinsp_test_input::socket_params::default_fd,
-	                     scap_const_sized_buffer{server_sockaddr.data(), server_sockaddr.size()});
 	std::vector<uint8_t> socktuple =
 	        test_utils::pack_socktuple(reinterpret_cast<sockaddr*>(&client),
 	                                   reinterpret_cast<sockaddr*>(&server));
-	auto evt = add_event_advance_ts(increasing_ts(),
-	                                1,
-	                                PPME_SOCKET_CONNECT_X,
-	                                3,
-	                                (int64_t)0,
-	                                scap_const_sized_buffer{socktuple.data(), socktuple.size()},
-	                                sinsp_test_input::socket_params::default_fd);
+	std::vector<uint8_t> server_sockaddr =
+	        test_utils::pack_sockaddr(reinterpret_cast<sockaddr*>(&server));
+
+	const auto evt = add_event_advance_ts(
+	        increasing_ts(),
+	        1,
+	        PPME_SOCKET_CONNECT_X,
+	        4,
+	        (int64_t)0,
+	        scap_const_sized_buffer{socktuple.data(), socktuple.size()},
+	        sinsp_test_input::socket_params::default_fd,
+	        scap_const_sized_buffer{server_sockaddr.data(), server_sockaddr.size()});
 
 	{
 		// fd.cip will extract an ipv6 we cannot compare it with an ipv4, so we expect false
