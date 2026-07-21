@@ -68,7 +68,8 @@ Depends: ${misc:Depends}, libfalcosecurity0t64 (= ${binary:Version}),
   libabsl-dev,
   libtbb-dev,
   libelf-dev,
-  zlib1g-dev
+  zlib1g-dev,
+  uthash-dev
 Description: Core libraries for Falco and Sysdig
  Sysdig instruments your physical and virtual machines at the OS level
  by installing into the Linux kernel and capturing system calls and
