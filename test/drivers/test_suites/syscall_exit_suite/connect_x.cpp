@@ -74,9 +74,12 @@ TEST(SyscallExit, connectX_INET) {
 	/* Parameter 3: fd (type: PT_FD) */
 	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
 
+	/* Parameter 4: addr (type: PT_SOCKADDR) */
+	evt_test->assert_addr_info_inet_param(4, PPM_AF_INET, IPV4_SERVER, IPV4_PORT_SERVER_STRING);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(4);
 }
 
 TEST(SyscallExit, connectX_INET6) {
@@ -146,9 +149,12 @@ TEST(SyscallExit, connectX_INET6) {
 	/* Parameter 3: fd (type: PT_FD) */
 	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
 
+	/* Parameter 4: addr (type: PT_SOCKADDR) */
+	evt_test->assert_addr_info_inet6_param(4, PPM_AF_INET6, IPV6_SERVER, IPV6_PORT_SERVER_STRING);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(4);
 }
 
 #ifdef __NR_unlinkat
@@ -235,9 +241,12 @@ TEST(SyscallExit, connectX_UNIX) {
 	/* Parameter 3: fd (type: PT_FD) */
 	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
 
+	/* Parameter 4: addr (type: PT_SOCKADDR) */
+	evt_test->assert_addr_info_unix_param(4, PPM_AF_UNIX, server_symlink);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(4);
 }
 #endif /* __NR_unlinkat */
 
@@ -279,9 +288,12 @@ TEST(SyscallExit, connectX_failure) {
 	/* Parameter 3: fd (type: PT_FD) */
 	evt_test->assert_numeric_param(3, (int64_t)mock_fd);
 
+	/* Parameter 4: addr (type: PT_SOCKADDR) */
+	evt_test->assert_empty_param(4);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(4);
 }
 
 TEST(SyscallExit, connectX_failure_ECONNREFUSED) {
@@ -335,24 +347,17 @@ TEST(SyscallExit, connectX_failure_ECONNREFUSED) {
 	evt_test->assert_numeric_param(1, (int64_t)-ECONNREFUSED);
 
 	/* Parameter 2: tuple (type: PT_SOCKTUPLE) */
-	/* Modern BPF doesn't return the tuple in case of failure */
-	if(evt_test->is_modern_bpf_engine()) {
-		evt_test->assert_empty_param(2);
-	} else {
-		evt_test->assert_tuple_inet_param(2,
-		                                  PPM_AF_INET,
-		                                  IPV4_CLIENT,
-		                                  IPV4_SERVER,
-		                                  IPV4_PORT_CLIENT_STRING,
-		                                  IPV4_PORT_SERVER_STRING);
-	}
+	evt_test->assert_empty_param(2);
 
 	/* Parameter 3: fd (type: PT_FD) */
 	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
 
+	/* Parameter 4: addr (type: PT_SOCKADDR) */
+	evt_test->assert_addr_info_inet_param(4, PPM_AF_INET, IPV4_SERVER, IPV4_PORT_SERVER_STRING);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(4);
 }
 
 TEST(SyscallExit, connectX_failure_EINPROGRESS) {
@@ -421,9 +426,7 @@ TEST(SyscallExit, connectX_failure_EINPROGRESS) {
 	evt_test->assert_numeric_param(1, (int64_t)-EINPROGRESS);
 
 	/* Parameter 2: tuple (type: PT_SOCKTUPLE) */
-	/* `EINPROGRESS` is the unique failure case that the modern bpf probe
-	 * can catch.
-	 */
+	/* `EINPROGRESS` is the unique failure case that drivers can catch. */
 	evt_test->assert_tuple_inet_param(2,
 	                                  PPM_AF_INET,
 	                                  IPV4_CLIENT,
@@ -434,8 +437,11 @@ TEST(SyscallExit, connectX_failure_EINPROGRESS) {
 	/* Parameter 3: fd (type: PT_FD) */
 	evt_test->assert_numeric_param(3, (int64_t)client_socket_fd);
 
+	/* Parameter 4: addr (type: PT_SOCKADDR) */
+	evt_test->assert_addr_info_inet_param(4, PPM_AF_INET, IPV4_SERVER, IPV4_PORT_SERVER_STRING);
+
 	/*=============================== ASSERT PARAMETERS  ===========================*/
 
-	evt_test->assert_num_params_pushed(3);
+	evt_test->assert_num_params_pushed(4);
 }
 #endif

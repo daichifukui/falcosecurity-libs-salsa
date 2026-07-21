@@ -34,8 +34,8 @@ TEST(static_struct, defs_and_access) {
 	struct err_multidef_struct : public libsinsp::state::static_struct {
 		libsinsp::state::static_struct::field_infos static_fields() const override {
 			libsinsp::state::static_struct::field_infos ret;
-			define_static_field(ret, this, m_num, "num");
-			define_static_field(ret, this, m_num, "num");
+			DEFINE_STATIC_FIELD(ret, err_multidef_struct, m_num, "num");
+			DEFINE_STATIC_FIELD(ret, err_multidef_struct, m_num, "num");
 			return ret;
 		}
 
@@ -46,8 +46,8 @@ TEST(static_struct, defs_and_access) {
 	public:
 		libsinsp::state::static_struct::field_infos static_fields() const override {
 			libsinsp::state::static_struct::field_infos ret;
-			define_static_field(ret, this, m_num, "num");
-			define_static_field(ret, this, m_str, "str", true);
+			DEFINE_STATIC_FIELD(ret, sample_struct, m_num, "num");
+			DEFINE_STATIC_FIELD_READONLY(ret, sample_struct, m_str, "str");
 			return ret;
 		}
 
@@ -65,7 +65,7 @@ TEST(static_struct, defs_and_access) {
 	public:
 		libsinsp::state::static_struct::field_infos static_fields() const override {
 			libsinsp::state::static_struct::field_infos ret;
-			define_static_field(ret, this, m_num, "num");
+			DEFINE_STATIC_FIELD(ret, sample_struct2, m_num, "num");
 			return ret;
 		}
 
@@ -292,9 +292,9 @@ TEST(dynamic_struct, mem_ownership) {
 }
 
 TEST(table_registry, defs_and_access) {
-	class sample_table : public libsinsp::state::table<uint64_t> {
+	class sample_table : public libsinsp::state::built_in_table<uint64_t> {
 	public:
-		sample_table(): table("sample") {}
+		sample_table(): built_in_table("sample") {}
 
 		size_t entries_count() const override { return m_entries.size(); }
 
@@ -352,15 +352,16 @@ TEST(table_registry, defs_and_access) {
 TEST(thread_manager, table_access) {
 	// note: used for regression checks, keep this updated as we make
 	// new fields available
-	static const int s_threadinfo_static_fields_count = 33;
+	static const int s_threadinfo_static_fields_count = 32;
 
 	sinsp inspector;
-	auto table = static_cast<libsinsp::state::table<int64_t>*>(inspector.m_thread_manager.get());
+	auto table = static_cast<libsinsp::state::built_in_table<int64_t>*>(
+	        inspector.m_thread_manager.get());
 
 	// empty table state and info
-	ASSERT_EQ(table->name(), "threads");
+	ASSERT_EQ(table->name(), std::string("threads"));
 	ASSERT_EQ(table->key_info(), libsinsp::state::typeinfo::of<int64_t>());
-	ASSERT_EQ(*table->static_fields(), sinsp_threadinfo().static_fields());
+	ASSERT_EQ(*table->static_fields(), sinsp_threadinfo::get_static_fields());
 	ASSERT_NE(table->dynamic_fields(), nullptr);
 	ASSERT_EQ(table->dynamic_fields()->fields().size(), 0);
 	ASSERT_EQ(table->entries_count(), 0);
@@ -384,7 +385,7 @@ TEST(thread_manager, table_access) {
 	ASSERT_EQ(newt->get_static_field(tid_acc), (int64_t)999);
 	ASSERT_EQ(newt->get_static_field(comm_acc), "test");
 	ASSERT_NE(newt->get_static_field(fdtable_acc), nullptr);
-	ASSERT_EQ(newt->get_static_field(fdtable_acc)->name(), "file_descriptors");
+	ASSERT_EQ(newt->get_static_field(fdtable_acc)->name(), std::string("file_descriptors"));
 	ASSERT_NO_THROW(table->add_entry(999, std::move(newt)));
 	ASSERT_EQ(table->entries_count(), 1);
 	auto addedt = table->get_entry(999);
@@ -392,7 +393,7 @@ TEST(thread_manager, table_access) {
 	ASSERT_EQ(addedt->get_static_field(tid_acc), (int64_t)999);
 	ASSERT_EQ(addedt->get_static_field(comm_acc), "test");
 	ASSERT_NE(addedt->get_static_field(fdtable_acc), nullptr);
-	ASSERT_EQ(addedt->get_static_field(fdtable_acc)->name(), "file_descriptors");
+	ASSERT_EQ(addedt->get_static_field(fdtable_acc)->name(), std::string("file_descriptors"));
 
 	// add a dynamic field to table
 	std::string tmpstr;
@@ -448,8 +449,9 @@ TEST(thread_manager, fdtable_access) {
 	ASSERT_EQ(reg->tables().size(), 1);
 	ASSERT_NE(reg->tables().find("threads"), reg->tables().end());
 
-	auto table = reg->get_table<int64_t>("threads");
-	ASSERT_EQ(table->name(), "threads");
+	auto table = dynamic_cast<libsinsp::state::built_in_table<int64_t>*>(
+	        reg->get_table<int64_t>("threads"));
+	ASSERT_EQ(table->name(), std::string("threads"));
 	ASSERT_EQ(table->entries_count(), 0);
 	ASSERT_EQ(table->key_info(), libsinsp::state::typeinfo::of<int64_t>());
 	ASSERT_EQ(table->dynamic_fields()->fields().size(), 0);
@@ -482,7 +484,7 @@ TEST(thread_manager, fdtable_access) {
 	ASSERT_NE(subtable, nullptr);
 	ASSERT_NE(subtable2, nullptr);
 
-	ASSERT_EQ(subtable->name(), "file_descriptors");
+	ASSERT_EQ(subtable->name(), std::string("file_descriptors"));
 	ASSERT_EQ(subtable->entries_count(), 0);
 	ASSERT_EQ(subtable->key_info(), libsinsp::state::typeinfo::of<int64_t>());
 	ASSERT_EQ(subtable->static_fields()->size(), s_fdinfo_static_fields_count);
@@ -593,8 +595,9 @@ TEST(thread_manager, env_vars_access) {
 	ASSERT_EQ(reg->tables().size(), 1);
 	ASSERT_NE(reg->tables().find("threads"), reg->tables().end());
 
-	auto table = reg->get_table<int64_t>("threads");
-	EXPECT_EQ(table->name(), "threads");
+	auto table = dynamic_cast<libsinsp::state::built_in_table<int64_t>*>(
+	        reg->get_table<int64_t>("threads"));
+	EXPECT_EQ(table->name(), std::string("threads"));
 	EXPECT_EQ(table->entries_count(), 0);
 	EXPECT_EQ(table->key_info(), libsinsp::state::typeinfo::of<int64_t>());
 	EXPECT_EQ(table->dynamic_fields()->fields().size(), 0);
@@ -614,13 +617,13 @@ TEST(thread_manager, env_vars_access) {
 	ASSERT_NE(entry, nullptr);
 	ASSERT_EQ(table->entries_count(), 1);
 
-	// getting the fd tables from the newly created threads
+	// getting the "env" tables from the newly created threads
 	auto subtable_acc = field->second.new_accessor<libsinsp::state::base_table*>();
 	auto subtable =
 	        dynamic_cast<libsinsp::state::stl_container_table_adapter<std::vector<std::string>>*>(
 	                entry->get_static_field(subtable_acc));
 	ASSERT_NE(subtable, nullptr);
-	EXPECT_EQ(subtable->name(), "env");
+	EXPECT_EQ(subtable->name(), std::string("env"));
 	EXPECT_EQ(subtable->entries_count(), 0);
 	EXPECT_EQ(subtable->key_info(), libsinsp::state::typeinfo::of<uint64_t>());
 	EXPECT_EQ(subtable->static_fields()->size(), 0);
@@ -644,7 +647,7 @@ TEST(thread_manager, env_vars_access) {
 		// get non-existing entry
 		ASSERT_EQ(subtable->get_entry(i), nullptr);
 
-		// creating and adding a fd to the table
+		// creating and adding an entry to the subtable
 		auto t = subtable->add_entry(i, subtable->new_entry());
 		ASSERT_NE(t, nullptr);
 		ASSERT_NE(subtable->get_entry(i), nullptr);
@@ -678,21 +681,45 @@ TEST(thread_manager, env_vars_access) {
 	ASSERT_ANY_THROW(subtable->foreach_entry(
 	        [&](libsinsp::state::table_entry& e) -> bool { throw sinsp_exception("some error"); }));
 
-	// erasing an unknown fd
+	// erasing an unknown entry
 	ASSERT_EQ(subtable->erase_entry(max_iterations), false);
 	ASSERT_EQ(subtable->entries_count(), max_iterations);
 
-	// erase one of the newly-created fd
+	// erase one of the newly-created entries
 	ASSERT_EQ(subtable->erase_entry(0), true);
 	ASSERT_EQ(subtable->entries_count(), max_iterations - 1);
 
 	// check that changes are reflected in thread's table
-	auto tinfo = inspector.m_thread_manager->get_thread_ref(1);
+	auto tinfo = inspector.m_thread_manager->find_thread(1, true);
 	ASSERT_NE(tinfo, nullptr);
 
 	ASSERT_EQ(tinfo->m_env.size(), max_iterations - 1);
 	for(const auto& v : tinfo->m_env) {
 		EXPECT_EQ(v, "hello");
+	}
+
+	// Access with table_input_adapter
+	{
+		libsinsp::state::sinsp_table_owner owner;
+		auto* field_accessor = table->get_field(&owner, "env", SS_PLUGIN_ST_TABLE);
+		ss_plugin_state_data field_data;
+		auto rc = table->read_entry_field(&owner, entry.get(), field_accessor, &field_data);
+		EXPECT_EQ(rc, 0);
+		EXPECT_NE(field_data.table, nullptr);
+		libsinsp::state::table_input_adapter tia{field_data.table};
+		EXPECT_EQ(std::string_view(tia.name()), "env");
+
+		EXPECT_EQ(tia.key_info().type_id(), SS_PLUGIN_ST_UINT64);
+		ss_plugin_state_data key;
+		key.u64 = 0;
+		auto* subtable_entry = tia.get_entry(&owner, &key);
+		EXPECT_NE(subtable_entry, nullptr);
+
+		field_accessor = tia.get_field(&owner, "value", SS_PLUGIN_ST_STRING);
+		rc = tia.read_entry_field(&owner, subtable_entry, field_accessor, &field_data);
+		EXPECT_EQ(rc, 0);
+		EXPECT_NE(field_data.str, nullptr);
+		EXPECT_EQ(std::string_view(field_data.str), "hello");
 	}
 
 	// clear all

@@ -19,6 +19,7 @@ limitations under the License.
 #include "test_utils.h"
 
 #include <cstring>
+#include <cinttypes>
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
@@ -85,7 +86,7 @@ template std::set<std::string> unordered_set_to_ordered(
 void print_bytes(uint8_t *buf, size_t size) {
 	for(size_t i = 0; i < size; i++) {
 		if(i % 16 == 0) {
-			printf("%03lx | ", i);
+			printf("%03" PRIx64 " | ", i);
 		}
 		printf("%02x ", buf[i]);
 		if(i % 16 == 0xf) {
@@ -246,5 +247,19 @@ std::vector<uint8_t> pack_unix_socktuple(uint64_t scr_pointer,
 	return res;
 }
 #endif  //_WIN32 __EMSCRIPTEN__
+
+std::vector<uint8_t> pack_ptrace_pair(uint8_t type, uint64_t addr) {
+	std::vector<uint8_t> res;
+
+	// Type
+	res.push_back(type);
+
+	// Addr
+	for(size_t i = 0; i < sizeof(addr); ++i) {
+		res.push_back(addr & 0xFF);
+		addr >>= 8;
+	}
+	return res;
+}
 
 }  // namespace test_utils

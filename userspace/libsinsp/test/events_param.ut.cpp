@@ -38,7 +38,6 @@ TEST_F(sinsp_with_test_input, charbuf_empty_param) {
 	/* `PPME_SYSCALL_CHDIR_X` is a simple event that uses a `PT_CHARBUF`.
 	 * A `NULL` `PT_CHARBUF` param is always converted to `<NA>`.
 	 */
-	add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_CHDIR_E, 0);
 	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_CHDIR_X, 2, test_errno, NULL);
 	ASSERT_EQ(get_field_as_string(evt, "evt.arg.path"), "<NA>");
 
@@ -46,23 +45,39 @@ TEST_F(sinsp_with_test_input, charbuf_empty_param) {
 	// right now. if the internal state changes we can remove or update this check
 	ASSERT_EQ(evt->get_param(1)->as<std::string>(), "<NA>");
 
-	/* `PPME_SYSCALL_CREAT_E` is a simple event that uses a `PT_FSPATH`
+	/* `PPME_SYSCALL_CREAT_X` is a simple event that uses a `PT_FSPATH`
 	 * A `NULL` `PT_FSPATH` param is always converted to `<NA>`.
 	 */
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_CREAT_E, 2, NULL, 0);
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_CREAT_X,
+	                           6,
+	                           (int64_t)0,
+	                           NULL,
+	                           (uint32_t)0,
+	                           (uint32_t)0,
+	                           (uint64_t)0,
+	                           (uint16_t)0);
 	ASSERT_EQ(get_field_as_string(evt, "evt.arg.name"), "<NA>");
 
-	ASSERT_EQ(evt->get_param(0)->as<std::string>(), "<NA>");
+	ASSERT_EQ(evt->get_param(1)->as<std::string>(), "<NA>");
 
 	int64_t dirfd = 0;
 
-	/* `PPME_SYSCALL_EXECVEAT_E` is a simple event that uses a `PT_FSRELPATH`
+	/* `PPME_SYSCALL_UNLINKAT_2_X` is a simple event that uses a `PT_FSRELPATH`
 	 * A `NULL` `PT_FSRELPATH` param is always converted to `<NA>`.
 	 */
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_EXECVEAT_E, 3, dirfd, NULL, 0);
-	ASSERT_EQ(get_field_as_string(evt, "evt.arg.pathname"), "<NA>");
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_UNLINKAT_2_X,
+	                           4,
+	                           (int64_t)0,
+	                           dirfd,
+	                           nullptr,
+	                           (uint32_t)0);
+	ASSERT_EQ(get_field_as_string(evt, "evt.arg.name"), "<NA>");
 
-	ASSERT_EQ(evt->get_param(1)->as<std::string>(), "<NA>");
+	ASSERT_EQ(evt->get_param(2)->as<std::string>(), "<NA>");
 }
 
 /* Assert that a `PT_CHARBUF` with `len==1` (just the `\0`) is not changed. */
@@ -77,7 +92,6 @@ TEST_F(sinsp_with_test_input, param_charbuf_len_1) {
 	/* `PPME_SYSCALL_CHDIR_X` is a simple event that uses a `PT_CHARBUF`.
 	 * An empty `PT_CHARBUF` param ("") is not converted to `<NA>` since the length is 1.
 	 */
-	add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_CHDIR_E, 0);
 	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_CHDIR_X, 2, test_errno, "");
 	ASSERT_EQ(get_field_as_string(evt, "evt.arg.path"), "");
 
@@ -108,26 +122,30 @@ TEST_F(sinsp_with_test_input, bytebuf_empty_param) {
 	add_default_init_thread();
 
 	open_inspector();
-	sinsp_evt* evt = NULL;
-	const sinsp_evt_param* param = NULL;
 
-	int64_t test_errno = 0;
-
-	/* `PPME_SYSCALL_PWRITE_X` is a simple event that uses a `PT_BYTEBUF` */
 	scap_const_sized_buffer bytebuf_param;
 	bytebuf_param.buf = NULL;
 	bytebuf_param.size = 0;
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
-	                           PPME_SYSCALL_PWRITE_X,
-	                           2,
-	                           test_errno,
-	                           bytebuf_param);
+	int64_t test_errno = 0;
+	uint32_t size = 0;
+	int64_t fd = 0;
+	uint64_t pos = 0;
+
+	/* `PPME_SYSCALL_PWRITE_X` is a simple event that uses a `PT_BYTEBUF` */
+	auto evt = add_event_advance_ts(increasing_ts(),
+	                                INIT_TID,
+	                                PPME_SYSCALL_PWRITE_X,
+	                                5,
+	                                test_errno,
+	                                bytebuf_param,
+	                                fd,
+	                                size,
+	                                pos);
+
 	ASSERT_EQ(get_field_as_string(evt, "evt.arg.data"),
 	          "NULL");  // "NULL" is the string representation output of the empty buffer
-
-	param = evt->get_param(1);
-	ASSERT_EQ(param->m_len, 0);
+	ASSERT_TRUE(evt->get_param(1));
+	ASSERT_EQ(evt->get_param(1)->len(), 0);
 }
 
 /* Assert that empty (`PT_SOCKADDR`, `PT_SOCKTUPLE`, `PT_FDLIST`) params are NOT converted to `<NA>`
@@ -136,40 +154,27 @@ TEST_F(sinsp_with_test_input, sockaddr_empty_param) {
 	add_default_init_thread();
 
 	open_inspector();
-	sinsp_evt* evt = NULL;
-	const sinsp_evt_param* param = NULL;
 
-	int64_t fd = 0;
-
-	/* `PPME_SOCKET_CONNECT_E` is a simple event that uses a `PT_SOCKADDR` */
-	scap_const_sized_buffer sockaddr_param;
-	sockaddr_param.buf = NULL;
-	sockaddr_param.size = 0;
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SOCKET_CONNECT_E, 2, fd, sockaddr_param);
-	param = evt->get_param(1);
-	ASSERT_EQ(param->m_len, 0);
-
-	/* `PPME_SOCKET_CONNECT_X` is a simple event that uses a `PT_SOCKTUPLE` */
-	scap_const_sized_buffer socktuple_param;
-	socktuple_param.buf = NULL;
-	socktuple_param.size = 0;
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
-	                           PPME_SOCKET_CONNECT_X,
-	                           3,
-	                           fd,
-	                           socktuple_param,
-	                           fd);
-	param = evt->get_param(1);
-	ASSERT_EQ(param->m_len, 0);
+	/* `PPME_SOCKET_CONNECT_X` is a simple event that uses a `PT_SOCKTUPLE` and a `PT_SOCKADDR` */
+	constexpr int64_t res = 0;
+	scap_const_sized_buffer sockaddr_param{nullptr, 0};
+	constexpr int64_t fd = 3;
+	scap_const_sized_buffer socktuple_param{nullptr, 0};
+	auto* evt = add_event_advance_ts(increasing_ts(),
+	                                 1,
+	                                 PPME_SOCKET_CONNECT_X,
+	                                 4,
+	                                 res,
+	                                 socktuple_param,
+	                                 fd,
+	                                 sockaddr_param);
+	ASSERT_TRUE(evt->get_param(1)->empty());  // Check tuple emptiness.
+	ASSERT_TRUE(evt->get_param(3)->empty());  // Check addr emptiness.
 
 	/* `PPME_SYSCALL_POLL_X` is a simple event that uses a `PT_FDLIST` */
-	scap_const_sized_buffer fdlist_param;
-	fdlist_param.buf = NULL;
-	fdlist_param.size = 0;
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_POLL_X, 2, fd, fdlist_param);
-	param = evt->get_param(1);
-	ASSERT_EQ(param->m_len, 0);
+	scap_const_sized_buffer fdlist_param{nullptr, 0};
+	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_POLL_X, 2, res, fdlist_param);
+	ASSERT_TRUE(evt->get_param(1)->empty());  // // Check fds emptiness.
 }
 
 TEST_F(sinsp_with_test_input, filename_toctou) {
@@ -183,7 +188,13 @@ TEST_F(sinsp_with_test_input, filename_toctou) {
 
 	int64_t fd = 1, dirfd = 3;
 
-	add_event(increasing_ts(), 3, PPME_SYSCALL_OPEN_E, 3, "/tmp/the_file", 0, 0);
+	add_event(increasing_ts(),
+	          3,
+	          PPME_SYSCALL_OPEN_E,
+	          3,
+	          "/tmp/the_file",
+	          (uint32_t)0,
+	          (uint32_t)0);
 	evt = add_event_advance_ts(increasing_ts(),
 	                           3,
 	                           PPME_SYSCALL_OPEN_X,
@@ -197,7 +208,14 @@ TEST_F(sinsp_with_test_input, filename_toctou) {
 	ASSERT_EQ(get_field_as_string(evt, "fd.name"), "/tmp/the_file");
 
 	fd = 2;
-	add_event(increasing_ts(), 1, PPME_SYSCALL_OPENAT_2_E, 4, dirfd, "/tmp/the_file", 0, 0);
+	add_event(increasing_ts(),
+	          1,
+	          PPME_SYSCALL_OPENAT_2_E,
+	          4,
+	          dirfd,
+	          "/tmp/the_file",
+	          (uint32_t)0,
+	          (uint32_t)0);
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
 	                           PPME_SYSCALL_OPENAT_2_X,
@@ -212,7 +230,7 @@ TEST_F(sinsp_with_test_input, filename_toctou) {
 	ASSERT_EQ(get_field_as_string(evt, "fd.name"), "/tmp/the_file");
 
 	fd = 4;
-	add_event(increasing_ts(), 2, PPME_SYSCALL_CREAT_E, 2, "/tmp/the_file", 0);
+	add_event(increasing_ts(), 2, PPME_SYSCALL_CREAT_E, 2, "/tmp/the_file", (uint32_t)0);
 	evt = add_event_advance_ts(increasing_ts(),
 	                           2,
 	                           PPME_SYSCALL_CREAT_X,
@@ -245,14 +263,14 @@ TEST_F(sinsp_with_test_input, enter_event_retrieval) {
 		std::string test_context =
 		        std::string("openat with filename ") + test_utils::describe_string(enter_filename);
 
-		add_event_advance_ts(increasing_ts(),
-		                     1,
-		                     PPME_SYSCALL_OPENAT_2_E,
-		                     4,
-		                     dirfd,
-		                     enter_filename,
-		                     0,
-		                     0);
+		add_filtered_event_advance_ts(increasing_ts(),
+		                              1,
+		                              PPME_SYSCALL_OPENAT_2_E,
+		                              4,
+		                              dirfd,
+		                              enter_filename,
+		                              (uint32_t)0,
+		                              (uint32_t)0);
 		evt = add_event_advance_ts(increasing_ts(),
 		                           1,
 		                           PPME_SYSCALL_OPENAT_2_X,
@@ -280,17 +298,27 @@ TEST_F(sinsp_with_test_input, enter_event_retrieval) {
 		std::string test_context =
 		        std::string("openat2 with filename ") + test_utils::describe_string(enter_filename);
 
-		add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_OPENAT2_E, 5, dirfd, "<NA>", 0, 0, 0);
+		add_filtered_event_advance_ts(increasing_ts(),
+		                              1,
+		                              PPME_SYSCALL_OPENAT2_E,
+		                              5,
+		                              dirfd,
+		                              "<NA>",
+		                              (uint32_t)0,
+		                              (uint32_t)0,
+		                              (uint32_t)0);
 		evt = add_event_advance_ts(increasing_ts(),
 		                           1,
 		                           PPME_SYSCALL_OPENAT2_X,
-		                           6,
+		                           8,
 		                           new_fd,
 		                           dirfd,
 		                           expected_string,
-		                           0,
-		                           0,
-		                           0);
+		                           (uint32_t)0,
+		                           (uint32_t)0,
+		                           (uint32_t)0,
+		                           (uint32_t)0,
+		                           (uint64_t)0);
 
 		ASSERT_NE(evt->get_thread_info(), nullptr) << test_context;
 		ASSERT_NE(evt->get_thread_info()->get_fd(new_fd), nullptr) << test_context;
@@ -307,7 +335,13 @@ TEST_F(sinsp_with_test_input, enter_event_retrieval) {
 		std::string test_context =
 		        std::string("open with filename ") + test_utils::describe_string(enter_filename);
 
-		add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_OPEN_E, 3, NULL, 0, 0);
+		add_filtered_event_advance_ts(increasing_ts(),
+		                              1,
+		                              PPME_SYSCALL_OPEN_E,
+		                              3,
+		                              NULL,
+		                              (uint32_t)0,
+		                              (uint32_t)0);
 		evt = add_event_advance_ts(increasing_ts(),
 		                           1,
 		                           PPME_SYSCALL_OPEN_X,
@@ -333,16 +367,22 @@ TEST_F(sinsp_with_test_input, enter_event_retrieval) {
 		std::string test_context =
 		        std::string("creat with filename ") + test_utils::describe_string(enter_filename);
 
-		add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_CREAT_E, 2, NULL, 0);
+		add_filtered_event_advance_ts(increasing_ts(),
+		                              1,
+		                              PPME_SYSCALL_CREAT_E,
+		                              2,
+		                              NULL,
+		                              (uint32_t)0);
 		evt = add_event_advance_ts(increasing_ts(),
 		                           1,
 		                           PPME_SYSCALL_CREAT_X,
-		                           5,
+		                           6,
 		                           new_fd,
 		                           expected_string,
 		                           0,
 		                           0,
-		                           (uint64_t)0);
+		                           (uint64_t)0,
+		                           (uint16_t)PPM_FD_LOWER_LAYER_CREAT);
 
 		ASSERT_NE(evt->get_thread_info(), nullptr) << test_context;
 		ASSERT_NE(evt->get_thread_info()->get_fd(new_fd), nullptr) << test_context;
@@ -362,15 +402,14 @@ TEST_F(sinsp_with_test_input, execve_invalid_path_entry) {
 	open_inspector();
 	sinsp_evt* evt = NULL;
 
-	add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_EXECVE_19_E, 1, "<NA>");
-
+	const std::string filename{"/bin/test-exe"};
 	scap_const_sized_buffer empty_bytebuf = {nullptr, 0};
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
 	                           PPME_SYSCALL_EXECVE_19_X,
-	                           23,
+	                           31,
 	                           (int64_t)0,
-	                           "/bin/test-exe",
+	                           filename.c_str(),
 	                           empty_bytebuf,
 	                           (uint64_t)1,
 	                           (uint64_t)1,
@@ -391,7 +430,15 @@ TEST_F(sinsp_with_test_input, execve_invalid_path_entry) {
 	                           0,
 	                           (uint64_t)0,
 	                           (uint64_t)0,
-	                           (uint64_t)0);
+	                           (uint64_t)0,
+	                           (uint64_t)0,
+	                           (uint64_t)0,
+	                           (uint64_t)0,
+	                           (uint32_t)0,
+	                           filename.c_str(),
+	                           (int64_t)0,
+	                           (uint32_t)0,
+	                           filename.c_str());
 
 	ASSERT_EQ(get_field_as_string(evt, "proc.name"), "test-exe");
 }
@@ -404,8 +451,7 @@ TEST_F(sinsp_with_test_input, enumparams) {
 
 	open_inspector();
 
-	/* `PPME_SOCKET_SOCKET_X` is a simple event that uses a PT_ENUMFLAGS32 (param 1) */
-	auto evt = generate_socket_events(sinsp_test_input::socket_params(PPM_AF_UNIX, SOCK_DGRAM));
+	auto evt = generate_socket_exit_event(sinsp_test_input::socket_params(PPM_AF_UNIX, SOCK_DGRAM));
 
 	ASSERT_EQ(evt->get_param(1)->as<uint32_t>(), PPM_AF_UNIX);
 
@@ -420,16 +466,22 @@ TEST_F(sinsp_with_test_input, enumparams_fcntl_dupfd) {
 	add_default_init_thread();
 
 	open_inspector();
-	sinsp_evt* evt = NULL;
+	sinsp_evt* evt = nullptr;
 
-	/* `PPME_SYSCALL_FCNTL_E` is a simple event that uses a PT_ENUMFLAGS32 (param 2) */
-	uint8_t flag = PPM_FCNTL_F_DUPFD;
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_FCNTL_E, 2, (int64_t)0, flag);
+	/* `PPME_SYSCALL_FCNTL_X` is a simple event that uses a PT_ENUMFLAGS8 (param 3) */
+	uint8_t cmd = PPM_FCNTL_F_DUPFD;
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_FCNTL_X,
+	                           3,
+	                           (int64_t)0,
+	                           (int64_t)0,
+	                           cmd);
 
-	ASSERT_EQ(evt->get_param(1)->as<uint8_t>(), PPM_FCNTL_F_DUPFD);
+	ASSERT_EQ(evt->get_param(2)->as<uint8_t>(), PPM_FCNTL_F_DUPFD);
 
-	const char* val_str = NULL;
-	evt->get_param_as_str(1, &val_str);
+	const char* val_str = nullptr;
+	evt->get_param_as_str(2, &val_str);
 	ASSERT_STREQ(val_str, "F_DUPFD");
 }
 
@@ -439,23 +491,24 @@ TEST_F(sinsp_with_test_input, bitmaskparams) {
 	add_default_init_thread();
 
 	open_inspector();
-	sinsp_evt* evt = NULL;
 
-	int64_t dirfd = 0;
-	/* `PPME_SYSCALL_OPENAT_E` is a simple event that uses a PT_FLAGS32 (param 3) */
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
-	                           PPME_SYSCALL_OPENAT_E,
-	                           4,
-	                           dirfd,
-	                           "/tmp/foo",
-	                           PPM_O_RDONLY | PPM_O_CLOEXEC,
-	                           0);
+	/* `PPME_SYSCALL_OPENAT_2_X` is a simple event that uses a PT_FLAGS32 (param 4) */
+	const auto evt = add_event_advance_ts(increasing_ts(),
+	                                      1,
+	                                      PPME_SYSCALL_OPENAT_2_X,
+	                                      7,
+	                                      (int64_t)3,                    // fd
+	                                      (int64_t)4,                    // dirfd
+	                                      "/tmp/foo",                    // name
+	                                      PPM_O_RDONLY | PPM_O_CLOEXEC,  // flags
+	                                      (uint32_t)0,                   // mode
+	                                      (uint32_t)0,                   // dev
+	                                      (uint64_t)0);                  // ino
 
-	ASSERT_EQ(evt->get_param(2)->as<uint32_t>(), PPM_O_RDONLY | PPM_O_CLOEXEC);
+	ASSERT_EQ(evt->get_param(3)->as<uint32_t>(), PPM_O_RDONLY | PPM_O_CLOEXEC);
 
-	const char* val_str = NULL;
-	evt->get_param_as_str(2, &val_str);
+	const char* val_str = nullptr;
+	evt->get_param_as_str(3, &val_str);
 	ASSERT_STREQ(val_str, "O_RDONLY|O_CLOEXEC");
 }
 
@@ -469,9 +522,6 @@ TEST_F(sinsp_with_test_input, invalid_string_len) {
 	size_t content_len = strlen(content);
 
 	// `PPME_SYSCALL_CHDIR_X` is a simple event that uses a `PT_CHARBUF`.
-	add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_CHDIR_E, 0);
-
-	// create a regular event with a string
 	scap_evt* sevt = add_event(increasing_ts(), 1, PPME_SYSCALL_CHDIR_X, 2, test_errno, content);
 
 	// corrupt the event by overwriting a \0 in the middle of the string

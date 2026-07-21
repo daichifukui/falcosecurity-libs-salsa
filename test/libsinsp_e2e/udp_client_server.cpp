@@ -287,7 +287,7 @@ public:
 					            sizeof(serveraddr));
 				}
 			} else {
-				struct msghdr msg = {0};
+				struct msghdr msg {};
 				if(m_use_connect) {
 					msg.msg_name = NULL;
 				} else {
@@ -457,7 +457,6 @@ TEST_F(sys_call_test, udp_client_server) {
 	bool use_unix = false, use_sendmsg = false, recvmsg_twobufs = false, use_connect = false;
 	uint32_t num_servers = 1;
 	udp_servers_and_client udps(use_unix, use_sendmsg, recvmsg_twobufs, use_connect, num_servers);
-	int64_t fd_server_socket = 0;
 
 	//
 	// FILTER
@@ -470,7 +469,7 @@ TEST_F(sys_call_test, udp_client_server) {
 	run_callback_t test = [&](sinsp* inspector) { udps.start(); };
 
 	//
-	// OUTPUT VALDATION
+	// OUTPUT VALIDATION
 	//
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
@@ -480,15 +479,11 @@ TEST_F(sys_call_test, udp_client_server) {
 		std::string dst_addr;
 		std::string dst_port;
 
-		if(type == PPME_SOCKET_RECVFROM_E) {
-			memcpy(&fd_server_socket, e->get_param(0)->m_val, sizeof(fd_server_socket));
-		}
 		switch(state) {
 		case 0:
-			EXPECT_NE(PPME_SOCKET_SENDTO_X, type);
 			EXPECT_NE(PPME_SOCKET_RECVFROM_X, type);
 
-			if(type == PPME_SOCKET_SENDTO_E) {
+			if(type == PPME_SOCKET_SENDTO_X) {
 				parse_tuple(e->get_param_value_str("tuple"),
 				            src_addr,
 				            src_port,
@@ -516,7 +511,8 @@ TEST_F(sys_call_test, udp_client_server) {
 				EXPECT_TRUE(udps.is_server_port(dst_port));
 
 				EXPECT_EQ(PAYLOAD, e->get_param_value_str("data"));
-				sinsp_fdinfo* fdinfo = e->get_thread_info(false)->get_fd(fd_server_socket);
+				const auto fd_server_socket = std::stoll(e->get_param_value_str("fd", false));
+				sinsp_fdinfo* fdinfo = e->get_thread_info()->get_fd(fd_server_socket);
 				ASSERT_TRUE(fdinfo);
 				EXPECT_EQ(udps.server_ip_address(), fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip);
 
@@ -526,25 +522,6 @@ TEST_F(sys_call_test, udp_client_server) {
 			}
 			break;
 		case 2:
-			EXPECT_NE(PPME_SOCKET_SENDTO_X, type);
-			EXPECT_NE(PPME_SOCKET_RECVFROM_X, type);
-
-			if(type == PPME_SOCKET_SENDTO_E) {
-				parse_tuple(e->get_param_value_str("tuple"),
-				            src_addr,
-				            src_port,
-				            dst_addr,
-				            dst_port);
-
-				EXPECT_EQ("0.0.0.0", src_addr);
-				EXPECT_TRUE(udps.is_server_port(src_port));
-				EXPECT_EQ(udps.server_address(), dst_addr);
-				EXPECT_NE("0", dst_port);
-
-				state++;
-			}
-			break;
-		case 3:
 			if(type == PPME_SOCKET_RECVFROM_X) {
 				parse_tuple(e->get_param_value_str("tuple"),
 				            src_addr,
@@ -559,14 +536,15 @@ TEST_F(sys_call_test, udp_client_server) {
 				EXPECT_NE("0", dst_port);
 
 				EXPECT_EQ(PAYLOAD, e->get_param_value_str("data"));
-				sinsp_fdinfo* fdinfo = e->get_thread_info(false)->get_fd(fd_server_socket);
+				const auto fd_server_socket = std::stoll(e->get_param_value_str("fd", false));
+				sinsp_fdinfo* fdinfo = e->get_thread_info()->get_fd(fd_server_socket);
 				ASSERT_TRUE(fdinfo);
 				EXPECT_EQ(udps.server_ip_address(), fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip);
 
-				state = 4;
+				state = 3;
 			}
 			break;
-		case 4:
+		case 3:
 			break;
 		default:
 			FAIL();
@@ -647,7 +625,6 @@ TEST_F(sys_call_test, udp_client_server_sendmsg) {
 		std::string dst_port;
 
 		if(type == PPME_SOCKET_RECVMSG_X) {
-			std::cout << e->get_param_value_str("tuple") << std::endl;
 			parse_tuple(e->get_param_value_str("tuple"), src_addr, src_port, dst_addr, dst_port);
 
 			EXPECT_EQ(udps.server_address(), src_addr);
@@ -659,17 +636,17 @@ TEST_F(sys_call_test, udp_client_server_sendmsg) {
 
 			EXPECT_EQ(udps.server_ip_address(),
 			          e->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_sip);
-		} else if(type == PPME_SOCKET_SENDMSG_E) {
+		} else if(type == PPME_SOCKET_SENDMSG_X) {
+			EXPECT_EQ(PAYLOAD, e->get_param_value_str("data"));
+
+			EXPECT_EQ((int)BUFFER_LENGTH, std::stoi(e->get_param_value_str("size")));
+
 			parse_tuple(e->get_param_value_str("tuple"), src_addr, src_port, dst_addr, dst_port);
 
 			EXPECT_EQ("0.0.0.0", src_addr);
 			EXPECT_TRUE(udps.is_server_port(src_port));
 			EXPECT_EQ(udps.server_address(), dst_addr);
 			EXPECT_NE("0", dst_port);
-
-			EXPECT_EQ((int)BUFFER_LENGTH, std::stoi(e->get_param_value_str("size")));
-		} else if(type == PPME_SOCKET_SENDMSG_X) {
-			EXPECT_EQ(PAYLOAD, e->get_param_value_str("data"));
 		}
 	};
 
@@ -714,17 +691,17 @@ TEST_F(sys_call_test, udp_client_server_sendmsg_2buf) {
 
 			EXPECT_EQ(udps.server_ip_address(),
 			          e->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_sip);
-		} else if(type == PPME_SOCKET_SENDMSG_E) {
+		} else if(type == PPME_SOCKET_SENDMSG_X) {
+			EXPECT_EQ(PAYLOAD, e->get_param_value_str("data"));
+
+			EXPECT_EQ((int)BUFFER_LENGTH, std::stoi(e->get_param_value_str("size")));
+
 			parse_tuple(e->get_param_value_str("tuple"), src_addr, src_port, dst_addr, dst_port);
 
 			EXPECT_EQ("0.0.0.0", src_addr);
 			EXPECT_TRUE(udps.is_server_port(src_port));
-
 			EXPECT_EQ(udps.server_address(), dst_addr);
 			EXPECT_NE("0", dst_port);
-			EXPECT_EQ((int)BUFFER_LENGTH, std::stoi(e->get_param_value_str("size")));
-		} else if(type == PPME_SOCKET_SENDMSG_X) {
-			EXPECT_EQ(PAYLOAD, e->get_param_value_str("data"));
 		}
 	};
 
@@ -781,15 +758,11 @@ TEST_F(sys_call_test, udp_client_server_fd_name_changed) {
 	bool use_sendmsg = false, recvmsg_twobufs = false, use_connect = false;
 
 	// This test only needs to count events. We want to
-	// see 7 events, representing the following:
-	//  - The servers bind()ing their sockets to their server ports.
+	// see 6 events, representing the following:
+	//  - The first server bind()ing their sockets to its server port.
+	//  - The second server bind()ing their sockets to its server port.
 	//  - the udp client sending to the first server.
 	//  - the first udp server receiving from the udp client
-	//  - the udp client receiving the echoed response from the first udp server.
-	//    This results in an event, even though this fd has already
-	//    been used between the server and client, because this
-	//    recvfrom sets the client side port as a result of
-	//    the recvfrom().
 	//  - the udp client sending to the second server
 	//  - the second udp server receiving from the udp client
 	//
@@ -800,7 +773,7 @@ TEST_F(sys_call_test, udp_client_server_fd_name_changed) {
 	//  - the udp client receiving the second echo back from the second server. This is because
 	//    the client side port was already set from the communication with the first server.
 
-	run_fd_name_changed_test(use_sendmsg, recvmsg_twobufs, use_connect, m_tid_filter, 7);
+	run_fd_name_changed_test(use_sendmsg, recvmsg_twobufs, use_connect, m_tid_filter, 6);
 }
 
 TEST_F(sys_call_test, udp_client_server_connect_fd_name_changed) {
@@ -816,7 +789,7 @@ TEST_F(sys_call_test, udp_client_server_connect_fd_name_changed) {
 TEST_F(sys_call_test, udp_client_server_sendmsg_fd_name_changed) {
 	bool use_sendmsg = true, recvmsg_twobufs = false, use_connect = false;
 
-	run_fd_name_changed_test(use_sendmsg, recvmsg_twobufs, use_connect, m_tid_filter, 7);
+	run_fd_name_changed_test(use_sendmsg, recvmsg_twobufs, use_connect, m_tid_filter, 6);
 }
 
 TEST_F(sys_call_test, udp_client_server_multiple_connect_name_changed) {
@@ -883,7 +856,7 @@ TEST_F(sys_call_test, udp_client_server_multiple_connect_name_changed) {
 TEST_F(sys_call_test, udp_client_server_sendmsg_2buf_fd_name_changed) {
 	bool use_sendmsg = true, recvmsg_twobufs = true, use_connect = false;
 
-	run_fd_name_changed_test(use_sendmsg, recvmsg_twobufs, use_connect, m_tid_filter, 7);
+	run_fd_name_changed_test(use_sendmsg, recvmsg_twobufs, use_connect, m_tid_filter, 6);
 }
 
 TEST_F(sys_call_test, statsd_client_snaplen) {

@@ -56,35 +56,6 @@ uint32_t prepare_message(char *message,
 	return total_size;
 }
 
-TEST(gvisor_parsers, parse_execve_e) {
-	char message[1024];
-	char buffer[1024];
-
-	gvisor::syscall::Execve gvisor_evt;
-	uint16_t message_type = gvisor::common::MessageType::MESSAGE_SYSCALL_EXECVE;
-	gvisor_evt.set_sysno(__NR_execve);
-	gvisor_evt.set_pathname("/usr/bin/ls");
-	auto *context_data = gvisor_evt.mutable_context_data();
-	context_data->set_container_id("1234");
-
-	uint32_t total_size = prepare_message(message, 1024, message_type, gvisor_evt);
-
-	scap_const_sized_buffer gvisor_msg = {.buf = message, .size = total_size};
-	scap_sized_buffer scap_buf = {.buf = buffer, .size = 1024};
-
-	scap_gvisor::parsers::parse_result res =
-	        scap_gvisor::parsers::parse_gvisor_proto(10, gvisor_msg, scap_buf);
-	EXPECT_EQ("", res.error);
-	EXPECT_EQ(res.status, SCAP_SUCCESS);
-
-	EXPECT_EQ(res.scap_events.size(), 1);
-
-	scap_sized_buffer decoded_params[PPM_MAX_EVENT_PARAMS];
-	uint32_t n = scap_event_decode_params(res.scap_events[0], decoded_params);
-	EXPECT_EQ(n, 1);
-	EXPECT_STREQ(static_cast<const char *>(decoded_params[0].buf), "/usr/bin/ls");
-}
-
 TEST(gvisor_parsers, parse_container_id) {
 	char message[1024];
 
@@ -163,7 +134,7 @@ TEST(gvisor_parsers, parse_execve_x) {
 
 	scap_sized_buffer decoded_params[PPM_MAX_EVENT_PARAMS];
 	uint32_t n = scap_event_decode_params(res.scap_events[0], decoded_params);
-	EXPECT_EQ(n, 27);
+	EXPECT_EQ(n, 30);
 	EXPECT_STREQ(static_cast<const char *>(decoded_params[1].buf), "/usr/bin/ls");  // exe
 	EXPECT_STREQ(static_cast<const char *>(decoded_params[2].buf), "a");  // args[0] must be argv[1]
 	EXPECT_STREQ(static_cast<const char *>(decoded_params[6].buf), "/root");  // cwd
@@ -190,39 +161,10 @@ TEST(gvisor_parsers, parse_execve_x) {
 	EXPECT_EQ(res.scap_events.size(), 1);
 
 	n = scap_event_decode_params(res.scap_events[0], decoded_params);
-	EXPECT_EQ(n, 27);
+	EXPECT_EQ(n, 30);
 	EXPECT_STREQ(static_cast<const char *>(decoded_params[1].buf), "/usr/bin/ls");  // exe
 	EXPECT_EQ(strlen(static_cast<const char *>(decoded_params[2].buf)),
 	          0);  // there must be no args
-}
-
-TEST(gvisor_parsers, parse_fork_e) {
-	char message[1024];
-	char buffer[1024];
-
-	gvisor::syscall::Fork gvisor_evt;
-	uint16_t message_type = gvisor::common::MessageType::MESSAGE_SYSCALL_FORK;
-	gvisor_evt.set_sysno(__NR_fork);
-	auto *context_data = gvisor_evt.mutable_context_data();
-	context_data->set_container_id("1234");
-
-	uint32_t total_size = prepare_message(message, 1024, message_type, gvisor_evt);
-
-	scap_const_sized_buffer gvisor_msg = {.buf = message, .size = total_size};
-	scap_sized_buffer scap_buf = {.buf = buffer, .size = 1024};
-
-	scap_gvisor::parsers::parse_result res =
-	        scap_gvisor::parsers::parse_gvisor_proto(10, gvisor_msg, scap_buf);
-	EXPECT_EQ("", res.error);
-	EXPECT_EQ(res.status, SCAP_SUCCESS);
-
-	EXPECT_EQ(res.scap_events.size(), 1);
-
-	EXPECT_EQ(res.scap_events[0]->type, PPME_SYSCALL_FORK_20_E);
-
-	scap_sized_buffer decoded_params[PPM_MAX_EVENT_PARAMS];
-	uint32_t n = scap_event_decode_params(res.scap_events[0], decoded_params);
-	EXPECT_EQ(n, 0);
 }
 
 TEST(gvisor_parsers, parse_fork_x) {
@@ -259,34 +201,6 @@ TEST(gvisor_parsers, parse_fork_x) {
 	EXPECT_STREQ(static_cast<const char *>(decoded_params[13].buf), "ls");    // comm
 }
 
-TEST(gvisor_parsers, parse_clone_e) {
-	char message[1024];
-	char buffer[1024];
-
-	gvisor::syscall::Clone gvisor_evt;
-	uint16_t message_type = gvisor::common::MessageType::MESSAGE_SYSCALL_CLONE;
-	auto *context_data = gvisor_evt.mutable_context_data();
-	context_data->set_container_id("1234");
-
-	uint32_t total_size = prepare_message(message, 1024, message_type, gvisor_evt);
-
-	scap_const_sized_buffer gvisor_msg = {.buf = message, .size = total_size};
-	scap_sized_buffer scap_buf = {.buf = buffer, .size = 1024};
-
-	scap_gvisor::parsers::parse_result res =
-	        scap_gvisor::parsers::parse_gvisor_proto(10, gvisor_msg, scap_buf);
-	EXPECT_EQ("", res.error);
-	EXPECT_EQ(res.status, SCAP_SUCCESS);
-
-	EXPECT_EQ(res.scap_events.size(), 1);
-
-	EXPECT_EQ(res.scap_events[0]->type, PPME_SYSCALL_CLONE_20_E);
-
-	scap_sized_buffer decoded_params[PPM_MAX_EVENT_PARAMS];
-	uint32_t n = scap_event_decode_params(res.scap_events[0], decoded_params);
-	EXPECT_EQ(n, 0);
-}
-
 TEST(gvisor_parsers, parse_clone_x) {
 	char message[1024];
 	char buffer[1024];
@@ -318,54 +232,6 @@ TEST(gvisor_parsers, parse_clone_x) {
 	EXPECT_STREQ(static_cast<const char *>(decoded_params[1].buf), "ls");     // exe
 	EXPECT_STREQ(static_cast<const char *>(decoded_params[6].buf), "/root");  // cwd
 	EXPECT_STREQ(static_cast<const char *>(decoded_params[13].buf), "ls");    // comm
-}
-
-TEST(gvisor_parsers, parse_socketpair_e) {
-	char message[1024];
-	char buffer[1024];
-
-	gvisor::syscall::SocketPair gvisor_evt;
-	uint16_t message_type = gvisor::common::MessageType::MESSAGE_SYSCALL_SOCKETPAIR;
-	gvisor_evt.set_domain(995);
-	gvisor_evt.set_type(996);
-	gvisor_evt.set_protocol(997);
-	gvisor_evt.set_socket1(998);
-	gvisor_evt.set_socket2(999);
-
-	auto *context_data = gvisor_evt.mutable_context_data();
-	context_data->set_container_id("1234");
-
-	uint32_t total_size = prepare_message(message, 1024, message_type, gvisor_evt);
-
-	scap_const_sized_buffer gvisor_msg = {.buf = message, .size = total_size};
-	scap_sized_buffer scap_buf = {.buf = buffer, .size = 1024};
-
-	scap_gvisor::parsers::parse_result res =
-	        scap_gvisor::parsers::parse_gvisor_proto(10, gvisor_msg, scap_buf);
-	EXPECT_EQ("", res.error);
-	EXPECT_EQ(res.status, SCAP_SUCCESS);
-
-	EXPECT_EQ(res.scap_events.size(), 1);
-
-	EXPECT_EQ(res.scap_events[0]->type, PPME_SOCKET_SOCKETPAIR_E);
-
-	scap_sized_buffer decoded_params[PPM_MAX_EVENT_PARAMS];
-	uint32_t n = scap_event_decode_params(res.scap_events[0], decoded_params);
-	EXPECT_EQ(n, 3);
-
-	int32_t i32_val;
-
-	EXPECT_EQ(decoded_params[0].size, 4);
-	memcpy(&i32_val, decoded_params[0].buf, sizeof(i32_val));
-	EXPECT_EQ(i32_val, 995);  // domain
-
-	EXPECT_EQ(decoded_params[1].size, 4);
-	memcpy(&i32_val, decoded_params[1].buf, sizeof(i32_val));
-	EXPECT_EQ(i32_val, 996);  // type
-
-	EXPECT_EQ(decoded_params[2].size, 4);
-	memcpy(&i32_val, decoded_params[2].buf, sizeof(i32_val));
-	EXPECT_EQ(i32_val, 997);  // protocol
 }
 
 TEST(gvisor_parsers, parse_socketpair_x) {
@@ -433,15 +299,11 @@ TEST(gvisor_parsers, parse_container_start) {
 	scap_gvisor::parsers::parse_result res =
 	        scap_gvisor::parsers::parse_gvisor_proto(10, gvisor_msg, scap_buf);
 
-	EXPECT_EQ(res.scap_events.size(), 4);
+	EXPECT_EQ(res.scap_events.size(), 2);
 	uint16_t type;
 	memcpy(&type, &res.scap_events[0]->type, sizeof(type));
-	EXPECT_EQ(type, PPME_SYSCALL_CLONE_20_E);
-	memcpy(&type, &res.scap_events[1]->type, sizeof(type));
 	EXPECT_EQ(type, PPME_SYSCALL_CLONE_20_X);
-	memcpy(&type, &res.scap_events[2]->type, sizeof(type));
-	EXPECT_EQ(type, PPME_SYSCALL_EXECVE_19_E);
-	memcpy(&type, &res.scap_events[3]->type, sizeof(type));
+	memcpy(&type, &res.scap_events[1]->type, sizeof(type));
 	EXPECT_EQ(type, PPME_SYSCALL_EXECVE_19_X);
 }
 

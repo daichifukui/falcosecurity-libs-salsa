@@ -8,32 +8,6 @@
 
 #include <helpers/interfaces/fixed_size_event.h>
 
-/*=============================== ENTER EVENT ===========================*/
-
-SEC("tp_btf/sys_enter")
-int BPF_PROG(semop_e, struct pt_regs *regs, long id) {
-	struct ringbuf_struct ringbuf;
-	if(!ringbuf__reserve_space(&ringbuf, SEMOP_E_SIZE, PPME_SYSCALL_SEMOP_E)) {
-		return 0;
-	}
-
-	ringbuf__store_event_header(&ringbuf);
-
-	/*=============================== COLLECT PARAMETERS  ===========================*/
-
-	/* Parameter 1: semid (type: PT_INT32)*/
-	int32_t semid = (int32_t)extract__syscall_argument(regs, 0);
-	ringbuf__store_s32(&ringbuf, semid);
-
-	/*=============================== COLLECT PARAMETERS  ===========================*/
-
-	ringbuf__submit_event(&ringbuf);
-
-	return 0;
-}
-
-/*=============================== ENTER EVENT ===========================*/
-
 /*=============================== EXIT EVENT ===========================*/
 
 SEC("tp_btf/sys_exit")
@@ -91,6 +65,10 @@ int BPF_PROG(semop_x, struct pt_regs *regs, long ret) {
 
 	/* Parameter 8: sem_flg_1 (type: PT_FLAGS16) */
 	ringbuf__store_u16(&ringbuf, semop_flags_to_scap(sops[1].sem_flg));
+
+	/* Parameter 9: semid (type: PT_INT32) */
+	int32_t semid = (int32_t)extract__syscall_argument(regs, 0);
+	ringbuf__store_s32(&ringbuf, semid);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 

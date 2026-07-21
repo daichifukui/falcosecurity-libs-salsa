@@ -95,7 +95,7 @@ void runtest(iotype iot,
 	// FILTER
 	//
 	event_filter_t filter = [&](sinsp_evt* evt) {
-		auto tinfo = evt->get_thread_info(false);
+		auto tinfo = evt->get_thread_info();
 		if(tinfo && tinfo->m_exe == helper_exe) {
 			if(tinfo->m_pid == server_pid) {
 				return server_started_filter(evt);
@@ -167,16 +167,11 @@ void runtest(iotype iot,
 			}
 			log_param(param);
 			callnum++;
-		} else if(evt->get_type() == PPME_SOCKET_LISTEN_E) {
+		} else if(evt->get_type() == PPME_SOCKET_LISTEN_X) {
+			EXPECT_EQ("0", evt->get_param_value_str("res"));
 			EXPECT_EQ("1", evt->get_param_value_str("backlog"));
 			log_param(param);
 			callnum++;
-		} else if(evt->get_type() == PPME_SOCKET_LISTEN_X) {
-			EXPECT_EQ("0", evt->get_param_value_str("res"));
-			log_param(param);
-			callnum++;
-		} else if(evt->get_type() == PPME_SOCKET_ACCEPT4_6_E) {
-			EXPECT_EQ("0", evt->get_param_value_str("flags"));
 		} else if(evt->get_type() == PPME_SOCKET_ACCEPT_5_X ||
 		          evt->get_type() == PPME_SOCKET_ACCEPT4_6_X) {
 			parse_tuple(evt->get_param_value_str("tuple"), src_addr, src_port, dst_addr, dst_port);
@@ -194,6 +189,10 @@ void runtest(iotype iot,
 				EXPECT_EQ(SERVER_PORT_STR, dst_port);
 			}
 
+			if(evt->get_type() == PPME_SOCKET_ACCEPT4_6_X) {
+				EXPECT_EQ("0", evt->get_param_value_str("flags"));
+			}
+
 			log_param(param);
 			callnum++;
 		}
@@ -206,39 +205,11 @@ void runtest(iotype iot,
 		// 32bit uses send() and recv(), while 64bit always uses sendto() and
 		// recvfrom() and sets the address to NULL
 		//
-		if((evt->get_type() == PPME_SOCKET_SEND_E || evt->get_type() == PPME_SOCKET_RECV_E ||
-		    evt->get_type() == PPME_SOCKET_SENDTO_E || evt->get_type() == PPME_SOCKET_RECVFROM_E ||
-		    evt->get_type() == PPME_SYSCALL_READ_E || evt->get_type() == PPME_SYSCALL_WRITE_E ||
-		    evt->get_type() == PPME_SYSCALL_READV_E || evt->get_type() == PPME_SYSCALL_WRITEV_E) &&
+		if((evt->get_type() == PPME_SOCKET_RECV_X || evt->get_type() == PPME_SOCKET_RECVFROM_X ||
+		    evt->get_type() == PPME_SYSCALL_READ_X || evt->get_type() == PPME_SYSCALL_READV_X ||
+		    evt->get_type() == PPME_SYSCALL_WRITEV_X || evt->get_type() == PPME_SYSCALL_WRITE_X ||
+		    evt->get_type() == PPME_SOCKET_SENDTO_X || evt->get_type() == PPME_SOCKET_SEND_X) &&
 		   evt->get_fd_info()->m_type == SCAP_FD_IPV4_SOCK) {
-			if(evt->get_type() == PPME_SOCKET_RECVFROM_E) {
-				if(evt->get_param_value_str("tuple") != "") {
-					EXPECT_EQ("NULL", evt->get_param_value_str("tuple"));
-				}
-			}
-
-			std::string tuple = evt->get_param_value_str("fd");
-			tuple = tuple.substr(tuple.find(">") + 1);
-			parse_tuple(tuple, src_addr, src_port, dst_addr, dst_port);
-			EXPECT_EQ(server_address, src_addr);
-			EXPECT_EQ(sport, src_port);
-
-			EXPECT_EQ(server_address, dst_addr);
-			if(!exit_no_close) {
-				EXPECT_EQ(SERVER_PORT_STR, dst_port);
-			}
-
-			log_param(param);
-			callnum++;
-		} else if((evt->get_type() == PPME_SOCKET_RECV_X ||
-		           evt->get_type() == PPME_SOCKET_RECVFROM_X ||
-		           evt->get_type() == PPME_SYSCALL_READ_X ||
-		           evt->get_type() == PPME_SYSCALL_READV_X ||
-		           evt->get_type() == PPME_SYSCALL_WRITEV_X ||
-		           evt->get_type() == PPME_SYSCALL_WRITE_X ||
-		           evt->get_type() == PPME_SOCKET_SENDTO_X ||
-		           evt->get_type() == PPME_SOCKET_SEND_X) &&
-		          evt->get_fd_info()->m_type == SCAP_FD_IPV4_SOCK) {
 			if(evt->get_type() == PPME_SOCKET_RECVFROM_X) {
 				if(!parse_tuple(evt->get_param_value_str("tuple"),
 				                src_addr,
@@ -250,13 +221,26 @@ void runtest(iotype iot,
 				EXPECT_EQ(server_address, src_addr);
 				EXPECT_EQ(server_address, dst_addr);
 
-				if(callnum == 7) {
+				if(callnum == 4) {
 					EXPECT_EQ(sport, src_port);
 					EXPECT_EQ(SERVER_PORT_STR, dst_port);
-				} else if(callnum == 9) {
-					EXPECT_EQ(sport, dst_port);
-					EXPECT_EQ(SERVER_PORT_STR, src_port);
 				}
+				// TODO(ekoops): While removing support for RECVFROM_X I couldn't manage to find
+				//   when the following code is triggered, so I left it, but commented.
+				/*else if(callnum == 9) {
+				    EXPECT_EQ(sport, dst_port);
+				    EXPECT_EQ(SERVER_PORT_STR, src_port);
+				}*/
+			} else if(evt->get_type() == PPME_SOCKET_SEND_X) {
+				if(!parse_tuple(evt->get_param_value_str("tuple"),
+				                src_addr,
+				                src_port,
+				                dst_addr,
+				                dst_port)) {
+					return;
+				}
+				EXPECT_EQ(server_address, src_addr);
+				EXPECT_EQ(server_address, dst_addr);
 			}
 
 			EXPECT_EQ(payload, evt->get_param_value_str("data"));

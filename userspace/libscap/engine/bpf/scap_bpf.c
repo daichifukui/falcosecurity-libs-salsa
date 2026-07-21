@@ -57,17 +57,13 @@ limitations under the License.
 static const char *const bpf_kernel_counters_stats_names[] = {
         [BPF_N_EVTS] = N_EVENTS_PREFIX,
         [BPF_N_DROPS_BUFFER_TOTAL] = "n_drops_buffer_total",
-        [BPF_N_DROPS_BUFFER_CLONE_FORK_ENTER] = "n_drops_buffer_clone_fork_enter",
         [BPF_N_DROPS_BUFFER_CLONE_FORK_EXIT] = "n_drops_buffer_clone_fork_exit",
-        [BPF_N_DROPS_BUFFER_EXECVE_ENTER] = "n_drops_buffer_execve_enter",
         [BPF_N_DROPS_BUFFER_EXECVE_EXIT] = "n_drops_buffer_execve_exit",
         [BPF_N_DROPS_BUFFER_CONNECT_ENTER] = "n_drops_buffer_connect_enter",
         [BPF_N_DROPS_BUFFER_CONNECT_EXIT] = "n_drops_buffer_connect_exit",
         [BPF_N_DROPS_BUFFER_OPEN_ENTER] = "n_drops_buffer_open_enter",
         [BPF_N_DROPS_BUFFER_OPEN_EXIT] = "n_drops_buffer_open_exit",
-        [BPF_N_DROPS_BUFFER_DIR_FILE_ENTER] = "n_drops_buffer_dir_file_enter",
         [BPF_N_DROPS_BUFFER_DIR_FILE_EXIT] = "n_drops_buffer_dir_file_exit",
-        [BPF_N_DROPS_BUFFER_OTHER_INTEREST_ENTER] = "n_drops_buffer_other_interest_enter",
         [BPF_N_DROPS_BUFFER_OTHER_INTEREST_EXIT] = "n_drops_buffer_other_interest_exit",
         [BPF_N_DROPS_BUFFER_CLOSE_EXIT] = "n_drops_buffer_close_exit",
         [BPF_N_DROPS_BUFFER_PROC_EXIT] = "n_drops_buffer_proc_exit",
@@ -718,21 +714,21 @@ static int32_t load_bpf_file(struct bpf_engine *handle) {
 			symbols = data;
 		} else if(strcmp(shname, "kernel_version") == 0) {
 			if(strcmp(osname.release, data->d_buf)) {
-				snprintf(handle->m_lasterr,
-				         SCAP_LASTERR_SIZE,
-				         "BPF probe is compiled for %s, but running version is %s",
-				         (char *)data->d_buf,
-				         osname.release);
+				scap_errprintf(handle->m_lasterr,
+				               0,
+				               "BPF probe is compiled for %s, but running version is %s",
+				               (char *)data->d_buf,
+				               osname.release);
 				goto end;
 			}
 		} else if(strcmp(shname, "license") == 0) {
 			license = data->d_buf;
-			snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "BPF probe license is %s", license);
+			scap_errprintf(handle->m_lasterr, 0, "BPF probe license is %s", license);
 		}
 	}
 
 	if(!symbols) {
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "missing SHT_SYMTAB section");
+		scap_errprintf(handle->m_lasterr, 0, "missing SHT_SYMTAB section");
 		goto end;
 	}
 
@@ -801,6 +797,8 @@ static int load_all_progs(struct bpf_engine *handle) {
 	return SCAP_SUCCESS;
 }
 
+// should fit one full event (given that length is 16 bits)
+#define RINGBUFFER_SLACK (1 << 16)
 static void *perf_event_mmap(struct bpf_engine *handle,
                              int fd,
                              unsigned long *size,
@@ -808,25 +806,20 @@ static void *perf_event_mmap(struct bpf_engine *handle,
 	int page_size = getpagesize();
 	unsigned long ring_size = buf_bytes_dim;
 	int header_size = page_size;
-	unsigned long total_size = ring_size * 2 + header_size;
+	unsigned long total_size = ring_size + header_size + RINGBUFFER_SLACK;
 
 	*size = 0;
-
-	//
-	// All this playing with MAP_FIXED might be very very wrong, revisit
-	//
-
 	void *tmp = mmap(NULL, total_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if(tmp == MAP_FAILED) {
 		scap_errprintf(handle->m_lasterr,
 		               errno,
-		               "mmap (1) failed (If you get memory allocation errors try to reduce the "
-		               "buffer dimension)");
+		               "mmap (1) size %lu failed (If you get memory allocation errors try "
+		               "to reduce the buffer dimension)",
+		               total_size);
 		return MAP_FAILED;
 	}
 
-	// Map the second copy to allow us to handle the wrap case normally
-	void *p1 = mmap(tmp + ring_size,
+	void *p1 = mmap(tmp,
 	                ring_size + header_size,
 	                PROT_READ | PROT_WRITE,
 	                MAP_SHARED | MAP_FIXED,
@@ -835,32 +828,15 @@ static void *perf_event_mmap(struct bpf_engine *handle,
 	if(p1 == MAP_FAILED) {
 		scap_errprintf(handle->m_lasterr,
 		               errno,
-		               "mmap (2) failed (If you get memory allocation errors try to reduce the "
-		               "buffer dimension)");
+		               "mmap (2) addr %p size %lu failed (If you get memory allocation errors try "
+		               "to reduce the buffer dimension)",
+		               tmp,
+		               ring_size + header_size);
 		munmap(tmp, total_size);
 		return MAP_FAILED;
 	}
 
-	ASSERT(p1 == tmp + ring_size);
-
-	// Map the main copy
-	void *p2 = mmap(tmp,
-	                ring_size + header_size,
-	                PROT_READ | PROT_WRITE,
-	                MAP_SHARED | MAP_FIXED,
-	                fd,
-	                0);
-	if(p2 == MAP_FAILED) {
-		scap_errprintf(handle->m_lasterr,
-		               errno,
-		               "mmap (3) failed (If you get memory allocation errors try to reduce the "
-		               "buffer dimension)");
-		munmap(tmp, total_size);
-		return MAP_FAILED;
-	}
-
-	ASSERT(p2 == tmp);
-
+	ASSERT(p1 == tmp);
 	*size = total_size;
 
 	return tmp;
@@ -1356,8 +1332,8 @@ static int32_t set_runtime_params(struct bpf_engine *handle) {
 
 	FILE *f = fopen("/proc/sys/net/core/bpf_jit_enable", "w");
 	if(!f) {
-		// snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "Can't open
-		// /proc/sys/net/core/bpf_jit_enable"); return SCAP_FAILURE;
+		// return scap_errprintf(handle->m_lasterr, 0, "Can't open
+		// /proc/sys/net/core/bpf_jit_enable");
 
 		// Not every kernel has BPF_JIT enabled. Fix this after COS changes.
 		return SCAP_SUCCESS;
@@ -1565,10 +1541,8 @@ int32_t scap_bpf_load(struct bpf_engine *handle, unsigned long buffer_bytes_dim)
 		dev->m_buffer = perf_event_mmap(handle, pmu_fd, &dev->m_mmap_size, buffer_bytes_dim);
 		dev->m_buffer_size = buffer_bytes_dim;
 		if(dev->m_buffer == MAP_FAILED) {
-			return scap_errprintf(handle->m_lasterr,
-			                      errno,
-			                      "unable to mmap the perf-buffer for cpu '%d'",
-			                      cpu_idx);
+			// No need to overwrite the error already prepared by perf_event_mmap
+			return SCAP_FAILURE;
 		}
 		online_idx++;
 	}
@@ -1620,17 +1594,13 @@ int32_t scap_bpf_get_stats(struct scap_engine_handle engine, scap_stats *stats) 
 
 		stats->n_evts += v.n_evts;
 		stats->n_drops_buffer += v.n_drops_buffer;
-		stats->n_drops_buffer_clone_fork_enter += v.n_drops_buffer_clone_fork_enter;
 		stats->n_drops_buffer_clone_fork_exit += v.n_drops_buffer_clone_fork_exit;
-		stats->n_drops_buffer_execve_enter += v.n_drops_buffer_execve_enter;
 		stats->n_drops_buffer_execve_exit += v.n_drops_buffer_execve_exit;
 		stats->n_drops_buffer_connect_enter += v.n_drops_buffer_connect_enter;
 		stats->n_drops_buffer_connect_exit += v.n_drops_buffer_connect_exit;
 		stats->n_drops_buffer_open_enter += v.n_drops_buffer_open_enter;
 		stats->n_drops_buffer_open_exit += v.n_drops_buffer_open_exit;
-		stats->n_drops_buffer_dir_file_enter += v.n_drops_buffer_dir_file_enter;
 		stats->n_drops_buffer_dir_file_exit += v.n_drops_buffer_dir_file_exit;
-		stats->n_drops_buffer_other_interest_enter += v.n_drops_buffer_other_interest_enter;
 		stats->n_drops_buffer_other_interest_exit += v.n_drops_buffer_other_interest_exit;
 		stats->n_drops_buffer_close_exit += v.n_drops_buffer_close_exit;
 		stats->n_drops_buffer_proc_exit += v.n_drops_buffer_proc_exit;
@@ -1721,19 +1691,13 @@ const struct metrics_v2 *scap_bpf_get_stats_v2(struct scap_engine_handle engine,
 			}
 			stats[BPF_N_EVTS].value.u64 += v.n_evts;
 			stats[BPF_N_DROPS_BUFFER_TOTAL].value.u64 += v.n_drops_buffer;
-			stats[BPF_N_DROPS_BUFFER_CLONE_FORK_ENTER].value.u64 +=
-			        v.n_drops_buffer_clone_fork_enter;
 			stats[BPF_N_DROPS_BUFFER_CLONE_FORK_EXIT].value.u64 += v.n_drops_buffer_clone_fork_exit;
-			stats[BPF_N_DROPS_BUFFER_EXECVE_ENTER].value.u64 += v.n_drops_buffer_execve_enter;
 			stats[BPF_N_DROPS_BUFFER_EXECVE_EXIT].value.u64 += v.n_drops_buffer_execve_exit;
 			stats[BPF_N_DROPS_BUFFER_CONNECT_ENTER].value.u64 += v.n_drops_buffer_connect_enter;
 			stats[BPF_N_DROPS_BUFFER_CONNECT_EXIT].value.u64 += v.n_drops_buffer_connect_exit;
 			stats[BPF_N_DROPS_BUFFER_OPEN_ENTER].value.u64 += v.n_drops_buffer_open_enter;
 			stats[BPF_N_DROPS_BUFFER_OPEN_EXIT].value.u64 += v.n_drops_buffer_open_exit;
-			stats[BPF_N_DROPS_BUFFER_DIR_FILE_ENTER].value.u64 += v.n_drops_buffer_dir_file_enter;
 			stats[BPF_N_DROPS_BUFFER_DIR_FILE_EXIT].value.u64 += v.n_drops_buffer_dir_file_exit;
-			stats[BPF_N_DROPS_BUFFER_OTHER_INTEREST_ENTER].value.u64 +=
-			        v.n_drops_buffer_other_interest_enter;
 			stats[BPF_N_DROPS_BUFFER_OTHER_INTEREST_EXIT].value.u64 +=
 			        v.n_drops_buffer_other_interest_exit;
 			stats[BPF_N_DROPS_BUFFER_CLOSE_EXIT].value.u64 += v.n_drops_buffer_close_exit;
@@ -1875,13 +1839,6 @@ static int32_t next(struct scap_engine_handle engine,
 	return ringbuffer_next(&HANDLE(engine)->m_dev_set, pevent, pdevid, pflags);
 }
 
-static int32_t unsupported_config(struct scap_engine_handle engine, const char *msg) {
-	struct bpf_engine *handle = engine.m_handle;
-
-	strlcpy(handle->m_lasterr, msg, SCAP_LASTERR_SIZE);
-	return SCAP_FAILURE;
-}
-
 static int32_t scap_bpf_handle_dropfailed(struct scap_engine_handle engine, bool drop_failed) {
 	struct bpf_engine *handle = engine.m_handle;
 	struct scap_bpf_settings settings;
@@ -1943,9 +1900,13 @@ static int32_t configure(struct scap_engine_handle engine,
 	case SCAP_STATSD_PORT:
 		return scap_bpf_set_statsd_port(engine, arg1);
 	default: {
-		char msg[SCAP_LASTERR_SIZE];
-		snprintf(msg, sizeof(msg), "Unsupported setting %d (args %lu, %lu)", setting, arg1, arg2);
-		return unsupported_config(engine, msg);
+		struct bpf_engine *handle = engine.m_handle;
+		return scap_errprintf(handle->m_lasterr,
+		                      0,
+		                      "Unsupported setting %d (args %lu, %lu)",
+		                      setting,
+		                      arg1,
+		                      arg2);
 	}
 	}
 }
@@ -2000,12 +1961,12 @@ static int32_t load_api_versions(struct bpf_engine *handle) {
 	}
 
 	if(handle->m_api_version == 0) {
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "missing api_version section");
+		scap_errprintf(handle->m_lasterr, 0, "missing api_version section");
 		goto end;
 	}
 
 	if(handle->m_schema_version == 0) {
-		snprintf(handle->m_lasterr, SCAP_LASTERR_SIZE, "missing schema_version section");
+		scap_errprintf(handle->m_lasterr, 0, "missing schema_version section");
 		goto end;
 	}
 	return SCAP_SUCCESS;

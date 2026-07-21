@@ -106,10 +106,11 @@ static struct group *__getgrgid(uint32_t gid, const std::string &host_root) {
 using namespace std;
 
 // clang-format off
-sinsp_usergroup_manager::sinsp_usergroup_manager(sinsp* inspector)
+sinsp_usergroup_manager::sinsp_usergroup_manager(sinsp* inspector, const timestamper& timestamper)
 	: m_import_users(true)
 	, m_last_flush_time_ns(0)
 	, m_inspector(inspector)
+	, m_timestamper {timestamper}
 	, m_host_root(m_inspector->get_host_root())
 #if defined(__linux__) && (defined(HAVE_PWD_H) || defined(HAVE_GRP_H))
 	, m_ns_helper(std::make_unique<libsinsp::procfs_utils::ns_helper>(m_host_root))
@@ -131,7 +132,7 @@ void sinsp_usergroup_manager::dump_users_groups(sinsp_dumper &dumper) {
 		for(const auto &user : usrlist) {
 			sinsp_evt evt;
 			if(user_to_sinsp_event(&user.second, &evt, container_id, PPME_USER_ADDED_E)) {
-				evt.get_scap_evt()->ts = m_inspector->get_new_ts();
+				evt.get_scap_evt()->ts = m_timestamper.get_new_ts();
 				dumper.dump(&evt);
 			}
 		}
@@ -143,7 +144,7 @@ void sinsp_usergroup_manager::dump_users_groups(sinsp_dumper &dumper) {
 		for(const auto &group : grplist) {
 			sinsp_evt evt;
 			if(group_to_sinsp_event(&group.second, &evt, container_id, PPME_GROUP_ADDED_E)) {
-				evt.get_scap_evt()->ts = m_inspector->get_new_ts();
+				evt.get_scap_evt()->ts = m_timestamper.get_new_ts();
 				dumper.dump(&evt);
 			}
 		}
@@ -169,33 +170,6 @@ void sinsp_usergroup_manager::delete_container(const std::string &container_id) 
 
 	m_userlist.erase(container_id);
 	m_grouplist.erase(container_id);
-}
-
-bool sinsp_usergroup_manager::clear_host_users_groups() {
-	if(!m_import_users) {
-		return false;
-	}
-
-	bool res = false;
-
-	if(m_last_flush_time_ns == 0) {
-		m_last_flush_time_ns = m_inspector->get_lastevent_ts() -
-		                       m_inspector->m_usergroups_purging_scan_time_ns +
-		                       60 * ONE_SECOND_IN_NS;
-	}
-
-	if(m_inspector->get_lastevent_ts() >
-	   m_last_flush_time_ns + m_inspector->m_usergroups_purging_scan_time_ns) {
-		res = true;
-
-		m_last_flush_time_ns = m_inspector->get_lastevent_ts();
-
-		// Clear everything, so that new threadinfos incoming will update
-		// user and group informations
-		m_userlist[""].clear();
-		m_grouplist[""].clear();
-	}
-	return res;
 }
 
 scap_userinfo *sinsp_usergroup_manager::userinfo_map_insert(userinfo_map &map,
@@ -272,6 +246,21 @@ scap_userinfo *sinsp_usergroup_manager::add_user(const std::string &container_id
 		return add_host_user(uid, gid, name, home, shell, notify);
 	}
 	return add_container_user(container_id, pid, uid, notify);
+}
+
+scap_groupinfo *sinsp_usergroup_manager::add_group(const std::string &container_id,
+                                                   int64_t pid,
+                                                   uint32_t gid,
+                                                   bool notify) {
+	if(auto gr = get_group(container_id, gid); gr != nullptr) {
+		return gr;
+	}
+
+	if(gid == 0) {
+		return add_group(container_id, pid, gid, "root", notify);
+	} else {
+		return add_group(container_id, pid, gid, {}, notify);
+	}
 }
 
 scap_userinfo *sinsp_usergroup_manager::add_host_user(uint32_t uid,
@@ -527,6 +516,22 @@ scap_groupinfo *sinsp_usergroup_manager::get_group(const std::string &container_
 		return nullptr;
 	}
 	return &it->second;
+}
+
+scap_userinfo *sinsp_usergroup_manager::add_user(const std::string &container_id,
+                                                 int64_t pid,
+                                                 uint32_t uid,
+                                                 uint32_t gid,
+                                                 bool notify) {
+	if(auto usr = get_user(container_id, uid); usr != nullptr) {
+		return usr;
+	}
+
+	if(uid == 0) {
+		return add_user(container_id, pid, uid, gid, "root", "/root", {}, notify);
+	} else {
+		return add_user(container_id, pid, uid, gid, {}, {}, {}, notify);
+	}
 }
 
 bool sinsp_usergroup_manager::user_to_sinsp_event(const scap_userinfo *user,

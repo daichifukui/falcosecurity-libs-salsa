@@ -24,15 +24,8 @@ limitations under the License.
 #include <libsinsp/state/table.h>
 
 #include <unordered_map>
-#include <vector>
 #include <memory>
-#include <functional>
-
-#ifdef _WIN32
-#define CANCELED_FD_NUMBER INT64_MAX
-#else
-#define CANCELED_FD_NUMBER std::numeric_limits<int64_t>::max()
-#endif
+#include <libsinsp/packed_data.h>
 
 // fd type characters
 #define CHAR_FD_FILE 'f'
@@ -57,7 +50,6 @@ limitations under the License.
 #define CHAR_FD_MEMFD 'm'
 #define CHAR_FD_PIDFD 'P'
 
-class sinsp;
 class sinsp_threadinfo;
 
 /** @defgroup state State management
@@ -93,8 +85,8 @@ public:
 		// FLAGS_TRANSACTION = (1 << 1), // note: deprecated
 		FLAGS_ROLE_CLIENT = (1 << 2),
 		FLAGS_ROLE_SERVER = (1 << 3),
-		FLAGS_CLOSE_IN_PROGRESS = (1 << 4),
-		FLAGS_CLOSE_CANCELED = (1 << 5),
+		// FLAGS_CLOSE_IN_PROGRESS = (1 << 4), // note: deprecated
+		// FLAGS_CLOSE_CANCELED = (1 << 5), // note: deprecated
 		FLAGS_IS_SOCKET_PIPE = (1 << 6),
 		// FLAGS_IS_TRACER_FILE = (1 << 7), // note: deprecated
 		// FLAGS_IS_TRACER_FD = (1 << 8), // note: deprecated
@@ -223,9 +215,11 @@ public:
 
 	inline int64_t get_pid() const { return m_pid; }
 
-	inline void set_unix_info(uint8_t* packed_data) {
-		memcpy(&m_sockinfo.m_unixinfo.m_fields.m_source, packed_data + 1, sizeof(uint64_t));
-		memcpy(&m_sockinfo.m_unixinfo.m_fields.m_dest, packed_data + 9, sizeof(uint64_t));
+	inline void set_unix_info(const uint8_t* packed_data) {
+		const auto* source = packed::un_socktuple::source(packed_data);
+		const auto* dest = packed::un_socktuple::dest(packed_data);
+		memcpy(&m_sockinfo.m_unixinfo.m_fields.m_source, source, sizeof(uint64_t));
+		memcpy(&m_sockinfo.m_unixinfo.m_fields.m_dest, dest, sizeof(uint64_t));
 	}
 
 	/*!
@@ -284,10 +278,7 @@ public:
 
 	inline void set_role_client() { m_flags |= FLAGS_ROLE_CLIENT; }
 
-	bool set_net_role_by_guessing(sinsp* inspector,
-	                              sinsp_threadinfo* ptinfo,
-	                              sinsp_fdinfo* pfdinfo,
-	                              bool incoming);
+	void set_net_role_by_guessing(const sinsp_threadinfo& ptinfo, bool incoming);
 
 	inline void reset_flags() { m_flags = FLAGS_NONE; }
 
@@ -344,6 +335,12 @@ public:
 
 	inline void set_overlay_lower() { m_flags |= FLAGS_OVERLAY_LOWER; }
 
+	/*!
+	  \brief A static version of static_fields()
+	  \return The group of field infos available.
+	 */
+	static static_struct::field_infos get_static_fields();
+
 	scap_fd_type m_type =
 	        SCAP_FD_UNINITIALIZED;  ///< The fd type, e.g. file, directory, IPv4 socket...
 	uint32_t m_openflags = 0;  ///< If this FD is a file, the flags that were used when opening it.
@@ -363,107 +360,4 @@ public:
 	uint64_t m_ino = 0;
 	int64_t m_pid = 0;  // only if fd is a pidfd
 	int64_t m_fd = -1;
-};
-
-/*@}*/
-
-// Forward declare sinsp_stats_v2 to avoid including metrics_collector.h here.
-struct sinsp_stats_v2;
-
-///////////////////////////////////////////////////////////////////////////////
-// fd info table
-///////////////////////////////////////////////////////////////////////////////
-class sinsp_fdtable : public libsinsp::state::table<int64_t> {
-public:
-	typedef std::function<bool(int64_t, sinsp_fdinfo&)> fdtable_visitor_t;
-
-	typedef std::function<bool(int64_t, const sinsp_fdinfo&)> fdtable_const_visitor_t;
-
-	sinsp_fdtable(sinsp* inspector);
-
-	inline std::unique_ptr<sinsp_fdinfo> new_fdinfo() const { return sinsp_fdinfo{}.clone(); }
-
-	sinsp_fdinfo* find(int64_t fd);
-
-	sinsp_fdinfo* add(int64_t fd, std::unique_ptr<sinsp_fdinfo> fdinfo);
-
-	inline bool const_loop(const fdtable_const_visitor_t callback) const {
-		for(auto it = m_table.begin(); it != m_table.end(); ++it) {
-			if(!callback(it->first, *it->second)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	inline bool loop(const fdtable_visitor_t callback) {
-		for(auto it = m_table.begin(); it != m_table.end(); ++it) {
-			if(!callback(it->first, *it->second)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	// If the key is present, returns true, otherwise returns false.
-	bool erase(int64_t fd);
-
-	void clear();
-
-	size_t size() const;
-
-	void reset_cache();
-
-	inline uint64_t get_tid() const { return m_tid; }
-
-	inline void set_tid(uint64_t v) { m_tid = v; }
-
-	// ---- libsinsp::state::table implementation ----
-
-	size_t entries_count() const override { return size(); }
-
-	void clear_entries() override { clear(); }
-
-	std::unique_ptr<libsinsp::state::table_entry> new_entry() const override;
-
-	bool foreach_entry(std::function<bool(libsinsp::state::table_entry& e)> pred) override {
-		return loop([&pred](int64_t i, sinsp_fdinfo& e) { return pred(e); });
-	}
-
-	std::shared_ptr<libsinsp::state::table_entry> get_entry(const int64_t& key) override;
-
-	std::shared_ptr<libsinsp::state::table_entry> add_entry(
-	        const int64_t& key,
-	        std::unique_ptr<libsinsp::state::table_entry> entry) override {
-		if(!entry) {
-			throw sinsp_exception("null entry added to fd table");
-		}
-		auto fdinfo = dynamic_cast<sinsp_fdinfo*>(entry.get());
-		if(!fdinfo) {
-			throw sinsp_exception("unknown entry type added to fd table");
-		}
-		entry.release();
-
-		return add_ref(key, std::unique_ptr<sinsp_fdinfo>(fdinfo));
-	}
-
-	bool erase_entry(const int64_t& key) override { return erase(key); }
-
-private:
-	sinsp* m_inspector;
-	std::unordered_map<int64_t, std::shared_ptr<sinsp_fdinfo>> m_table;
-	std::shared_ptr<sinsp_stats_v2> m_sinsp_stats_v2;
-
-	//
-	// Simple fd cache
-	//
-	int64_t m_last_accessed_fd;
-	std::shared_ptr<sinsp_fdinfo> m_last_accessed_fdinfo;
-	uint64_t m_tid;
-	std::shared_ptr<sinsp_fdinfo> m_nullptr_ret;  // needed for returning a reference
-
-private:
-	inline void lookup_device(sinsp_fdinfo* fdi, uint64_t fd);
-	const std::shared_ptr<sinsp_fdinfo>& find_ref(int64_t fd);
-	const std::shared_ptr<sinsp_fdinfo>& add_ref(int64_t fd, std::unique_ptr<sinsp_fdinfo> fdinfo);
 };

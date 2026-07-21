@@ -95,6 +95,14 @@ bool pman_check_support();
 int pman_open_probe(void);
 
 /**
+ * @brief Prepares the bpf skeleton object checking if
+ * it satisfies each events_prog_name feature requirements for each prog.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_prepare_progs_before_loading(void);
+
+/**
  * @brief Load into the kernel all the programs and maps
  * contained into the skeleton.
  *
@@ -129,20 +137,6 @@ int pman_attach_syscall_exit_dispatcher(void);
  * @return `0` on success, `errno` in case of error.
  */
 int pman_detach_syscall_exit_dispatcher(void);
-
-/**
- * @brief Attach only the syscall_enter_dispatcher
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_syscall_enter_dispatcher(void);
-
-/**
- * @brief Detach only the syscall_enter_dispatcher
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_syscall_enter_dispatcher(void);
 
 /**
  * @brief Attach only the sched_process_exit tracepoint
@@ -241,6 +235,76 @@ int pman_attach_signal_deliver(void);
  * @return `0` on success, `errno` in case of error.
  */
 int pman_detach_signal_deliver(void);
+
+/*
+ * @brief Attach only the connect TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_attach_connect_toctou_mitigation_progs(void);
+
+/**
+ * @brief Detach only the connect TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_detach_connect_toctou_mitigation_progs(void);
+
+/**
+ * @brief Attach only the creat TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_attach_creat_toctou_mitigation_progs(void);
+
+/**
+ * @brief Detach only the creat TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_detach_creat_toctou_mitigation_progs(void);
+
+/**
+ * @brief Attach only the open TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_attach_open_toctou_mitigation_progs(void);
+
+/**
+ * @brief Detach only the open TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_detach_open_toctou_mitigation_progs(void);
+
+/**
+ * @brief Attach only the openat TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_attach_openat_toctou_mitigation_progs(void);
+
+/**
+ * @brief Detach only the openat TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_detach_openat_toctou_mitigation_progs(void);
+
+/**
+ * @brief Attach only the openat2 TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_attach_openat2_toctou_mitigation_progs(void);
+
+/**
+ * @brief Detach only the openat2 TOCTOU mitigation programs.
+ *
+ * @return `0` on success, `errno` in case of error.
+ */
+int pman_detach_openat2_toctou_mitigation_progs(void);
 
 /////////////////////////////
 // MANAGE RINGBUFFERS
@@ -410,14 +474,8 @@ uint64_t pman_get_probe_schema_ver(void);
 int pman_fill_syscall_exit_extra_tail_table(void);
 
 /**
- * @brief The syscall dispatchers will look into these tables
- * to understand which programs they have to call. We have 2
- * different tables one for syscall enter events and the other
- * for syscall exit events:
- *
- * -> SYSCALL ENTER TAIL TABLE
- * syscall_enter_tail_table(syscall_id, enter_program_fd).
- * Returns the fd of the right bpf program to call.
+ * @brief The syscall exit dispatcher will look into this table
+ * to understand which programs it has to call:
  *
  * -> SYSCALL EXIT TAIL TABLE
  * syscall_exit_tail_table(syscall_id, exit_program_fd).
@@ -453,8 +511,9 @@ int pman_finalize_maps_after_loading(void);
  * @param syscall_id syscall system id.
  * @param interesting true if the syscall must be marked as interesting.
  *
+ * @return `0` on success, `errno` in case of error.
  */
-void pman_mark_single_64bit_syscall(int syscall_id, bool interesting);
+int pman_mark_single_64bit_syscall(int syscall_id, bool interesting);
 
 #ifdef __cplusplus
 }

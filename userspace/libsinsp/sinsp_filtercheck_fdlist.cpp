@@ -98,16 +98,14 @@ uint8_t *sinsp_filter_check_fdlist::extract_single(sinsp_evt *evt,
 
 	uint16_t etype = evt->get_type();
 
-	if(etype == PPME_SYSCALL_POLL_E || etype == PPME_SYSCALL_PPOLL_E) {
-		parinfo = evt->get_param(0);
-	} else if(etype == PPME_SYSCALL_POLL_X || etype == PPME_SYSCALL_PPOLL_X) {
+	if(etype == PPME_SYSCALL_POLL_X || etype == PPME_SYSCALL_PPOLL_X) {
 		parinfo = evt->get_param(1);
 	} else {
-		return NULL;
+		return nullptr;
 	}
 
 	uint32_t j = 0;
-	const char *payload = parinfo->m_val;
+	const char *payload = parinfo->data();
 	uint16_t nfds = *(uint16_t *)payload;
 	uint32_t pos = 2;
 	sinsp_threadinfo *tinfo = evt->get_thread_info();

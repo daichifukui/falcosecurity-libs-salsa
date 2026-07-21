@@ -29,11 +29,11 @@ else()
 	message(STATUS "Kernel version: ${UNAME_RESULT}")
 
 	# Check minimum kernel version
-	set(kmod_min_kver_map_x86_64 2.6)
+	set(kmod_min_kver_map_x86_64 3.10)
 	set(kmod_min_kver_map_aarch64 3.16)
-	set(kmod_min_kver_map_s390x 2.6)
+	set(kmod_min_kver_map_s390x 3.10)
 	set(kmod_min_kver_map_riscv64 5.0)
-	set(kmod_min_kver_map_ppc64le 2.6)
+	set(kmod_min_kver_map_ppc64le 3.10)
 	set(kmod_min_kver_map_loongarch64 5.10)
 
 	if(LINUX_KERNEL_VERSION VERSION_LESS ${kmod_min_kver_map_${TARGET_ARCH}})
@@ -107,7 +107,7 @@ configure_file(driver_config.h.in src/driver_config.h)
 #
 # Copy all the "configure" modules
 #
-file(GLOB configure_modules "${CMAKE_CURRENT_SOURCE_DIR}/configure/*")
+file(GLOB configure_modules CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/configure/*")
 foreach(subdir ${configure_modules})
 	if(IS_DIRECTORY "${subdir}")
 		file(RELATIVE_PATH CONFIGURE_MODULE "${CMAKE_CURRENT_SOURCE_DIR}/configure" "${subdir}")
@@ -158,6 +158,11 @@ set(DRIVER_SOURCES
 	ppm_consumer.h
 	capture_macro.h
 	socketcall_to_syscall.h
+	syscall_compat_loongarch64.h
+	syscall_compat_ppc64le.h
+	syscall_compat_riscv64.h
+	syscall_compat_s390x.h
+	syscall_compat_x86_64.h
 	syscall_ia32_64_map.c
 )
 

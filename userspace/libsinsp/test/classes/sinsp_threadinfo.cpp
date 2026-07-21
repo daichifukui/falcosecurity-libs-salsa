@@ -19,7 +19,9 @@ limitations under the License.
 #include <helpers/threads_helpers.h>
 
 TEST(sinsp_threadinfo, get_main_thread) {
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	const sinsp inspector;
+	const auto& threadinfo_factory = inspector.get_threadinfo_factory();
+	const auto tinfo = threadinfo_factory.create_shared();
 	tinfo->m_tid = 23;
 	tinfo->m_pid = 23;
 
@@ -39,7 +41,7 @@ TEST(sinsp_threadinfo, get_main_thread) {
 	tinfo->m_tginfo = tginfo;
 	ASSERT_EQ(tinfo->get_main_thread(), nullptr);
 
-	auto main_tinfo = std::make_shared<sinsp_threadinfo>();
+	const auto main_tinfo = threadinfo_factory.create_shared();
 	main_tinfo->m_tid = 23;
 	main_tinfo->m_pid = 23;
 
@@ -53,7 +55,9 @@ TEST(sinsp_threadinfo, get_main_thread) {
 }
 
 TEST(sinsp_threadinfo, get_num_threads) {
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	const sinsp inspector;
+	const auto& threadinfo_factory = inspector.get_threadinfo_factory();
+	const auto tinfo = threadinfo_factory.create_shared();
 	tinfo->m_tid = 25;
 	tinfo->m_pid = 23;
 
@@ -67,7 +71,7 @@ TEST(sinsp_threadinfo, get_num_threads) {
 	ASSERT_EQ(tinfo->get_num_threads(), 1);
 	ASSERT_EQ(tinfo->get_num_not_leader_threads(), 1);
 
-	auto main_tinfo = std::make_shared<sinsp_threadinfo>();
+	const auto main_tinfo = threadinfo_factory.create_shared();
 	main_tinfo->m_tid = 23;
 	main_tinfo->m_pid = 23;
 
@@ -87,7 +91,9 @@ TEST(sinsp_threadinfo, get_num_threads) {
 TEST_F(sinsp_with_test_input, THRD_INFO_assign_children_to_reaper) {
 	DEFAULT_TREE
 
-	auto p3_t1_tinfo = m_inspector.get_thread_ref(p3_t1_tid, false).get();
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
+	auto p3_t1_tinfo = thread_manager->find_thread(p3_t1_tid, true).get();
 	ASSERT_NE(p3_t1_tinfo, nullptr);
 
 	/* The reaper cannot be the current process */
@@ -97,7 +103,7 @@ TEST_F(sinsp_with_test_input, THRD_INFO_assign_children_to_reaper) {
 	ASSERT_THREAD_CHILDREN(p3_t1_tid, 2, 2, p4_t1_tid, p4_t2_tid);
 	ASSERT_THREAD_CHILDREN(p1_t1_tid, 0, 0);
 
-	auto p1_t1_tinfo = m_inspector.get_thread_ref(p1_t1_tid, false).get();
+	auto p1_t1_tinfo = thread_manager->find_thread(p1_t1_tid, true).get();
 	ASSERT_NE(p1_t1_tinfo, nullptr);
 	p3_t1_tinfo->assign_children_to_reaper(p1_t1_tinfo);
 
@@ -120,7 +126,7 @@ TEST_F(sinsp_with_test_input, THRD_INFO_assign_children_to_reaper) {
 TEST_F(sinsp_with_test_input, THRD_INFO_assign_children_to_a_nullptr) {
 	DEFAULT_TREE
 
-	auto p2_t1_tinfo = m_inspector.get_thread_ref(p2_t1_tid, false).get();
+	auto p2_t1_tinfo = m_inspector.m_thread_manager->find_thread(p2_t1_tid, true).get();
 	ASSERT_NE(p2_t1_tinfo, nullptr);
 	/* This call should change the parent of all children of p2_t1 to `0` */
 	p2_t1_tinfo->assign_children_to_reaper(nullptr);
@@ -130,7 +136,8 @@ TEST_F(sinsp_with_test_input, THRD_INFO_assign_children_to_a_nullptr) {
 }
 
 TEST(sinsp_threadinfo, set_exepath) {
-	auto tinfo = std::make_shared<sinsp_threadinfo>();
+	const sinsp inspector;
+	const auto tinfo = inspector.get_threadinfo_factory().create_shared();
 
 	{
 		// Nothing changes

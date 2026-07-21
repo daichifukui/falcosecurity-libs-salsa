@@ -16,6 +16,8 @@ limitations under the License.
 
 */
 
+#include <cinttypes>
+
 #include "sinsp_with_test_input.h"
 
 sinsp_with_test_input::sinsp_with_test_input() {
@@ -41,19 +43,6 @@ void sinsp_with_test_input::open_inspector(sinsp_mode_t mode) {
 	m_inspector.open_test_input(&m_test_data, mode);
 }
 
-scap_evt* sinsp_with_test_input::_add_event(uint64_t ts,
-                                            uint64_t tid,
-                                            ppm_event_code event_type,
-                                            uint32_t n,
-                                            ...) {
-	va_list args;
-	va_start(args, n);
-	scap_evt* ret = add_event_v(ts, tid, event_type, n, args);
-	va_end(args);
-
-	return ret;
-}
-
 sinsp_evt* sinsp_with_test_input::advance_ts_get_event(uint64_t ts) {
 	for(sinsp_evt* evt = next_event(); evt != nullptr; evt = next_event()) {
 		if(evt->get_ts() == ts) {
@@ -64,7 +53,35 @@ sinsp_evt* sinsp_with_test_input::advance_ts_get_event(uint64_t ts) {
 	return nullptr;
 }
 
-// adds an event and advances the inspector to the new timestamp
+scap_evt* sinsp_with_test_input::_add_event(uint64_t ts,
+                                            uint64_t tid,
+                                            ppm_event_code event_type,
+                                            uint32_t n,
+                                            ...) {
+	va_list args;
+	va_start(args, n);
+	scap_evt* ret = add_event_v(ts, tid, event_type, nullptr, n, args);
+	va_end(args);
+
+	return ret;
+}
+
+scap_evt* sinsp_with_test_input::_add_event_with_empty_params(
+        uint64_t ts,
+        uint64_t tid,
+        ppm_event_code event_type,
+        const scap_empty_params_set* empty_params_set,
+        uint32_t n,
+        ...) {
+	va_list args;
+	va_start(args, n);
+	scap_evt* ret = add_event_v(ts, tid, event_type, empty_params_set, n, args);
+	va_end(args);
+
+	return ret;
+}
+
+// Adds an event and advances the inspector to the new timestamp.
 sinsp_evt* sinsp_with_test_input::_add_event_advance_ts(uint64_t ts,
                                                         uint64_t tid,
                                                         ppm_event_code event_type,
@@ -72,18 +89,65 @@ sinsp_evt* sinsp_with_test_input::_add_event_advance_ts(uint64_t ts,
                                                         ...) {
 	va_list args;
 	va_start(args, n);
-	sinsp_evt* ret = add_event_advance_ts_v(ts, tid, event_type, n, args);
+	sinsp_evt* ret = add_event_advance_ts_v(ts, tid, event_type, nullptr, n, args);
 	va_end(args);
 
 	return ret;
 }
 
-sinsp_evt* sinsp_with_test_input::add_event_advance_ts_v(uint64_t ts,
-                                                         uint64_t tid,
-                                                         ppm_event_code event_type,
-                                                         uint32_t n,
-                                                         va_list args) {
-	add_event_v(ts, tid, event_type, n, args);
+// Adds an event and advances the inspector to the new timestamp. Expect the event to be filtered
+// out.
+void sinsp_with_test_input::_add_filtered_event_advance_ts(uint64_t ts,
+                                                           uint64_t tid,
+                                                           ppm_event_code event_type,
+                                                           uint32_t n,
+                                                           ...) {
+	va_list args;
+	va_start(args, n);
+	add_filtered_event_advance_ts_v(ts, tid, event_type, nullptr, n, args);
+	va_end(args);
+}
+
+void sinsp_with_test_input::add_filtered_event_advance_ts_v(
+        uint64_t ts,
+        uint64_t tid,
+        ppm_event_code event_type,
+        const scap_empty_params_set* empty_params_set,
+        uint32_t n,
+        va_list args) {
+	add_event_v(ts, tid, event_type, empty_params_set, n, args);
+	sinsp_evt* evt = advance_ts_get_event(ts);
+	if(evt != nullptr) {
+		throw std::runtime_error("Found event while expecting it to be filtered out (event type: " +
+		                         std::to_string(evt->get_type()) +
+		                         ", params_num: " + std::to_string(evt->get_num_params()) + ")");
+	}
+}
+
+// Adds an event and advances the inspector to the new timestamp.
+sinsp_evt* sinsp_with_test_input::_add_event_advance_ts_with_empty_params(
+        uint64_t ts,
+        uint64_t tid,
+        ppm_event_code event_type,
+        const scap_empty_params_set* empty_params_set,
+        uint32_t n,
+        ...) {
+	va_list args;
+	va_start(args, n);
+	sinsp_evt* ret = add_event_advance_ts_v(ts, tid, event_type, empty_params_set, n, args);
+	va_end(args);
+
+	return ret;
+}
+
+sinsp_evt* sinsp_with_test_input::add_event_advance_ts_v(
+        uint64_t ts,
+        uint64_t tid,
+        ppm_event_code event_type,
+        const scap_empty_params_set* empty_params_set,
+        uint32_t n,
+        va_list args) {
+	add_event_v(ts, tid, event_type, empty_params_set, n, args);
 	sinsp_evt* evt = advance_ts_get_event(ts);
 	if(evt != nullptr) {
 		return evt;
@@ -98,6 +162,7 @@ sinsp_evt* sinsp_with_test_input::add_event_advance_ts_v(uint64_t ts,
 scap_evt* sinsp_with_test_input::create_event_v(uint64_t ts,
                                                 uint64_t tid,
                                                 ppm_event_code event_type,
+                                                const scap_empty_params_set* empty_params_set,
                                                 uint32_t n,
                                                 va_list args) {
 	struct scap_sized_buffer event_buf = {NULL, 0};
@@ -106,7 +171,13 @@ scap_evt* sinsp_with_test_input::create_event_v(uint64_t ts,
 	va_list args2;
 	va_copy(args2, args);
 
-	int32_t ret = scap_event_encode_params_v(event_buf, &event_size, error, event_type, n, args);
+	int32_t ret = scap_event_encode_params_v(event_buf,
+	                                         &event_size,
+	                                         error,
+	                                         event_type,
+	                                         empty_params_set,
+	                                         n,
+	                                         args);
 
 	if(ret != SCAP_INPUT_TOO_SMALL) {
 		va_end(args2);
@@ -121,7 +192,13 @@ scap_evt* sinsp_with_test_input::create_event_v(uint64_t ts,
 		return nullptr;
 	}
 
-	ret = scap_event_encode_params_v(event_buf, &event_size, error, event_type, n, args2);
+	ret = scap_event_encode_params_v(event_buf,
+	                                 &event_size,
+	                                 error,
+	                                 event_type,
+	                                 empty_params_set,
+	                                 n,
+	                                 args2);
 
 	if(ret != SCAP_SUCCESS) {
 		free(event_buf.buf);
@@ -141,6 +218,7 @@ scap_evt* sinsp_with_test_input::create_event_v(uint64_t ts,
 scap_evt* sinsp_with_test_input::add_event_v(uint64_t ts,
                                              uint64_t tid,
                                              ppm_event_code event_type,
+                                             const scap_empty_params_set* empty_params_set,
                                              uint32_t n,
                                              va_list args) {
 	if(ts < m_last_recorded_timestamp) {
@@ -149,7 +227,7 @@ scap_evt* sinsp_with_test_input::add_event_v(uint64_t ts,
 		        "timestamps");
 	}
 
-	scap_evt* event = create_event_v(ts, tid, event_type, n, args);
+	scap_evt* event = create_event_v(ts, tid, event_type, empty_params_set, n, args);
 	if(event == nullptr) {
 		std::stringstream ss;
 		ss << "cannot create event type: " << event_type << ", ts: " << ts << ", tid: " << tid
@@ -173,7 +251,7 @@ scap_evt* sinsp_with_test_input::add_async_event(uint64_t ts,
                                                  ...) {
 	va_list args;
 	va_start(args, n);
-	scap_evt* ret = add_async_event_v(ts, tid, event_type, n, args);
+	scap_evt* ret = add_async_event_v(ts, tid, event_type, nullptr, n, args);
 	va_end(args);
 
 	return ret;
@@ -182,9 +260,10 @@ scap_evt* sinsp_with_test_input::add_async_event(uint64_t ts,
 scap_evt* sinsp_with_test_input::add_async_event_v(uint64_t ts,
                                                    uint64_t tid,
                                                    ppm_event_code event_type,
+                                                   const scap_empty_params_set* empty_params_set,
                                                    uint32_t n,
                                                    va_list args) {
-	scap_evt* scap_event = create_event_v(ts, tid, event_type, n, args);
+	scap_evt* scap_event = create_event_v(ts, tid, event_type, empty_params_set, n, args);
 	m_async_events.push_back(scap_event);
 
 	auto event = std::make_unique<sinsp_evt>();
@@ -234,7 +313,7 @@ sinsp_evt* sinsp_with_test_input::generate_clone_x_event(int64_t retval,
 	return add_event_advance_ts(increasing_ts(),
 	                            tid,
 	                            event_type,
-	                            20,
+	                            21,
 	                            retval,
 	                            name.c_str(),
 	                            empty_bytebuf,
@@ -254,7 +333,8 @@ sinsp_evt* sinsp_with_test_input::generate_clone_x_event(int64_t retval,
 	                            not_relevant_32,
 	                            not_relevant_32,
 	                            vtid,
-	                            vpid);
+	                            vpid,
+	                            not_relevant_64);
 }
 
 sinsp_evt* sinsp_with_test_input::generate_execve_enter_and_exit_event(
@@ -280,13 +360,12 @@ sinsp_evt* sinsp_with_test_input::generate_execve_enter_and_exit_event(
 		cgroup_byte_buf = scap_const_sized_buffer{cgroupsv.data(), cgroupsv.size()};
 	}
 
-	add_event_advance_ts(increasing_ts(), old_tid, PPME_SYSCALL_EXECVE_19_E, 1, pathname.c_str());
 	// we have an `old_tid` and a `new_tid` because if a secondary thread calls the execve
 	// the thread leader will take control so the `tid` between enter and exit event will change
 	return add_event_advance_ts(increasing_ts(),
 	                            new_tid,
 	                            PPME_SYSCALL_EXECVE_19_X,
-	                            29,
+	                            31,
 	                            retval,
 	                            pathname.c_str(),
 	                            empty_bytebuf,
@@ -315,7 +394,165 @@ sinsp_evt* sinsp_with_test_input::generate_execve_enter_and_exit_event(
 	                            not_relevant_64,
 	                            not_relevant_32,
 	                            resolved_kernel_path.c_str(),
-	                            pgid);
+	                            pgid,
+	                            not_relevant_32,
+	                            pathname.c_str());
+}
+
+sinsp_evt* sinsp_with_test_input::generate_execveat_enter_and_exit_event(
+        int64_t retval,
+        int64_t old_tid,
+        int64_t new_tid,
+        int64_t pid,
+        int64_t ppid,
+        const std::string& pathname,
+        const std::string& comm,
+        const std::string& resolved_kernel_path,
+        const std::vector<std::string>& cgroup_vec,
+        int64_t pgid) {
+	// Scaffolding needed to call the PPME_SYSCALL_EXECVEAT_X
+	uint64_t not_relevant_64 = 0;
+	uint32_t not_relevant_32 = 0;
+	scap_const_sized_buffer empty_bytebuf = {/*.buf =*/nullptr, /*.size =*/0};
+	scap_const_sized_buffer cgroup_byte_buf = empty_bytebuf;
+	std::string cgroupsv = test_utils::to_null_delimited(cgroup_vec);
+
+	// If the cgroup vector is not empty overwrite it
+	if(!cgroup_vec.empty()) {
+		cgroup_byte_buf = scap_const_sized_buffer{cgroupsv.data(), cgroupsv.size()};
+	}
+
+	int64_t dirfd = 3;
+	add_filtered_event_advance_ts(increasing_ts(),
+	                              old_tid,
+	                              PPME_SYSCALL_EXECVEAT_E,
+	                              3,
+	                              dirfd,
+	                              pathname.c_str(),
+	                              0);
+	// we have an `old_tid` and a `new_tid` because if a secondary thread calls the execve
+	// the thread leader will take control so the `tid` between enter and exit event will change
+	return add_event_advance_ts(increasing_ts(),
+	                            new_tid,
+	                            PPME_SYSCALL_EXECVEAT_X,
+	                            30,
+	                            retval,
+	                            pathname.c_str(),
+	                            empty_bytebuf,
+	                            new_tid,
+	                            pid,
+	                            ppid,
+	                            "",
+	                            not_relevant_64,
+	                            not_relevant_64,
+	                            not_relevant_64,
+	                            not_relevant_32,
+	                            not_relevant_32,
+	                            not_relevant_32,
+	                            comm.c_str(),
+	                            cgroup_byte_buf,
+	                            empty_bytebuf,
+	                            not_relevant_32,
+	                            not_relevant_64,
+	                            not_relevant_32,
+	                            not_relevant_32,
+	                            not_relevant_64,
+	                            not_relevant_64,
+	                            not_relevant_64,
+	                            not_relevant_64,
+	                            not_relevant_64,
+	                            not_relevant_64,
+	                            not_relevant_32,
+	                            resolved_kernel_path.c_str(),
+	                            pgid,
+	                            not_relevant_32);
+}
+
+sinsp_evt* sinsp_with_test_input::generate_execve_exit_event_with_default_params(
+        const int64_t pid,
+        const std::string& file_to_run,
+        const std::string& comm) {
+	return add_event_advance_ts(increasing_ts(),
+	                            pid,
+	                            PPME_SYSCALL_EXECVE_19_X,
+	                            31,
+	                            (int64_t)0,                          /* res */
+	                            file_to_run.c_str(),                 /* exe */
+	                            scap_const_sized_buffer{nullptr, 0}, /* args */
+	                            (uint64_t)pid,                       /* tid */
+	                            (uint64_t)pid,                       /* pid */
+	                            (uint64_t)pid,                       /* ptid */
+	                            "",                                  /* cwd */
+	                            (uint64_t)0,                         /* fdlimit */
+	                            (uint64_t)0,                         /* pgft_maj */
+	                            (uint64_t)0,                         /* pgft_min */
+	                            0,                                   /* vm_size */
+	                            0,                                   /* vm_rss */
+	                            0,                                   /* vm_swap */
+	                            comm.c_str(),                        /* comm */
+	                            scap_const_sized_buffer{nullptr, 0}, /* cgroups */
+	                            scap_const_sized_buffer{nullptr, 0}, /* env */
+	                            0,                                   /* tty */
+	                            (uint64_t)0,                         /* vpgid */
+	                            0,                                   /* loginuid */
+	                            0,                                   /* flags */
+	                            (uint64_t)0,                         /* cap_inheritable */
+	                            (uint64_t)0,                         /* cap_permitted */
+	                            (uint64_t)0,                         /* cap_effective */
+	                            (uint64_t)0,                         /* exe_ino */
+	                            (uint64_t)0,                         /* exe_ino_ctime */
+	                            (uint64_t)0,                         /* exe_ino_mtime */
+	                            (uint32_t)0,                         /* uid */
+	                            "",                                  /* trusted_exepath */
+	                            (uint64_t)0,                         /* pgid */
+	                            (uint32_t)0,                         /* gid */
+	                            file_to_run.c_str()                  /* filename */
+	);
+}
+
+sinsp_evt* sinsp_with_test_input::generate_execve_exit_event_with_empty_params(
+        const int64_t pid,
+        const std::string& file_to_run,
+        const std::string& comm) {
+	SCAP_EMPTY_PARAMS_SET(empty_params_set, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29);
+	return add_event_advance_ts_with_empty_params(
+	        increasing_ts(),
+	        1,
+	        PPME_SYSCALL_EXECVE_19_X,
+	        &empty_params_set,
+	        31,
+	        (int64_t)0,                             /* res */
+	        file_to_run.c_str(),                    /* exe */
+	        scap_const_sized_buffer{nullptr, 0},    /* args */
+	        (uint64_t)pid,                          /* tid */
+	        (uint64_t)pid,                          /* pid */
+	        (uint64_t)pid,                          /* ptid */
+	        "",                                     /* cwd */
+	        (uint64_t)0,                            /* fdlimit */
+	        (uint64_t)0,                            /* pgft_maj */
+	        (uint64_t)0,                            /* pgft_min */
+	        0,                                      /* vm_size */
+	        0,                                      /* vm_rss */
+	        0,                                      /* vm_swap */
+	        comm.c_str(),                           /* comm */
+	        empty_value<scap_const_sized_buffer>(), /* cgroups */
+	        empty_value<scap_const_sized_buffer>(), /* env */
+	        0,                                      /* tty */
+	        (uint64_t)0,                            /* vpgid */
+	        empty_value<uint32_t>(),                /* loginuid */
+	        empty_value<uint32_t>(),                /* flags */
+	        empty_value<uint64_t>(),                /* cap_inheritable */
+	        empty_value<uint64_t>(),                /* cap_permitted */
+	        empty_value<uint64_t>(),                /* cap_effective */
+	        empty_value<uint64_t>(),                /* exe_ino */
+	        empty_value<uint64_t>(),                /* exe_ino_ctime */
+	        empty_value<uint64_t>(),                /* exe_ino_mtime */
+	        empty_value<uint32_t>(),                /* uid */
+	        empty_value<char*>(),                   /* trusted_exepath */
+	        empty_value<int64_t>(),                 /* pgid */
+	        empty_value<uint32_t>(),                /* gid */
+	        file_to_run.c_str()                     /* filename */
+	);
 }
 
 void sinsp_with_test_input::remove_thread(int64_t tid_to_remove, int64_t reaper_tid) {
@@ -343,9 +580,9 @@ sinsp_evt* sinsp_with_test_input::generate_proc_exit_event(int64_t tid_to_remove
 }
 
 sinsp_evt* sinsp_with_test_input::generate_random_event(int64_t tid_caller) {
-	// Generate a random failed event. Useful when we want to trigger some actions on an event
-	// and we don't care about the event chosen.
-	return add_event_advance_ts(increasing_ts(), tid_caller, PPME_SYSCALL_GETCWD_E, 0);
+	// Generate a random event. Useful when we want to trigger some actions on an event, and we
+	// don't care about the event chosen.
+	return add_event_advance_ts(increasing_ts(), tid_caller, PPME_SOCKET_GETSOCKNAME_X, 0);
 }
 
 sinsp_evt* sinsp_with_test_input::generate_getcwd_failed_entry_event(int64_t tid_caller) {
@@ -373,17 +610,8 @@ sinsp_evt* sinsp_with_test_input::generate_open_x_event(sinsp_test_input::open_p
 	                            params.ino);
 }
 
-sinsp_evt* sinsp_with_test_input::generate_socket_events(sinsp_test_input::socket_params params,
-                                                         int64_t tid_caller) {
-	// todo!: remove it when we will disable enter events by default. At the moment we want to test
-	// the use case in which we generate both the enter event and the exit one.
-	add_event_advance_ts(increasing_ts(),
-	                     tid_caller,
-	                     PPME_SOCKET_SOCKET_E,
-	                     3,
-	                     params.domain,
-	                     params.type,
-	                     params.proto);
+sinsp_evt* sinsp_with_test_input::generate_socket_exit_event(sinsp_test_input::socket_params params,
+                                                             int64_t tid_caller) {
 	return add_event_advance_ts(increasing_ts(),
 	                            tid_caller,
 	                            PPME_SOCKET_SOCKET_X,
@@ -393,6 +621,54 @@ sinsp_evt* sinsp_with_test_input::generate_socket_events(sinsp_test_input::socke
 	                            params.type,
 	                            params.proto);
 }
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+sinsp_evt* sinsp_with_test_input::generate_connect_exit_event(
+        const sinsp_test_input::connect_params& params,
+        const int64_t tid_caller) {
+	std::vector<uint8_t> server_sockaddr;
+	std::vector<uint8_t> socktuple;
+	switch(params.family) {
+	case AF_INET: {
+		sockaddr_in client =
+		        test_utils::fill_sockaddr_in(params.client_in_port, params.client_in_addr_string);
+		sockaddr_in server =
+		        test_utils::fill_sockaddr_in(params.server_in_port, params.server_in_addr_string);
+		server_sockaddr = test_utils::pack_sockaddr(reinterpret_cast<sockaddr*>(&server));
+		socktuple = test_utils::pack_socktuple(reinterpret_cast<sockaddr*>(&client),
+		                                       reinterpret_cast<sockaddr*>(&server));
+		break;
+	}
+	case AF_INET6: {
+		sockaddr_in6 client = test_utils::fill_sockaddr_in6(params.client_in6_port,
+		                                                    params.client_in6_addr_string);
+		sockaddr_in6 server = test_utils::fill_sockaddr_in6(params.server_in6_port,
+		                                                    params.server_in6_addr_string);
+		server_sockaddr = test_utils::pack_sockaddr(reinterpret_cast<sockaddr*>(&server));
+		socktuple = test_utils::pack_socktuple(reinterpret_cast<sockaddr*>(&client),
+		                                       reinterpret_cast<sockaddr*>(&server));
+		break;
+	}
+	case AF_UNIX: {
+		sockaddr_un server = test_utils::fill_sockaddr_un(params.un_path);
+		server_sockaddr = test_utils::pack_sockaddr(reinterpret_cast<sockaddr*>(&server));
+		socktuple = test_utils::pack_unix_socktuple(0x9c758d0f, 0x9c758d0a, params.un_path);
+		break;
+	}
+	default:
+		throw sinsp_exception("Unsupported socket family " + std::to_string(params.family));
+	}
+
+	return add_event_advance_ts(
+	        increasing_ts(),
+	        tid_caller,
+	        PPME_SOCKET_CONNECT_X,
+	        4,
+	        (int64_t)0,
+	        scap_const_sized_buffer{socktuple.data(), socktuple.size()},
+	        params.fd,
+	        scap_const_sized_buffer{server_sockaddr.data(), server_sockaddr.size()});
+}
+#endif
 
 //=============================== PROCESS GENERATION ===========================
 
@@ -411,7 +687,7 @@ void sinsp_with_test_input::add_thread(const scap_threadinfo& tinfo,
 }
 
 void sinsp_with_test_input::set_threadinfo_last_access_time(int64_t tid, uint64_t access_time_ns) {
-	auto tinfo = m_inspector.get_thread_ref(tid, false).get();
+	auto tinfo = m_inspector.m_thread_manager->find_thread(tid, true).get();
 	if(tinfo != nullptr) {
 		tinfo->m_lastaccess_ts = access_time_ns;
 	} else {
@@ -530,6 +806,7 @@ scap_threadinfo sinsp_with_test_input::create_threadinfo(uint64_t tid,
 
 void sinsp_with_test_input::add_default_init_thread() {
 	std::vector<std::string> env = {"TEST_ENV_PARENT_LINEAGE=secret", "HOME=/home/user/parent"};
+	std::vector<std::string> args = {"context", "ls", "--format", "{{json .}}"};
 	scap_threadinfo tinfo = create_threadinfo(1,
 	                                          1,
 	                                          0,
@@ -542,7 +819,7 @@ void sinsp_with_test_input::add_default_init_thread() {
 	                                          increasing_ts(),
 	                                          0,
 	                                          0,
-	                                          {},
+	                                          args,
 	                                          0,
 	                                          env,
 	                                          "/root/");
@@ -667,6 +944,50 @@ std::string sinsp_with_test_input::get_field_as_string(sinsp_evt* evt,
 	return result;
 }
 
+extract_offset_t sinsp_with_test_input::get_value_offsets(sinsp_evt* evt,
+                                                          std::string_view field_name,
+                                                          filter_check_list& flist,
+                                                          size_t val_idx) {
+	if(evt == nullptr) {
+		throw sinsp_exception("The event class is NULL");
+	}
+
+	std::unique_ptr<sinsp_filter_check> chk(
+	        flist.new_filter_check_from_fldname(field_name, &m_inspector, false));
+	if(chk == nullptr) {
+		throw sinsp_exception("The field " + std::string(field_name) + " is not a valid field.");
+	}
+	// we created a filter check starting from the field name so if we arrive here we will find it
+	// for sure
+	chk->parse_field_name(field_name, true, false);
+	std::vector<extract_value_t> values;
+	std::vector<extract_offset_t> offsets;
+	chk->extract_with_offsets(evt, values, offsets);
+	if(offsets.size() == 0) {
+		throw sinsp_exception("Unable to extract offsets for " + std::string(field_name));
+	}
+	if(val_idx >= values.size()) {
+		throw sinsp_exception("Offset index " + std::to_string(val_idx) + " out of range for " +
+		                      std::string(field_name));
+	}
+
+	return offsets.at(val_idx);
+}
+
+uint32_t sinsp_with_test_input::get_value_offset_start(sinsp_evt* evt,
+                                                       std::string_view field_name,
+                                                       filter_check_list& flist,
+                                                       size_t val_idx) {
+	return get_value_offsets(evt, field_name, flist, val_idx).start;
+}
+
+uint32_t sinsp_with_test_input::get_value_offset_length(sinsp_evt* evt,
+                                                        std::string_view field_name,
+                                                        filter_check_list& flist,
+                                                        size_t val_idx) {
+	return get_value_offsets(evt, field_name, flist, val_idx).length;
+}
+
 bool sinsp_with_test_input::eval_filter(sinsp_evt* evt,
                                         std::string_view filter_str,
                                         std::shared_ptr<sinsp_filter_cache_factory> cachef) {
@@ -711,7 +1032,10 @@ bool sinsp_with_test_input::filter_compiles(std::string_view filter_str, filter_
 
 sinsp_evt* sinsp_with_test_input::next_event() {
 	sinsp_evt* evt;
-	auto result = m_inspector.next(&evt);
+	int32_t result;
+	// Skip all filtered-out events.
+	while((result = m_inspector.next(&evt)) == SCAP_FILTERED_EVENT) {
+	}
 	return result == SCAP_SUCCESS ? evt : nullptr;
 }
 

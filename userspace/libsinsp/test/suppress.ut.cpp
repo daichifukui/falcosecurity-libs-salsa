@@ -22,41 +22,6 @@ limitations under the License.
 #include <sinsp_with_test_input.h>
 #include <test_utils.h>
 
-#define generate_execve_x(pid, file_to_run, comm)                                   \
-	add_event_advance_ts(increasing_ts(),                                           \
-	                     pid,                                                       \
-	                     PPME_SYSCALL_EXECVE_19_X,                                  \
-	                     29,                                                        \
-	                     (int64_t)0,                          /* res */             \
-	                     file_to_run,                         /* exe */             \
-	                     scap_const_sized_buffer{nullptr, 0}, /* args */            \
-	                     (uint64_t)pid,                       /* tid */             \
-	                     (uint64_t)pid,                       /* pid */             \
-	                     (uint64_t)pid,                       /* ptid */            \
-	                     "",                                  /* cwd */             \
-	                     (uint64_t)0,                         /* fdlimit */         \
-	                     (uint64_t)0,                         /* pgft_maj */        \
-	                     (uint64_t)0,                         /* pgft_min */        \
-	                     0,                                   /* vm_size */         \
-	                     0,                                   /* vm_rss */          \
-	                     0,                                   /* vm_swap */         \
-	                     comm,                                /* comm */            \
-	                     scap_const_sized_buffer{nullptr, 0}, /* cgroups */         \
-	                     scap_const_sized_buffer{nullptr, 0}, /* env */             \
-	                     0,                                   /* tty */             \
-	                     (uint64_t)0,                         /* vpgid */           \
-	                     0,                                   /* loginuid */        \
-	                     0,                                   /* flags */           \
-	                     (uint64_t)0,                         /* cap_inheritable */ \
-	                     (uint64_t)0,                         /* cap_permitted */   \
-	                     (uint64_t)0,                         /* cap_effective */   \
-	                     (uint64_t)0,                         /* exe_ino */         \
-	                     (uint64_t)0,                         /* exe_ino_ctime */   \
-	                     (uint64_t)0,                         /* exe_ino_mtime */   \
-	                     (uint32_t)0,                         /* uid */             \
-	                     "",                                  /* trusted_exepath */ \
-	                     (uint64_t)0)                         /* pgid */
-
 TEST_F(sinsp_with_test_input, suppress_comm) {
 	//
 	// init (pid 1)
@@ -75,20 +40,28 @@ TEST_F(sinsp_with_test_input, suppress_comm) {
 
 	const char* file_to_run = "/bin/sh";
 
-	add_event_advance_ts(increasing_ts(), pid, PPME_SYSCALL_EXECVE_19_E, 1, file_to_run);
-
 	// Whenever we try to add an event to sinsp_with_test_input, if
 	// the event is suppressed we get an exception.
-	EXPECT_ANY_THROW(generate_execve_x(pid, file_to_run, "sh"));
+	EXPECT_ANY_THROW(generate_execve_exit_event_with_default_params(pid, file_to_run, "sh"));
 
-	EXPECT_NE(m_inspector.get_thread_ref(pid), nullptr);
+	const auto& thread_manager = m_inspector.m_thread_manager;
 
-	add_event_advance_ts(increasing_ts(), pid, PPME_PROCEXIT_1_E, 0);
+	EXPECT_NE(thread_manager->find_thread(pid, true), nullptr);
+
+	add_event_advance_ts(increasing_ts(),
+	                     pid,
+	                     PPME_PROCEXIT_1_E,
+	                     5,
+	                     (int64_t)0,   // status
+	                     (int64_t)0,   // ret
+	                     (uint8_t)0,   // sig
+	                     (uint8_t)0,   // core
+	                     (int64_t)0);  // reaper_tid
 
 	// dummy event to actually delete the thread from the threadtable.
-	add_event_advance_ts(increasing_ts(), INIT_TID, PPME_SYSCALL_RENAME_E, 0);
+	add_event_advance_ts(increasing_ts(), INIT_TID, PPME_SOCKET_GETSOCKNAME_X, 0);
 
-	EXPECT_EQ(m_inspector.get_thread_ref(pid), nullptr);
+	EXPECT_EQ(thread_manager->find_thread(pid, true), nullptr);
 
 	scap_stats st;
 	m_inspector.get_capture_stats(&st);
@@ -117,31 +90,35 @@ TEST_F(sinsp_with_test_input, suppress_comm_execve) {
 	uint64_t pid = 17;
 	generate_clone_x_event(pid, INIT_TID, INIT_TID, INIT_TID);
 
-	const char* file_to_run = "/bin/sh";
-	add_event_advance_ts(increasing_ts(), pid, PPME_SYSCALL_EXECVE_19_E, 1, file_to_run);
-
 	// Whenever we try to add an event to sinsp_with_test_input, if
 	// the event is suppressed we get an exception.
-	EXPECT_ANY_THROW(generate_execve_x(pid, file_to_run, "sh"));
+	const char* file_to_run = "/bin/sh";
+	EXPECT_ANY_THROW(generate_execve_exit_event_with_default_params(pid, file_to_run, "sh"));
 
-	EXPECT_ANY_THROW(add_event_advance_ts(increasing_ts(),
-	                                      pid,
-	                                      PPME_SYSCALL_EXECVE_19_E,
-	                                      1,
-	                                      "/bin/test-exe"));
-	EXPECT_ANY_THROW(generate_execve_x(pid, "/bin/test-exe", "test-exe"));
+	EXPECT_ANY_THROW(
+	        generate_execve_exit_event_with_default_params(pid, "/bin/test-exe", "test-exe"));
 
-	EXPECT_NE(m_inspector.get_thread_ref(pid), nullptr);
+	const auto& thread_manager = m_inspector.m_thread_manager;
 
-	add_event_advance_ts(increasing_ts(), pid, PPME_PROCEXIT_1_E, 0);
+	EXPECT_NE(thread_manager->find_thread(pid, true), nullptr);
+
+	add_event_advance_ts(increasing_ts(),
+	                     pid,
+	                     PPME_PROCEXIT_1_E,
+	                     5,
+	                     (int64_t)0,   // status
+	                     (int64_t)0,   // ret
+	                     (uint8_t)0,   // sig
+	                     (uint8_t)0,   // core
+	                     (int64_t)0);  // reaper_tid
 
 	// dummy event to actually delete the thread from the threadtable.
-	add_event_advance_ts(increasing_ts(), INIT_TID, PPME_SYSCALL_RENAME_E, 0);
+	add_event_advance_ts(increasing_ts(), INIT_TID, PPME_SOCKET_GETSOCKNAME_X, 0);
 
-	EXPECT_EQ(m_inspector.get_thread_ref(pid), nullptr);
+	EXPECT_EQ(thread_manager->find_thread(pid, true), nullptr);
 
 	scap_stats st;
 	m_inspector.get_capture_stats(&st);
-	EXPECT_EQ(st.n_suppressed, 3);
+	EXPECT_EQ(st.n_suppressed, 2);
 	EXPECT_EQ(st.n_tids_suppressed, 0);
 }

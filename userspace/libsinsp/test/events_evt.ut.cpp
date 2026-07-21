@@ -32,7 +32,6 @@ TEST_F(sinsp_with_test_input, event_category) {
 	int64_t fd = 4, mountfd = 5, test_errno = 0;
 
 	/* Check that `EC_SYSCALL` category is not considered */
-	add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_OPEN_BY_HANDLE_AT_E, 0);
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
 	                           PPME_SYSCALL_OPEN_BY_HANDLE_AT_X,
@@ -45,22 +44,23 @@ TEST_F(sinsp_with_test_input, event_category) {
 	ASSERT_EQ(get_field_as_string(evt, "evt.category"), "file");
 	ASSERT_EQ(get_field_as_string(evt, "evt.source"), syscall_source_name);
 	ASSERT_EQ(get_field_as_string(evt, "evt.is_async"), "false");
-	ASSERT_EQ(get_field_as_string(evt, "evt.num"), "2");
+	ASSERT_EQ(get_field_as_string(evt, "evt.num"), "1");
 
 	/* Check that `EC_TRACEPOINT` category is not considered */
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
 	                           PPME_PROCEXIT_1_E,
-	                           4,
-	                           test_errno,
-	                           test_errno,
-	                           (uint8_t)0,
-	                           (uint8_t)0);
+	                           5,
+	                           test_errno,   // status
+	                           test_errno,   // ret
+	                           (uint8_t)0,   // sig
+	                           (uint8_t)0,   // core
+	                           (int64_t)0);  // reaper_tid
 	ASSERT_EQ(evt->get_category(), EC_PROCESS);
 	ASSERT_EQ(get_field_as_string(evt, "evt.category"), "process");
 	ASSERT_EQ(get_field_as_string(evt, "evt.source"), syscall_source_name);
 	ASSERT_EQ(get_field_as_string(evt, "evt.is_async"), "false");
-	ASSERT_EQ(get_field_as_string(evt, "evt.num"), "3");
+	ASSERT_EQ(get_field_as_string(evt, "evt.num"), "2");
 
 	/* Check that `EC_METAEVENT` category is not considered */
 	evt = add_event_advance_ts(increasing_ts(), 1, PPME_NOTIFICATION_E, 2, NULL, "data");
@@ -68,7 +68,7 @@ TEST_F(sinsp_with_test_input, event_category) {
 	ASSERT_EQ(get_field_as_string(evt, "evt.category"), "other");
 	ASSERT_EQ(get_field_as_string(evt, "evt.source"), syscall_source_name);
 	ASSERT_EQ(get_field_as_string(evt, "evt.is_async"), "true");
-	ASSERT_EQ(get_field_as_string(evt, "evt.num"), "4");
+	ASSERT_EQ(get_field_as_string(evt, "evt.num"), "3");
 }
 
 TEST_F(sinsp_with_test_input, event_res) {
@@ -76,15 +76,12 @@ TEST_F(sinsp_with_test_input, event_res) {
 
 	open_inspector();
 
-	sinsp_evt *evt =
-	        add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_EPOLL_CREATE_E, 1, (uint32_t)-1);
-	EXPECT_FALSE(field_has_value(evt, "evt.res"));
-
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
-	                           PPME_SYSCALL_EPOLL_CREATE_X,
-	                           1,
-	                           (int64_t)-SE_EINVAL);
+	sinsp_evt *evt = add_event_advance_ts(increasing_ts(),
+	                                      1,
+	                                      PPME_SYSCALL_EPOLL_CREATE_X,
+	                                      2,
+	                                      (int64_t)-SE_EINVAL,
+	                                      (int32_t)0);
 
 	EXPECT_EQ(get_field_as_string(evt, "evt.res"), "EINVAL");
 	EXPECT_EQ(get_field_as_string(evt, "evt.rawres"), "-22");
@@ -92,8 +89,12 @@ TEST_F(sinsp_with_test_input, event_res) {
 	EXPECT_EQ(get_field_as_string(evt, "evt.failed"), "true");
 	EXPECT_EQ(get_field_as_string(evt, "evt.count.error"), "1");
 
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_EPOLL_CREATE_E, 1, (uint32_t)100);
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_EPOLL_CREATE_X, 1, (uint64_t)0);
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_EPOLL_CREATE_X,
+	                           2,
+	                           (uint64_t)0,
+	                           (int32_t)100);
 
 	EXPECT_EQ(get_field_as_string(evt, "evt.res"), "SUCCESS");
 	EXPECT_EQ(get_field_as_string(evt, "evt.rawres"), "0");
@@ -101,20 +102,13 @@ TEST_F(sinsp_with_test_input, event_res) {
 
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
-	                           PPME_SYSCALL_OPEN_E,
-	                           3,
-	                           "/tmp/the_file.txt",
-	                           0,
-	                           0);
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
 	                           PPME_SYSCALL_OPEN_X,
 	                           6,
 	                           (int64_t)123,
 	                           "/tmp/the_file.txt",
-	                           0,
-	                           0,
-	                           0,
+	                           (uint32_t)0,
+	                           (uint32_t)0,
+	                           (uint32_t)0,
 	                           (uint64_t)0);
 
 	EXPECT_EQ(get_field_as_string(evt, "evt.res"), "SUCCESS");
@@ -123,20 +117,13 @@ TEST_F(sinsp_with_test_input, event_res) {
 
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
-	                           PPME_SYSCALL_OPEN_E,
-	                           3,
-	                           "/tmp/the_file.txt",
-	                           0,
-	                           0);
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
 	                           PPME_SYSCALL_OPEN_X,
 	                           6,
 	                           (int64_t)-SE_EACCES,
 	                           "/tmp/the_file.txt",
-	                           0,
-	                           0,
-	                           0,
+	                           (uint32_t)0,
+	                           (uint32_t)0,
+	                           (uint32_t)0,
 	                           (uint64_t)0);
 
 	EXPECT_EQ(get_field_as_string(evt, "evt.res"), "EACCES");
@@ -163,17 +150,16 @@ TEST_F(sinsp_with_test_input, event_hostname) {
 
 	/* Toy event example from a previous test. */
 	int64_t dirfd = 3;
-	const char *file_to_run = "/tmp/file_to_run";
-	add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_OPEN_E, 3, file_to_run, 0, 0);
+	auto *file_to_run = "/tmp/file_to_run";
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
 	                           PPME_SYSCALL_OPEN_X,
 	                           6,
 	                           dirfd,
 	                           file_to_run,
-	                           0,
-	                           0,
-	                           0,
+	                           (uint32_t)0,
+	                           (uint32_t)0,
+	                           (uint32_t)0,
 	                           (uint64_t)0);
 
 	/* Assert correct custom hostname. */

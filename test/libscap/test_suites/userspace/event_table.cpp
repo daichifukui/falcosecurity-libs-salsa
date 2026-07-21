@@ -4,20 +4,20 @@
 
 TEST(event_table, scap_get_syscall_category_from_event) {
 	ASSERT_EQ(scap_get_syscall_category_from_event(PPME_CONTAINER_JSON_2_E), EC_PROCESS);
-	ASSERT_EQ(scap_get_syscall_category_from_event(PPME_SYSCALL_EXECVE_17_E), EC_PROCESS);
+	ASSERT_EQ(scap_get_syscall_category_from_event(PPME_SYSCALL_EXECVE_19_X), EC_PROCESS);
 	ASSERT_EQ(scap_get_syscall_category_from_event(PPME_MESOS_X), EC_UNKNOWN);
-	ASSERT_EQ(scap_get_syscall_category_from_event(PPME_TRACER_X), EC_OTHER);
+	ASSERT_EQ(scap_get_syscall_category_from_event(PPME_TRACER_X), EC_UNKNOWN);
 	ASSERT_EQ(scap_get_syscall_category_from_event(PPME_PROCINFO_E), EC_INTERNAL);
-	ASSERT_EQ(scap_get_syscall_category_from_event(PPME_SCHEDSWITCH_1_E), EC_SCHEDULER);
+	ASSERT_EQ(scap_get_syscall_category_from_event(PPME_SCHEDSWITCH_6_E), EC_SCHEDULER);
 }
 
 TEST(event_table, scap_get_event_category_from_event) {
 	ASSERT_EQ(scap_get_event_category_from_event(PPME_CONTAINER_JSON_2_E), EC_METAEVENT);
-	ASSERT_EQ(scap_get_event_category_from_event(PPME_SYSCALL_EXECVE_17_E), EC_SYSCALL);
+	ASSERT_EQ(scap_get_event_category_from_event(PPME_SYSCALL_EXECVE_19_X), EC_SYSCALL);
 	ASSERT_EQ(scap_get_event_category_from_event(PPME_MESOS_X), EC_UNKNOWN);
-	ASSERT_EQ(scap_get_event_category_from_event(PPME_TRACER_X), EC_METAEVENT);
+	ASSERT_EQ(scap_get_event_category_from_event(PPME_TRACER_X), EC_UNKNOWN);
 	ASSERT_EQ(scap_get_event_category_from_event(PPME_PROCINFO_E), EC_METAEVENT);
-	ASSERT_EQ(scap_get_event_category_from_event(PPME_SCHEDSWITCH_1_E), EC_TRACEPOINT);
+	ASSERT_EQ(scap_get_event_category_from_event(PPME_SCHEDSWITCH_6_E), EC_TRACEPOINT);
 }
 
 /* Check if the events category is correct in our event table.
@@ -191,26 +191,41 @@ TEST(event_table, check_exit_param_names) {
 	}
 }
 
-// todo!: revisit this test after we remove the enter event support in sinsp
+// TODO(ekoops): revisit this test after we remove the enter event support in sinsp
 TEST(event_table, check_EF_USED_FD) {
 	for(int evt = 0; evt < PPM_EVENT_MAX; evt++) {
-		auto evt_info = scap_get_event_info_table()[evt];
+		const auto evt_info = scap_get_event_info_table()[evt];
 		if((evt_info.flags & EF_USES_FD) == 0) {
 			continue;
 		}
 
 		if(PPME_IS_ENTER(evt)) {
-			int location = get_enter_event_fd_location((ppm_event_code)evt);
+			const int location = get_enter_event_fd_location(static_cast<ppm_event_code>(evt));
 			ASSERT_EQ(evt_info.params[location].type, PT_FD)
 			        << "event_type " << evt << " uses a wrong location " << location;
+			continue;
 		}
 
-		if(PPME_IS_EXIT(evt) && evt_info.flags & EF_TMP_CONVERTER_MANAGED) {
-			int location = get_exit_event_fd_location((ppm_event_code)evt);
+		const int location = get_exit_event_fd_location(static_cast<ppm_event_code>(evt));
+		if((evt_info.flags & EF_CONVERTER_MANAGED) == 0) {
 			ASSERT_NE(location, -1)
 			        << "event_type " << evt << " uses a wrong location " << location;
+			continue;
+		}
+
+		// Currently, get_exit_event_fd_location() returns -1 for all old event versions, based
+		// on the assumption that such events are not propagated by scap. If, in the future, we
+		// need to support this information, we can update get_exit_event_fd_location() to
+		// handle fd positions for old event versions, and adjust this test as needed.
+		if(evt_info.flags & EF_OLD_VERSION) {
+			ASSERT_EQ(location, -1) << "event_type (converter-managed, old) " << evt
+			                        << " uses a wrong location " << location;
+		} else {
+			ASSERT_NE(location, -1) << "event_type (converter-managed) " << evt
+			                        << " uses a wrong location " << location;
 			ASSERT_EQ(evt_info.params[location].type, PT_FD)
-			        << "event_type " << evt << " uses a wrong location " << location;
+			        << "event_type (converter-managed) " << evt << " uses a wrong location "
+			        << location;
 		}
 	}
 }

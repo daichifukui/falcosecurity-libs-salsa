@@ -31,6 +31,7 @@ limitations under the License.
 #include <sys/utsname.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <libscap/strerror.h>
 
 static int32_t scap_linux_close_platform(struct scap_platform* platform) {
 	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
@@ -61,6 +62,7 @@ int32_t scap_linux_init_platform(struct scap_platform* platform,
 	linux_platform->m_proc_scan_timeout_ms = oargs->proc_scan_timeout_ms;
 	linux_platform->m_proc_scan_log_interval_ms = oargs->proc_scan_log_interval_ms;
 	linux_platform->m_log_fn = oargs->log_fn;
+	linux_platform->m_cgroups.m_log_fn = oargs->log_fn;
 
 	if(scap_os_get_machine_info(&platform->m_machine_info, lasterr) != SCAP_SUCCESS) {
 		return SCAP_FAILURE;
@@ -95,11 +97,12 @@ int32_t scap_linux_init_platform(struct scap_platform* platform,
 	char proc_scan_err[SCAP_LASTERR_SIZE];
 	rc = scap_linux_refresh_proc_table(platform, &platform->m_proclist);
 	if(rc != SCAP_SUCCESS) {
-		snprintf(linux_platform->m_lasterr,
-		         SCAP_LASTERR_SIZE,
-		         "scap_open_live_int() error creating the process list: %s. Make sure you have "
-		         "root credentials.",
-		         proc_scan_err);
+		scap_errprintf(
+		        linux_platform->m_lasterr,
+		        0,
+		        "scap_open_live_int() error creating the process list: %s. Make sure you have "
+		        "root credentials.",
+		        proc_scan_err);
 		scap_linux_free_platform(platform);
 		return rc;
 	}
@@ -117,12 +120,12 @@ static const struct scap_platform_vtable scap_linux_platform_vtable = {
         .get_global_pid = scap_linux_getpid_global,
         .get_threadlist = scap_linux_get_threadlist,
         .get_fdlist = scap_linux_get_fdlist,
+        .get_fdinfo = scap_linux_get_fdinfo,
         .close_platform = scap_linux_close_platform,
         .free_platform = scap_linux_free_platform,
 };
 
-struct scap_platform* scap_linux_alloc_platform(proc_entry_callback proc_callback,
-                                                void* proc_callback_context) {
+struct scap_platform* scap_linux_alloc_platform(scap_proc_callbacks callbacks) {
 	struct scap_linux_platform* platform = calloc(1, sizeof(*platform));
 
 	if(platform == NULL) {
@@ -132,7 +135,7 @@ struct scap_platform* scap_linux_alloc_platform(proc_entry_callback proc_callbac
 	struct scap_platform* generic = &platform->m_generic;
 	generic->m_vtable = &scap_linux_platform_vtable;
 
-	init_proclist(&generic->m_proclist, proc_callback, proc_callback_context);
+	init_proclist(&generic->m_proclist, callbacks);
 
 	return generic;
 }

@@ -31,15 +31,17 @@ TEST_F(sinsp_with_test_input, USER_FILTER_extract_from_existent_user_entry) {
 	m_inspector.m_usergroup_manager->add_user("", INIT_TID, 1000, 1000, "foo", "/foo", "/bin/bash");
 
 	std::string path = "/home/file.txt";
-	int64_t fd = 3;
 
 	auto evt = add_event_advance_ts(increasing_ts(),
 	                                INIT_TID,
-	                                PPME_SYSCALL_OPEN_E,
-	                                fd,
+	                                PPME_SYSCALL_OPEN_X,
+	                                6,
+	                                (int64_t)3,
 	                                path.c_str(),
 	                                (uint32_t)PPM_O_RDWR | PPM_O_CREAT,
-	                                (uint32_t)0);
+	                                (uint32_t)0,
+	                                (uint32_t)0,
+	                                (uint64_t)0);
 	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "1000");
 	ASSERT_EQ(get_field_as_string(evt, "user.loginuid"), "0");
 	ASSERT_EQ(get_field_as_string(evt, "user.name"), "foo");
@@ -74,24 +76,22 @@ TEST_F(sinsp_with_test_input, USER_FILTER_extract_from_default_user_entry) {
 
 	open_inspector();
 
-	// The entry gets created when the inspector is opened and its threadtable created.
-	// Since default thread uid is 0, the entry is created with "root" name and "/root" homedir.
-	ASSERT_NE(m_inspector.m_usergroup_manager->get_user("", 0), nullptr);
-
-	// remove the loaded "root" user to test defaults for uid 0
+	// ensure the root user does not exist to test defaults for uid 0
 	m_inspector.m_usergroup_manager->rm_user("", 0);
 	ASSERT_EQ(m_inspector.m_usergroup_manager->get_user("", 0), nullptr);
 
 	std::string path = "/home/file.txt";
-	int64_t fd = 3;
 
 	auto evt = add_event_advance_ts(increasing_ts(),
 	                                INIT_TID,
-	                                PPME_SYSCALL_OPEN_E,
-	                                fd,
+	                                PPME_SYSCALL_OPEN_X,
+	                                6,
+	                                (int64_t)3,
 	                                path.c_str(),
 	                                (uint32_t)PPM_O_RDWR | PPM_O_CREAT,
-	                                (uint32_t)0);
+	                                (uint32_t)0,
+	                                (uint32_t)0,
+	                                (uint64_t)0);
 
 	// For non-existent entries whose uid is 0, "root" and "/root"
 	// are automatically filled by threadinfo::get_user() method.
@@ -112,15 +112,17 @@ TEST_F(sinsp_with_test_input, USER_FILTER_extract_from_existent_user_entry_witho
 	m_inspector.m_usergroup_manager->add_user("", INIT_TID, 0, 0, "", "", "");
 
 	std::string path = "/home/file.txt";
-	int64_t fd = 3;
 
 	auto evt = add_event_advance_ts(increasing_ts(),
 	                                INIT_TID,
-	                                PPME_SYSCALL_OPEN_E,
-	                                fd,
+	                                PPME_SYSCALL_OPEN_X,
+	                                6,
+	                                (int64_t)3,
 	                                path.c_str(),
 	                                (uint32_t)PPM_O_RDWR | PPM_O_CREAT,
-	                                (uint32_t)0);
+	                                (uint32_t)0,
+	                                (uint32_t)0,
+	                                (uint64_t)0);
 	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "0");
 	ASSERT_EQ(get_field_as_string(evt, "user.name"), "");
 	ASSERT_EQ(get_field_as_string(evt, "user.homedir"), "");
@@ -138,15 +140,17 @@ TEST_F(sinsp_with_test_input, USER_FILTER_extract_from_loaded_user_entry) {
 	m_inspector.m_usergroup_manager->add_user("", INIT_TID, 0, 0, {}, {}, {});
 
 	std::string path = "/home/file.txt";
-	int64_t fd = 3;
 
 	auto evt = add_event_advance_ts(increasing_ts(),
 	                                INIT_TID,
-	                                PPME_SYSCALL_OPEN_E,
-	                                fd,
+	                                PPME_SYSCALL_OPEN_X,
+	                                6,
+	                                (int64_t)3,
 	                                path.c_str(),
 	                                (uint32_t)PPM_O_RDWR | PPM_O_CREAT,
-	                                (uint32_t)0);
+	                                (uint32_t)0,
+	                                (uint32_t)0,
+	                                (uint64_t)0);
 	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "0");
 	ASSERT_EQ(get_field_as_string(evt, "user.name"), "root");
 	ASSERT_EQ(get_field_as_string(evt, "user.homedir"), "/root");

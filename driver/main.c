@@ -11,14 +11,15 @@ or GPL2.txt for full copies of the license.
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/version.h>
+
+#if(LINUX_VERSION_CODE < KERNEL_VERSION(3, 10, 0))
+#error The kernel module requires kernel versions greater or equal than '3.10'.
+#endif
+
 #include <trace/syscall.h>
 #include <asm/syscall.h>
 
-#if(LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 37))
-#include <asm/atomic.h>
-#else
 #include <linux/atomic.h>
-#endif
 #include <linux/cdev.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -36,11 +37,7 @@ or GPL2.txt for full copies of the license.
 #include <linux/tracepoint.h>
 #include <linux/cpu.h>
 #include <linux/jiffies.h>
-#if(LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 26))
-#include <linux/file.h>
-#else
 #include <linux/fdtable.h>
-#endif
 #include <net/sock.h>
 #include <asm/unistd.h>
 
@@ -59,23 +56,9 @@ or GPL2.txt for full copies of the license.
 MODULE_LICENSE("Dual MIT/GPL");
 MODULE_AUTHOR("the Falco authors");
 
-#if defined(CAPTURE_SCHED_PROC_EXEC) && (LINUX_VERSION_CODE < KERNEL_VERSION(3, 4, 0))
-#error The kernel module CAPTURE_SCHED_PROC_EXEC support requires kernel versions greater or equal than '3.4'.
-#endif
-
-#if defined(CAPTURE_SCHED_PROC_FORK) && (LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 0))
-#error The kernel module CAPTURE_SCHED_PROC_FORK support requires kernel versions greater or equal than '2.6'.
-#endif
-
-#if(LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 35))
-#define TRACEPOINT_PROBE_REGISTER(p1, p2) tracepoint_probe_register(p1, p2)
-#define TRACEPOINT_PROBE_UNREGISTER(p1, p2) tracepoint_probe_unregister(p1, p2)
-#define TRACEPOINT_PROBE(probe, args...) static void probe(args)
-#else
 #define TRACEPOINT_PROBE_REGISTER(p1, p2) tracepoint_probe_register(p1, p2, NULL)
 #define TRACEPOINT_PROBE_UNREGISTER(p1, p2) tracepoint_probe_unregister(p1, p2, NULL)
 #define TRACEPOINT_PROBE(probe, args...) static void probe(void *__data, args)
-#endif
 
 // Allow build even on arch where PAGE_ENC is not implemented
 #ifndef _PAGE_ENC
@@ -124,16 +107,19 @@ struct event_data_t {
 		} signal_data;
 
 #ifdef CAPTURE_SCHED_PROC_FORK
-		/* Here we save only the child task struct since it is the
-		 * unique parameter we will use in our `f_sched_prog_fork`
-		 * filler. On the other side the `f_sched_prog_exec` filler
-		 * won't need any tracepoint parameter so we don't need a
-		 * internal struct here.
+		/* Here we save only the child task struct since it is the unique parameter we will use in
+		 * our `f_sched_prog_fork` filler.
 		 */
 		struct {
 			struct task_struct *child;
 		} sched_proc_fork_data;
 #endif
+		/* Here we save only the binprm struct since it is the unique parameter we will use in our
+		 * `f_sched_prog_exec` filler.
+		 */
+		struct {
+			struct linux_binprm *bprm;
+		} sched_proc_exec_data;
 
 		struct fault_data_t fault_data;
 	} event_info;
@@ -172,19 +158,14 @@ TRACEPOINT_PROBE(syscall_enter_probe, struct pt_regs *regs, long id);
 TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret);
 TRACEPOINT_PROBE(syscall_procexit_probe, struct task_struct *p);
 #ifdef CAPTURE_CONTEXT_SWITCHES
-#if(LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 35))
-TRACEPOINT_PROBE(sched_switch_probe,
-                 struct rq *rq,
-                 struct task_struct *prev,
-                 struct task_struct *next);
-#elif(LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
+#if(LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
 TRACEPOINT_PROBE(sched_switch_probe, struct task_struct *prev, struct task_struct *next);
 #else
 TRACEPOINT_PROBE(sched_switch_probe,
                  bool preempt,
                  struct task_struct *prev,
                  struct task_struct *next);
-#endif /* (LINUX_VERSION_CODE < KERNEL_VERSION(2,6,35)) */
+#endif /* (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0)) */
 #endif /* CAPTURE_CONTEXT_SWITCHES */
 
 #ifdef CAPTURE_SIGNAL_DELIVERIES
@@ -207,12 +188,10 @@ TRACEPOINT_PROBE(page_fault_kern_probe,
 TRACEPOINT_PROBE(sched_proc_fork_probe, struct task_struct *parent, struct task_struct *child);
 #endif
 
-#ifdef CAPTURE_SCHED_PROC_EXEC
 TRACEPOINT_PROBE(sched_proc_exec_probe,
                  struct task_struct *p,
                  pid_t old_pid,
                  struct linux_binprm *bprm);
-#endif
 
 extern const int g_ia32_64_map[];
 
@@ -241,10 +220,8 @@ static uint32_t
 static uint32_t g_tracepoints_refs[KMOD_PROG_ATTACHED_MAX];
 static unsigned long g_buffer_bytes_dim =
         DEFAULT_BUFFER_BYTES_DIM;  // dimension of a single per-CPU buffer in bytes.
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 static struct tracepoint *tp_sys_enter;
 static struct tracepoint *tp_sys_exit;
-#endif
 
 static struct tracepoint *tp_sched_process_exit;
 #ifdef CAPTURE_CONTEXT_SWITCHES
@@ -265,9 +242,7 @@ static bool g_fault_tracepoint_disabled;
 static struct tracepoint *tp_sched_proc_fork;
 #endif
 
-#ifdef CAPTURE_SCHED_PROC_EXEC
 static struct tracepoint *tp_sched_proc_exec;
-#endif
 
 #ifdef _DEBUG
 static bool verbose = 1;
@@ -276,10 +251,6 @@ static bool verbose = 0;
 #endif
 
 static unsigned int max_consumers = 5;
-
-#if(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0))
-static enum cpuhp_state hp_state = 0;
-#endif
 
 #define vpr_info(fmt, ...)               \
 	do {                                 \
@@ -398,11 +369,7 @@ static void check_remove_consumer(struct ppm_consumer_t *consumer, int remove_fr
 static int ppm_open(struct inode *inode, struct file *filp) {
 	int ret;
 	int in_list = false;
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	int ring_no = iminor(filp->f_path.dentry->d_inode);
-#else
-	int ring_no = iminor(filp->f_dentry->d_inode);
-#endif
 	struct task_struct *consumer_id = current;
 	struct ppm_consumer_t *consumer = NULL;
 	struct ppm_ring_buffer_context *ring = NULL;
@@ -446,6 +413,7 @@ static int ppm_open(struct inode *inode, struct file *filp) {
 		consumer->consumer_id = consumer_id;
 		consumer->buffer_bytes_dim = g_buffer_bytes_dim;
 		consumer->tracepoints_attached = 0; /* Start with no tracepoints */
+		consumer->hotplug_cpu = -1;
 
 		/*
 		 * Initialize the ring buffers array
@@ -476,14 +444,6 @@ static int ppm_open(struct inode *inode, struct file *filp) {
 			ring->info = NULL;
 		}
 
-		/*
-		 * If a cpu is offline when the consumer is first created, we
-		 * will never get events for that cpu even if it later comes
-		 * online via hotplug. We could allocate these rings on-demand
-		 * later in this function if needed for hotplug, but that
-		 * requires the consumer to know to call open again, and that is
-		 * not supported.
-		 */
 		for_each_online_cpu(cpu) {
 			ring = per_cpu_ptr(consumer->ring_buffers, cpu);
 
@@ -566,11 +526,7 @@ cleanup_open:
 static int ppm_release(struct inode *inode, struct file *filp) {
 	int ret;
 	struct ppm_ring_buffer_context *ring;
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	int ring_no = iminor(filp->f_path.dentry->d_inode);
-#else
-	int ring_no = iminor(filp->f_dentry->d_inode);
-#endif
 	struct task_struct *consumer_id = filp->private_data;
 	struct ppm_consumer_t *consumer = NULL;
 
@@ -597,27 +553,22 @@ static int ppm_release(struct inode *inode, struct file *filp) {
 	}
 
 	vpr_info(
-	        "closing ring %d, consumer:%p evt:%llu, dr_buf:%llu, dr_buf_clone_fork_e:%llu, "
-	        "dr_buf_clone_fork_x:%llu, dr_buf_execve_e:%llu, dr_buf_execve_x:%llu, "
+	        "closing ring %d, consumer:%p evt:%llu, dr_buf:%llu, "
+	        "dr_buf_clone_fork_x:%llu, dr_buf_execve_x:%llu, "
 	        "dr_buf_connect_e:%llu, dr_buf_connect_x:%llu, dr_buf_open_e:%llu, dr_buf_open_x:%llu, "
-	        "dr_buf_dir_file_e:%llu, dr_buf_dir_file_x:%llu, dr_buf_other_e:%llu, "
-	        "dr_buf_other_x:%llu, dr_buf_close_exit:%llu, dr_buf_proc_exit:%llu, dr_pf:%llu, "
-	        "pr:%llu, cs:%llu\n",
+	        "dr_buf_dir_file_x:%llu, dr_buf_other_x:%llu, dr_buf_close_exit:%llu, "
+	        "dr_buf_proc_exit:%llu, dr_pf:%llu, pr:%llu, cs:%llu\n",
 	        ring_no,
 	        consumer_id,
 	        ring->info->n_evts,
 	        ring->info->n_drops_buffer,
-	        ring->info->n_drops_buffer_clone_fork_enter,
 	        ring->info->n_drops_buffer_clone_fork_exit,
-	        ring->info->n_drops_buffer_execve_enter,
 	        ring->info->n_drops_buffer_execve_exit,
 	        ring->info->n_drops_buffer_connect_enter,
 	        ring->info->n_drops_buffer_connect_exit,
 	        ring->info->n_drops_buffer_open_enter,
 	        ring->info->n_drops_buffer_open_exit,
-	        ring->info->n_drops_buffer_dir_file_enter,
 	        ring->info->n_drops_buffer_dir_file_exit,
-	        ring->info->n_drops_buffer_other_interest_enter,
 	        ring->info->n_drops_buffer_other_interest_exit,
 	        ring->info->n_drops_buffer_close_exit,
 	        ring->info->n_drops_buffer_proc_exit,
@@ -691,34 +642,18 @@ static int force_tp_set(struct ppm_consumer_t *consumer, uint32_t new_tp_set) {
 		switch(idx) {
 		case KMOD_PROG_SYS_ENTER:
 			if(new_val) {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 				ret = compat_register_trace(syscall_enter_probe,
 				                            kmod_prog_names[idx],
 				                            tp_sys_enter);
-#else
-				ret = register_trace_syscall_enter(syscall_enter_probe);
-#endif
 			} else {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 				compat_unregister_trace(syscall_enter_probe, kmod_prog_names[idx], tp_sys_enter);
-#else
-				unregister_trace_syscall_enter(syscall_enter_probe);
-#endif
 			}
 			break;
 		case KMOD_PROG_SYS_EXIT:
 			if(new_val) {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 				ret = compat_register_trace(syscall_exit_probe, kmod_prog_names[idx], tp_sys_exit);
-#else
-				ret = register_trace_syscall_exit(syscall_exit_probe);
-#endif
 			} else {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 				compat_unregister_trace(syscall_exit_probe, kmod_prog_names[idx], tp_sys_exit);
-#else
-				unregister_trace_syscall_exit(syscall_exit_probe);
-#endif
 			}
 			break;
 		case KMOD_PROG_SCHED_PROC_EXIT:
@@ -769,14 +704,12 @@ static int force_tp_set(struct ppm_consumer_t *consumer, uint32_t new_tp_set) {
 			                            new_val);
 			break;
 #endif
-#ifdef CAPTURE_SCHED_PROC_EXEC
 		case KMOD_PROG_SCHED_PROC_EXEC:
 			ret = compat_set_tracepoint(sched_proc_exec_probe,
 			                            kmod_prog_names[idx],
 			                            tp_sched_proc_exec,
 			                            new_val);
 			break;
-#endif
 		default:
 			// unmanaged idx
 			break;
@@ -793,9 +726,7 @@ static int force_tp_set(struct ppm_consumer_t *consumer, uint32_t new_tp_set) {
 	}
 
 	if(g_tracepoints_attached == 0) {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 		tracepoint_synchronize_unregister();
-#endif
 
 		/*
 		 * Reset tracepoint counter
@@ -1088,7 +1019,6 @@ static long ppm_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) {
 		ret = 0;
 		goto cleanup_ioctl;
 	}
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	case PPM_IOCTL_GET_VTID:
 	case PPM_IOCTL_GET_VPID: {
 		pid_t vid;
@@ -1127,15 +1057,12 @@ static long ppm_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) {
 		ret = vid;
 		goto cleanup_ioctl;
 	}
-#endif
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	case PPM_IOCTL_GET_CURRENT_TID:
 		ret = task_pid_nr(current);
 		goto cleanup_ioctl;
 	case PPM_IOCTL_GET_CURRENT_PID:
 		ret = task_tgid_nr(current);
 		goto cleanup_ioctl;
-#endif /* LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20) */
 	case PPM_IOCTL_ENABLE_TP: {
 		uint32_t new_tp_set;
 		if((uint32_t)arg >= KMOD_PROG_ATTACHED_MAX) {
@@ -1205,11 +1132,7 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma) {
 		unsigned long pfn;
 		char *vmalloc_area_ptr;
 		char *orig_vmalloc_area_ptr;
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 		int ring_no = iminor(filp->f_path.dentry->d_inode);
-#else
-		int ring_no = iminor(filp->f_dentry->d_inode);
-#endif
 		struct ppm_ring_buffer_context *ring;
 
 		vpr_info("mmap for consumer %p, CPU %d, start=%lu len=%ld page_size=%lu\n",
@@ -1389,9 +1312,7 @@ static int load_socketcall_params(struct event_filler_arguments *filler_args) {
 	return 0;
 }
 
-static inline struct event_data_t *manage_socketcall(struct event_data_t *event_data,
-                                                     int socketcall_syscall_id,
-                                                     bool is_exit) {
+static inline struct event_data_t *manage_socketcall_exit_evt(struct event_data_t *event_data) {
 	bool is_syscall_return;
 	int return_code =
 	        convert_network_syscalls(event_data->event_info.syscall_data.regs, &is_syscall_return);
@@ -1407,19 +1328,12 @@ static inline struct event_data_t *manage_socketcall(struct event_data_t *event_
 
 	/* If we return an event code, it means we need to call directly `record_event_all_consumers` */
 	if(!is_syscall_return) {
-		// We need to skip the syscall filtering logic because
-		// the actual `id` is no longer representative for this event.
-		// There could be cases in which we have a `PPME_SOCKET_SEND_E` event
-		// and`id=__NR_ia32_socketcall`...We resolved the correct event type but we cannot
-		// update the `id`.
+		// We need to skip the syscall filtering logic because the actual `id` is no longer
+		// representative for this event. There could be cases in which we have a
+		// `PPME_SOCKET_SEND_X` event and`id=__NR_ia32_socketcall`... We resolved the correct event
+		// type, but we cannot update the `id`.
 		event_data->deny_syscalls_filtering = true;
-		/* we need to use `return_code + 1` because return_code
-		 * is the enter event.
-		 */
-		record_event_all_consumers(return_code + is_exit,
-		                           UF_USED,
-		                           event_data,
-		                           is_exit ? KMOD_PROG_SYS_EXIT : KMOD_PROG_SYS_ENTER);
+		record_event_all_consumers(return_code, UF_USED, event_data, KMOD_PROG_SYS_EXIT);
 		return NULL;  // managed
 	}
 
@@ -1469,58 +1383,10 @@ static inline void drops_buffer_syscall_categories_counters(
 	case PPME_SYSCALL_CREAT_E:
 	case PPME_SYSCALL_OPENAT_2_E:
 	case PPME_SYSCALL_OPENAT2_E:
-	case PPME_SYSCALL_OPEN_BY_HANDLE_AT_E:
 		ring_info->n_drops_buffer_open_enter++;
-		break;
-	case PPME_SYSCALL_DUP_E:
-	case PPME_SYSCALL_CHMOD_E:
-	case PPME_SYSCALL_FCHMOD_E:
-	case PPME_SYSCALL_FCHMODAT_E:
-	case PPME_SYSCALL_CHOWN_E:
-	case PPME_SYSCALL_LCHOWN_E:
-	case PPME_SYSCALL_FCHOWN_E:
-	case PPME_SYSCALL_FCHOWNAT_E:
-	case PPME_SYSCALL_LINK_2_E:
-	case PPME_SYSCALL_LINKAT_2_E:
-	case PPME_SYSCALL_MKDIR_2_E:
-	case PPME_SYSCALL_MKDIRAT_E:
-	case PPME_SYSCALL_MOUNT_E:
-	case PPME_SYSCALL_UMOUNT_1_E:
-	case PPME_SYSCALL_UMOUNT2_E:
-	case PPME_SYSCALL_RENAME_E:
-	case PPME_SYSCALL_RENAMEAT_E:
-	case PPME_SYSCALL_RENAMEAT2_E:
-	case PPME_SYSCALL_RMDIR_2_E:
-	case PPME_SYSCALL_SYMLINK_E:
-	case PPME_SYSCALL_SYMLINKAT_E:
-	case PPME_SYSCALL_UNLINK_2_E:
-	case PPME_SYSCALL_UNLINKAT_2_E:
-		ring_info->n_drops_buffer_dir_file_enter++;
-		break;
-	case PPME_SYSCALL_CLONE_20_E:
-	case PPME_SYSCALL_CLONE3_E:
-	case PPME_SYSCALL_FORK_20_E:
-	case PPME_SYSCALL_VFORK_20_E:
-		ring_info->n_drops_buffer_clone_fork_enter++;
-		break;
-	case PPME_SYSCALL_EXECVE_19_E:
-	case PPME_SYSCALL_EXECVEAT_E:
-		ring_info->n_drops_buffer_execve_enter++;
 		break;
 	case PPME_SOCKET_CONNECT_E:
 		ring_info->n_drops_buffer_connect_enter++;
-		break;
-	case PPME_SYSCALL_BPF_2_E:
-	case PPME_SYSCALL_SETPGID_E:
-	case PPME_SYSCALL_PTRACE_E:
-	case PPME_SYSCALL_SECCOMP_E:
-	case PPME_SYSCALL_SETNS_E:
-	case PPME_SYSCALL_SETRESGID_E:
-	case PPME_SYSCALL_SETRESUID_E:
-	case PPME_SYSCALL_SETSID_E:
-	case PPME_SYSCALL_UNSHARE_E:
-	case PPME_SYSCALL_CAPSET_E:
-		ring_info->n_drops_buffer_other_interest_enter++;
 		break;
 	case PPME_PROCEXIT_1_E:
 		ring_info->n_drops_buffer_proc_exit++;
@@ -1618,9 +1484,6 @@ static inline void record_drop_x(struct ppm_consumer_t *consumer,
 static inline int drop_nostate_event(ppm_event_code event_type, struct pt_regs *regs) {
 	unsigned long args[6] = {};
 	unsigned long arg = 0;
-	int close_fd = -1;
-	struct files_struct *files;
-	struct fdtable *fdt;
 	bool drop = false;
 
 	switch(event_type) {
@@ -1629,38 +1492,6 @@ static inline int drop_nostate_event(ppm_event_code event_type, struct pt_regs *
 		if(syscall_get_return_value(current, regs) < 0)
 			drop = true;
 		break;
-	case PPME_SYSCALL_CLOSE_E:
-		/*
-		 * It's annoying but valid for a program to make a large number of
-		 * close() calls on nonexistent fds. That can cause driver cpu usage
-		 * to spike dramatically, so drop close events if the fd is not valid.
-		 *
-		 * The invalid fd events don't matter to userspace in dropping mode,
-		 * so we do this before the UF_NEVER_DROP check
-		 */
-		ppm_syscall_get_arguments(current, regs, args);
-		arg = args[0];
-		close_fd = (int)arg;
-
-		files = current->files;
-		spin_lock(&files->file_lock);
-		fdt = files_fdtable(files);
-		if(close_fd < 0 || close_fd >= fdt->max_fds ||
-#if(LINUX_VERSION_CODE < KERNEL_VERSION(3, 4, 0))
-		   !FD_ISSET(close_fd, fdt->open_fds)
-#elif(LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0))
-		   !fd_is_open(close_fd, fdt)
-#else
-		   // fd_is_open() was made file-local:
-		   // https://github.com/torvalds/linux/commit/c4aab26253cd1f302279b8d6b5b66ccf1b120520
-		   !test_bit(close_fd, fdt->open_fds)
-#endif
-		) {
-			drop = true;
-		}
-		spin_unlock(&files->file_lock);
-		break;
-	case PPME_SYSCALL_FCNTL_E:
 	case PPME_SYSCALL_FCNTL_X:
 		// cmd arg
 		ppm_syscall_get_arguments(current, regs, args);
@@ -1820,9 +1651,30 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 	ASSERT(ring);
 
 	ring_info = ring->info;
+	if(!ring_info) {
+		// If we haven't got the ring info, it means
+		// the event was generated by a CPU that was not
+		// online when the ring buffers were initialized.
+		// Store info about hotplugged CPU here to later
+		// send hotplug events on cpu0.
+		consumer->hotplug_cpu = cpu;
+		put_cpu();
+		return res;
+	}
+
+	// Manage hotplug on cpu 0
+	if(consumer->hotplug_cpu != -1 && cpu == 0) {
+		event_type = PPME_CPU_HOTPLUG_E;
+		drop_flags = UF_NEVER_DROP;
+		tp_type = INTERNAL_EVENTS;
+		event_datap->category = PPMC_CONTEXT_SWITCH;
+		event_datap->event_info.context_data.sched_prev = (void *)(long)consumer->hotplug_cpu;
+		event_datap->event_info.context_data.sched_next = (void *)(long)0;
+	}
+
 	if(event_datap->category == PPMC_CONTEXT_SWITCH &&
 	   event_datap->event_info.context_data.sched_prev != NULL) {
-		if(event_type != PPME_SCAPEVENT_E && event_type != PPME_CPU_HOTPLUG_E) {
+		if(event_type != PPME_CPU_HOTPLUG_E) {
 			ASSERT(event_datap->event_info.context_data.sched_prev != NULL);
 			ASSERT(event_datap->event_info.context_data.sched_next != NULL);
 			ring_info->n_context_switches++;
@@ -1970,11 +1822,10 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 		 * we need to call dedicated fillers that are not in our `g_ppm_events` table.
 		 */
 		switch(event_datap->category) {
-#ifdef CAPTURE_SCHED_PROC_EXEC
 		case PPMC_SCHED_PROC_EXEC:
+			args.sched_proc_exec_bprm = event_datap->event_info.sched_proc_exec_data.bprm;
 			cbres = f_sched_prog_exec(&args);
 			break;
-#endif
 
 #ifdef CAPTURE_SCHED_PROC_FORK
 		case PPMC_SCHED_PROC_FORK:
@@ -2065,6 +1916,10 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 		} else if(cbres == PPM_FAILURE_BUFFER_FULL) {
 			ring_info->n_drops_buffer++;
 			drops_buffer_syscall_categories_counters(event_type, ring_info);
+		} else if(cbres == PPM_SKIP_EVENT) {
+#ifdef _DEBUG
+			pr_err("Skipped event %d\n", event_type);
+#endif
 		} else {
 			ring_info->n_drops_buffer++;
 			ASSERT(false);
@@ -2073,28 +1928,23 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 
 	if(MORE_THAN_ONE_SECOND_AHEAD(ns, ring->last_print_time + 1) && !(drop_flags & UF_ATOMIC)) {
 		vpr_info(
-		        "consumer:%p CPU:%d, use:%lu%%, ev:%llu, dr_buf:%llu, dr_buf_clone_fork_e:%llu, "
-		        "dr_buf_clone_fork_x:%llu, dr_buf_execve_e:%llu, dr_buf_execve_x:%llu, "
-		        "dr_buf_connect_e:%llu, dr_buf_connect_x:%llu, dr_buf_open_e:%llu, "
-		        "dr_buf_open_x:%llu, dr_buf_dir_file_e:%llu, dr_buf_dir_file_x:%llu, "
-		        "dr_buf_other_e:%llu, dr_buf_other_x:%llu, dr_buf_close_exit:%llu, "
-		        "dr_buf_proc_exit:%llu, dr_pf:%llu, pr:%llu, cs:%llu\n",
+		        "consumer:%p CPU:%d, use:%lu%%, ev:%llu, dr_buf:%llu, dr_buf_clone_fork_x:%llu, "
+		        "dr_buf_execve_x:%llu, dr_buf_connect_e:%llu, dr_buf_connect_x:%llu, "
+		        "dr_buf_open_e:%llu, dr_buf_open_x:%llu, dr_buf_dir_file_x:%llu, "
+		        "dr_buf_other_x:%llu, dr_buf_close_exit:%llu, dr_buf_proc_exit:%llu, dr_pf:%llu, "
+		        "pr:%llu, cs:%llu\n",
 		        consumer->consumer_id,
 		        smp_processor_id(),
 		        (usedspace * 100) / consumer->buffer_bytes_dim,
 		        ring_info->n_evts,
 		        ring_info->n_drops_buffer,
-		        ring_info->n_drops_buffer_clone_fork_enter,
 		        ring_info->n_drops_buffer_clone_fork_exit,
-		        ring_info->n_drops_buffer_execve_enter,
 		        ring_info->n_drops_buffer_execve_exit,
 		        ring_info->n_drops_buffer_connect_enter,
 		        ring_info->n_drops_buffer_connect_exit,
 		        ring_info->n_drops_buffer_open_enter,
 		        ring_info->n_drops_buffer_open_exit,
-		        ring_info->n_drops_buffer_dir_file_enter,
 		        ring_info->n_drops_buffer_dir_file_exit,
-		        ring_info->n_drops_buffer_other_interest_enter,
 		        ring_info->n_drops_buffer_other_interest_exit,
 		        ring->info->n_drops_buffer_close_exit,
 		        ring->info->n_drops_buffer_proc_exit,
@@ -2112,18 +1962,7 @@ static int record_event_consumer(struct ppm_consumer_t *consumer,
 }
 
 static inline void g_n_tracepoint_hit_inc(void) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 34)
 	this_cpu_inc(g_n_tracepoint_hit);
-#elif defined(this_cpu_inc)
-	/* this_cpu_inc has been added with 2.6.33 but backported by RHEL/CentOS to 2.6.32
-	 * so just checking the existence of the symbol rather than matching the kernel version
-	 * https://github.com/torvalds/linux/commit/7340a0b15280c9d902c7dd0608b8e751b5a7c403
-	 *
-	 * per_cpu_var removed with:
-	 * https://github.com/torvalds/linux/commit/dd17c8f72993f9461e9c19250e3f155d6d99df22
-	 */
-	this_cpu_inc(per_cpu_var(g_n_tracepoint_hit));
-#endif
 }
 
 static inline bool kmod_in_ia32_syscall(void) {
@@ -2151,18 +1990,13 @@ TRACEPOINT_PROBE(syscall_enter_probe, struct pt_regs *regs, long id) {
 	struct event_data_t event_data = {};
 	const struct syscall_evt_pair *event_pair = NULL;
 	long table_index = 0;
-	int socketcall_syscall_id = -1;
 
 	/* Just to be extra-safe */
 	if(id < 0) {
 		return;
 	}
 
-	event_data.category = PPMC_SYSCALL;
-	event_data.event_info.syscall_data.regs = regs;
-	event_data.extract_socketcall_params = false;
-
-	/* This could be overwritten if we are in a socket call */
+	/* These could be overwritten if we are in ia-32 emulation mode. */
 	event_data.event_info.syscall_data.id = id;
 	event_data.compat = false;
 
@@ -2171,52 +2005,68 @@ TRACEPOINT_PROBE(syscall_enter_probe, struct pt_regs *regs, long id) {
 		// We try to convert the 32-bit id into the 64-bit one.
 #if defined(CONFIG_X86_64) && defined(CONFIG_IA32_EMULATION)
 		event_data.compat = true;
-		if(id == __NR_ia32_socketcall) {
-			socketcall_syscall_id = __NR_ia32_socketcall;
-		} else {
-			event_data.event_info.syscall_data.id = g_ia32_64_map[id];
-			// syscalls defined only on 32 bits are dropped here.
-			if(event_data.event_info.syscall_data.id == -1) {
-				return;
-			}
+		event_data.event_info.syscall_data.id = g_ia32_64_map[id];
+		// syscalls defined only on 32 bits are dropped here.
+		if(event_data.event_info.syscall_data.id == -1) {
+			return;
 		}
 #else
 		// Unsupported arch
 		return;
 #endif
-	} else {
-#ifdef __NR_socketcall
-		socketcall_syscall_id = __NR_socketcall;
-#endif
+	}
+
+	// This tracepoint is used only for system calls requiring enter event generation for TOCTOU
+	// mitigation. For any other system call, just return.
+	switch(event_data.event_info.syscall_data.id) {
+#ifdef __NR_connect
+	case __NR_connect:
+		break;
+#endif  // __NR_connect
+#ifdef __NR_creat
+	case __NR_creat:
+		break;
+#endif  // __NR_creat
+#ifdef __NR_open
+	case __NR_open:
+		break;
+#endif  // __NR_open
+#ifdef __NR_openat
+	case __NR_openat:
+		break;
+#endif  // __NR_openat
+#ifdef __NR_openat2
+	case __NR_openat2:
+		break;
+#endif  // __NR_openat2
+	default:
+		return;
 	}
 
 	g_n_tracepoint_hit_inc();
 
-	// Now all syscalls on 32-bit should be converted to 64-bit apart from `socketcall`.
-	// This one deserves special treatment.
-	if(event_data.event_info.syscall_data.id == socketcall_syscall_id) {
-		if(manage_socketcall(&event_data, socketcall_syscall_id, false) == NULL) {
-			return;
-		}
-	}
+	event_data.category = PPMC_SYSCALL;
+	event_data.event_info.syscall_data.regs = regs;
+	event_data.extract_socketcall_params = false;
 
-	/* We need to set here the `syscall_id` because it could change in case of socketcalls */
 	table_index = event_data.event_info.syscall_data.id - SYSCALL_TABLE_ID0;
 	if(unlikely(table_index < 0 || table_index >= SYSCALL_TABLE_SIZE)) {
 		return;
 	}
 
 	event_pair = &g_syscall_table[table_index];
-	if(event_pair->flags & UF_USED)
-		record_event_all_consumers(event_pair->enter_event_type,
-		                           event_pair->flags,
-		                           &event_data,
-		                           KMOD_PROG_SYS_ENTER);
-	else
-		record_event_all_consumers(PPME_GENERIC_E,
-		                           UF_ALWAYS_DROP,
-		                           &event_data,
-		                           KMOD_PROG_SYS_ENTER);
+	if(unlikely((event_pair->flags & UF_USED) == 0)) {
+		pr_err("Event associated to syscall ID %ld doesn't have an UF_USED flag. This is a bug, "
+		       "as the syscall_enter probe is meant only for calling fillers for system calls "
+		       "supporting TOCTOU mitigation through enter event generation\n",
+		       event_data.event_info.syscall_data.id);
+		return;
+	}
+
+	record_event_all_consumers(event_pair->enter_event_type,
+	                           event_pair->flags,
+	                           &event_data,
+	                           KMOD_PROG_SYS_ENTER);
 }
 
 static __always_inline bool kmod_drop_syscall_exit_events(long ret, ppm_event_code evt_type) {
@@ -2237,15 +2087,12 @@ static __always_inline bool kmod_drop_syscall_exit_events(long ret, ppm_event_co
 		return ret == 0;
 #endif
 
-		/* If `CAPTURE_SCHED_PROC_EXEC` logic is enabled we collect execve-family
-		 * exit events through a dedicated tracepoint so we can ignore them here.
-		 */
-#ifdef CAPTURE_SCHED_PROC_EXEC
 	case PPME_SYSCALL_EXECVE_19_X:
 	case PPME_SYSCALL_EXECVEAT_X:
-		/* We ignore only successful events, so ret == 0! */
+		/* We collect execve-family successful exit events through a dedicated `sched_process_exec`
+		 * tracepoint , so we can ignore them here.
+		 */
 		return ret == 0;
-#endif
 	default:
 		break;
 	}
@@ -2314,7 +2161,7 @@ TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret) {
 	g_n_tracepoint_hit_inc();
 
 	if(event_data.event_info.syscall_data.id == socketcall_syscall_id) {
-		if(manage_socketcall(&event_data, socketcall_syscall_id, true) == NULL) {
+		if(manage_socketcall_exit_evt(&event_data) == NULL) {
 			return;
 		}
 	}
@@ -2326,10 +2173,8 @@ TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret) {
 
 	event_pair = &g_syscall_table[table_index];
 
-#if defined(CAPTURE_SCHED_PROC_FORK) || defined(CAPTURE_SCHED_PROC_EXEC)
 	if(kmod_drop_syscall_exit_events(ret, event_pair->exit_event_type))
 		return;
-#endif
 
 	if(event_pair->exit_event_type == PPME_SOCKET_SENDMMSG_X ||
 	   event_pair->exit_event_type == PPME_SOCKET_RECVMMSG_X) {
@@ -2375,11 +2220,7 @@ TRACEPOINT_PROBE(syscall_procexit_probe, struct task_struct *p) {
 
 	g_n_tracepoint_hit_inc();
 
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	if(unlikely(current->flags & PF_KTHREAD)) {
-#else
-	if(unlikely(current->flags & PF_BORROWED_MM)) {
-#endif
 		/*
 		 * We are not interested in kernel threads
 		 */
@@ -2401,19 +2242,14 @@ TRACEPOINT_PROBE(syscall_procexit_probe, struct task_struct *p) {
 #include <linux/udp.h>
 
 #ifdef CAPTURE_CONTEXT_SWITCHES
-#if(LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 35))
-TRACEPOINT_PROBE(sched_switch_probe,
-                 struct rq *rq,
-                 struct task_struct *prev,
-                 struct task_struct *next)
-#elif(LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
+#if(LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
 TRACEPOINT_PROBE(sched_switch_probe, struct task_struct *prev, struct task_struct *next)
 #else
 TRACEPOINT_PROBE(sched_switch_probe,
                  bool preempt,
                  struct task_struct *prev,
                  struct task_struct *next)
-#endif
+#endif /* (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0)) */
 {
 	struct event_data_t event_data;
 
@@ -2506,7 +2342,30 @@ TRACEPOINT_PROBE(page_fault_kern_probe,
 }
 #endif
 
-#ifdef CAPTURE_SCHED_PROC_EXEC
+/*
+ * This tracepoint generates `execve` exit events for both successful `execve` and `execveat` system
+ * calls. Event related to system calls failures, for both system calls, are generated by
+ * `proc_startupdate` filler. This architectural choice is motivated by the fact that the kernel
+ * haven't consistently called the correct tracepoint for `execve` and `execveat` calls on all
+ * architectures:
+ * - on `x86_64`, a successful `execveat` call is identified as `execve`, and a failing one is
+ * identified as `execveat`
+ * - on `aarch64`, till version 5.18 (actually, the fix was back-ported up to 5.15:
+ *   https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/?h=linux-5.15.y&id=42eede3ae05bbf32cb0d87940b466ec5a76aca3f),
+ *   neither successful `execve`s nor successful `execveat`s used to trigger the `sys_exit` (see
+ *   https://www.spinics.net/lists/linux-trace/msg01001.html) tracepoint; only failing ones have
+ *   always triggered the correct behaviour
+ * - on `s390x`, each call correctly triggers `sys_exit` tracepoint and is correctly identified as
+ *   `execve` and `execveat`
+ * Indeed, the `sched/sched_process_exec` is correctly triggered on all
+ * architectures for successful calls. Moreover, failing calls correctly trigger the `sys_exit`
+ * tracepoint, and are correctly associated to the right syscall number. In the past, this design
+ * was applied just for `aarch64`, but since it works consistently on all architectures, its
+ * application was extended. The only issue seems to be that now we generates `execve` exit events
+ * for both `execve` and `execveat` if the call is successful: this is not a big problem, because
+ * even with the previous implementation we weren't able to generate any `execveat` exit event on
+ * both `x86_64` and `aarch64` for this scenario.
+ */
 TRACEPOINT_PROBE(sched_proc_exec_probe,
                  struct task_struct *p,
                  pid_t old_pid,
@@ -2521,12 +2380,12 @@ TRACEPOINT_PROBE(sched_proc_exec_probe,
 	}
 
 	event_data.category = PPMC_SCHED_PROC_EXEC;
+	event_data.event_info.sched_proc_exec_data.bprm = bprm;
 	record_event_all_consumers(PPME_SYSCALL_EXECVE_19_X,
 	                           UF_NEVER_DROP,
 	                           &event_data,
 	                           KMOD_PROG_SCHED_PROC_EXEC);
 }
-#endif
 
 #ifdef CAPTURE_SCHED_PROC_FORK
 TRACEPOINT_PROBE(sched_proc_fork_probe, struct task_struct *parent, struct task_struct *child) {
@@ -2628,17 +2487,13 @@ static void reset_ring_buffer(struct ppm_ring_buffer_context *ring) {
 	ring->nevents = 0;
 	ring->info->n_evts = 0;
 	ring->info->n_drops_buffer = 0;
-	ring->info->n_drops_buffer_clone_fork_enter = 0;
 	ring->info->n_drops_buffer_clone_fork_exit = 0;
-	ring->info->n_drops_buffer_execve_enter = 0;
 	ring->info->n_drops_buffer_execve_exit = 0;
 	ring->info->n_drops_buffer_connect_enter = 0;
 	ring->info->n_drops_buffer_connect_exit = 0;
 	ring->info->n_drops_buffer_open_enter = 0;
 	ring->info->n_drops_buffer_open_exit = 0;
-	ring->info->n_drops_buffer_dir_file_enter = 0;
 	ring->info->n_drops_buffer_dir_file_exit = 0;
-	ring->info->n_drops_buffer_other_interest_enter = 0;
 	ring->info->n_drops_buffer_other_interest_exit = 0;
 	ring->info->n_drops_buffer_close_exit = 0;
 	ring->info->n_drops_buffer_proc_exit = 0;
@@ -2674,10 +2529,8 @@ static void visit_tracepoint(struct tracepoint *tp, void *priv) {
 		tp_page_fault_kernel = tp;
 #endif
 
-#ifdef CAPTURE_SCHED_PROC_EXEC
 	else if(!strcmp(tp->name, kmod_prog_names[KMOD_PROG_SCHED_PROC_EXEC]))
 		tp_sched_proc_exec = tp;
-#endif
 
 #ifdef CAPTURE_SCHED_PROC_FORK
 	else if(!strcmp(tp->name, kmod_prog_names[KMOD_PROG_SCHED_PROC_FORK]))
@@ -2726,12 +2579,10 @@ static int get_tracepoint_handles(void) {
 	}
 #endif
 
-#ifdef CAPTURE_SCHED_PROC_EXEC
 	if(!tp_sched_proc_exec) {
 		pr_err("failed to find 'sched_process_exec' tracepoint\n");
 		return -ENOENT;
 	}
-#endif
 
 #ifdef CAPTURE_SCHED_PROC_FORK
 	if(!tp_sched_proc_fork) {
@@ -2748,16 +2599,11 @@ static int get_tracepoint_handles(void) {
 }
 #endif
 
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 #ifdef HAS_DEVNODE_ARG1_CONST
 static char *ppm_devnode(const struct device *dev, umode_t *mode)
 #else
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 3, 0)
 static char *ppm_devnode(struct device *dev, umode_t *mode)
-#else
-static char *ppm_devnode(struct device *dev, mode_t *mode)
-#endif /* LINUX_VERSION_CODE > KERNEL_VERSION(3, 3, 0) */
-#endif /* LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20) */
+#endif /* HAS_DEVNODE_ARG1_CONST */
 {
 	if(mode) {
 		*mode = 0400;
@@ -2769,88 +2615,6 @@ static char *ppm_devnode(struct device *dev, mode_t *mode)
 
 	return NULL;
 }
-#endif /* LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20) */
-
-static int do_cpu_callback(unsigned long cpu, long sd_action) {
-	struct ppm_ring_buffer_context *ring;
-	struct ppm_consumer_t *consumer;
-	struct event_data_t event_data;
-
-	if(sd_action != 0) {
-		rcu_read_lock();
-
-		list_for_each_entry_rcu(consumer, &g_consumer_list, node) {
-			ring = per_cpu_ptr(consumer->ring_buffers, cpu);
-			if(sd_action == 1) {
-				/*
-				 * If the cpu was offline when the consumer was created,
-				 * this won't do anything because we never created a ring
-				 * buffer. We can't safely create one here because we're
-				 * in atomic context, and the consumer needs to call open
-				 * on this device anyways, so do it in ppm_open.
-				 */
-				ring->cpu_online = true;
-			} else if(sd_action == 2) {
-				ring->cpu_online = false;
-			}
-		}
-
-		rcu_read_unlock();
-
-		event_data.category = PPMC_CONTEXT_SWITCH;
-		event_data.event_info.context_data.sched_prev = (void *)cpu;
-		event_data.event_info.context_data.sched_next = (void *)sd_action;
-		record_event_all_consumers(PPME_CPU_HOTPLUG_E, UF_NEVER_DROP, &event_data, INTERNAL_EVENTS);
-	}
-	return 0;
-}
-
-#if(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0))
-static int scap_cpu_online(unsigned int cpu) {
-	vpr_info("scap_cpu_online on cpu %d\n", cpu);
-	return do_cpu_callback(cpu, 1);
-}
-
-static int scap_cpu_offline(unsigned int cpu) {
-	vpr_info("scap_cpu_offline on cpu %d\n", cpu);
-	return do_cpu_callback(cpu, 2);
-}
-#else /* LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)) */
-/*
- * This gets called every time a CPU is added or removed
- */
-static int cpu_callback(struct notifier_block *self, unsigned long action, void *hcpu) {
-	unsigned long cpu = (unsigned long)hcpu;
-	long sd_action = 0;
-
-	switch(action) {
-	case CPU_UP_PREPARE:
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-	case CPU_UP_PREPARE_FROZEN:
-#endif
-		sd_action = 1;
-		break;
-	case CPU_DOWN_PREPARE:
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-	case CPU_DOWN_PREPARE_FROZEN:
-#endif
-		sd_action = 2;
-		break;
-	default:
-		break;
-	}
-
-	if(do_cpu_callback(cpu, sd_action) < 0)
-		return NOTIFY_BAD;
-	else
-		return NOTIFY_OK;
-}
-
-static struct notifier_block cpu_notifier = {
-        .notifier_call = &cpu_callback,
-        .next = NULL,
-};
-#endif /* LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0) */
 
 static int scap_init(void) {
 	dev_t dev;
@@ -2858,16 +2622,9 @@ static int scap_init(void) {
 	unsigned int num_cpus;
 	int ret;
 	int acrret = 0;
-#if(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0))
-	int hp_ret;
-#endif
 	int j;
 	int n_created_devices = 0;
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	struct device *device = NULL;
-#else
-	struct class_device *device = NULL;
-#endif
 	pr_info("driver loading, " DRIVER_NAME " " DRIVER_VERSION "\n");
 
 	ret = get_tracepoint_handles();
@@ -2900,17 +2657,10 @@ static int scap_init(void) {
 		goto init_module_err;
 	}
 
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	g_ppm_class->devnode = ppm_devnode;
-#endif
-
 	g_ppm_major = MAJOR(dev);
 	g_ppm_numdevs = num_cpus;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 4, 0)
-	g_ppm_devs = kmalloc(g_ppm_numdevs * sizeof(struct ppm_device), GFP_KERNEL);
-#else
 	g_ppm_devs = kmalloc_array(g_ppm_numdevs, sizeof(struct ppm_device), GFP_KERNEL);
-#endif
 	if(!g_ppm_devs) {
 		pr_err("can't allocate devices\n");
 		ret = -ENOMEM;
@@ -2930,17 +2680,12 @@ static int scap_init(void) {
 			goto init_module_err;
 		}
 
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-		device = device_create(
-#else
-		device = class_device_create(
-#endif
-		        g_ppm_class,
-		        NULL, /* no parent device */
-		        g_ppm_devs[j].dev,
-		        NULL, /* no additional data */
-		        DRIVER_DEVICE_NAME "%d",
-		        j);
+		device = device_create(g_ppm_class,
+		                       NULL, /* no parent device */
+		                       g_ppm_devs[j].dev,
+		                       NULL, /* no additional data */
+		                       DRIVER_DEVICE_NAME "%d",
+		                       j);
 
 		if(IS_ERR(device)) {
 			pr_err("error creating the device for  %s\n", DRIVER_DEVICE_NAME);
@@ -2964,25 +2709,6 @@ static int scap_init(void) {
 		goto init_module_err;
 	}
 
-	/*
-	 * Set up our callback in case we get a hotplug even while we are
-	 * initializing the cpu structures
-	 */
-#if(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0))
-	hp_ret = cpuhp_setup_state_nocalls(CPUHP_AP_ONLINE_DYN,
-	                                   DRIVER_NAME "/driver:online",
-	                                   scap_cpu_online,
-	                                   scap_cpu_offline);
-	if(hp_ret <= 0) {
-		pr_err("error registering cpu hotplug callback\n");
-		ret = hp_ret;
-		goto init_module_err;
-	}
-	hp_state = hp_ret;
-#else
-	register_cpu_notifier(&cpu_notifier);
-#endif
-
 	// Initialize globals
 	g_tracepoints_attached = 0;
 	for(j = 0; j < KMOD_PROG_ATTACHED_MAX; j++) {
@@ -2993,13 +2719,7 @@ static int scap_init(void) {
 
 init_module_err:
 	for(j = 0; j < n_created_devices; ++j) {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-		device_destroy(
-#else
-		class_device_destroy(
-#endif
-		        g_ppm_class,
-		        g_ppm_devs[j].dev);
+		device_destroy(g_ppm_class, g_ppm_devs[j].dev);
 
 		cdev_del(&g_ppm_devs[j].cdev);
 	}
@@ -3021,13 +2741,7 @@ static void scap_exit(void) {
 	pr_info("driver unloading\n");
 
 	for(j = 0; j < g_ppm_numdevs; ++j) {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
-		device_destroy(
-#else
-		class_device_destroy(
-#endif
-		        g_ppm_class,
-		        g_ppm_devs[j].dev);
+		device_destroy(g_ppm_class, g_ppm_devs[j].dev);
 		cdev_del(&g_ppm_devs[j].cdev);
 	}
 
@@ -3038,16 +2752,7 @@ static void scap_exit(void) {
 
 	kfree(g_ppm_devs);
 
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 	tracepoint_synchronize_unregister();
-#endif
-
-#if(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0))
-	if(hp_state > 0)
-		cpuhp_remove_state_nocalls(hp_state);
-#else
-	unregister_cpu_notifier(&cpu_notifier);
-#endif
 }
 
 module_init(scap_init);
@@ -3057,31 +2762,15 @@ MODULE_INFO(build_commit, DRIVER_COMMIT);
 MODULE_INFO(api_version, PPM_API_CURRENT_VERSION_STRING);
 MODULE_INFO(schema_version, PPM_SCHEMA_CURRENT_VERSION_STRING);
 
-/* the `const` qualifier will be discarded on old kernel versions (<`2.6.36`) */
 static int set_g_buffer_bytes_dim(const char *val, const struct kernel_param *kp) {
 	unsigned long dim = 0;
 
-	/* `kstrtoul` is defined only on these kernels.
-	 * https://elixir.bootlin.com/linux/v2.6.39/source/include/linux/kernel.h#L197
-	 */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)
 	int ret = 0;
 	ret = kstrtoul(val, 10, &dim);
 	if(ret != 0) {
 		pr_err("parsing of 'g_buffer_bytes_dim' failed!\n");
 		return -EINVAL;
 	}
-#else
-	/* You can find more info about the simple_strtoull behavior here!
-	 * https://elixir.bootlin.com/linux/latest/source/arch/x86/boot/string.c#L120
-	 */
-	char *endp = NULL;
-	dim = simple_strtoull(val, &endp, 10);
-	if(!endp || (*endp != '\0')) {
-		pr_err("parsing of 'g_buffer_bytes_dim' failed!\n");
-		return -EINVAL;
-	}
-#endif
 
 	if(!validate_buffer_bytes_dim(dim, PAGE_SIZE)) {
 		pr_err("the specified per-CPU ring buffer dimension (%lu) is not allowed! Please use a "
@@ -3093,20 +2782,11 @@ static int set_g_buffer_bytes_dim(const char *val, const struct kernel_param *kp
 	return param_set_ulong(val, kp);
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 36)
-/* `struct kernel_param_ops` and `module_param_cb` are defined only on kernels >= `2.6.36` */
 static const struct kernel_param_ops g_buffer_bytes_dim_ops = {
         .set = set_g_buffer_bytes_dim,
         .get = param_get_ulong,
 };
 module_param_cb(g_buffer_bytes_dim, &g_buffer_bytes_dim_ops, &g_buffer_bytes_dim, 0644);
-#else
-module_param_call(g_buffer_bytes_dim,
-                  set_g_buffer_bytes_dim,
-                  param_get_ulong,
-                  &g_buffer_bytes_dim,
-                  0644);
-#endif
 MODULE_PARM_DESC(
         g_buffer_bytes_dim,
         "This is the dimension of a single per-CPU buffer in bytes. Please note: this buffer will "
@@ -3114,7 +2794,5 @@ MODULE_PARM_DESC(
 module_param(max_consumers, uint, 0444);
 MODULE_PARM_DESC(max_consumers,
                  "Maximum number of consumers that can simultaneously open the devices");
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 20)
 module_param(verbose, bool, 0444);
-#endif
 MODULE_PARM_DESC(verbose, "Enable verbose logging");

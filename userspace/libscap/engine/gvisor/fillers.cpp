@@ -48,12 +48,6 @@ limitations under the License.
 namespace scap_gvisor {
 namespace fillers {
 
-// PPME_SYSCALL_CLONE_20_E
-// Event field validity issues: none
-int32_t fill_event_clone_20_e(scap_sized_buffer scap_buf, size_t* event_size, char* scap_err) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_CLONE_20_E, 0);
-}
-
 // PPME_SYSCALL_CLONE_20_X
 // Event field validity issues:
 // A) Always hardcoded due to value not available in native gVisor event:
@@ -117,12 +111,6 @@ int32_t fill_event_clone_20_x(scap_sized_buffer scap_buf,
 	                                pidns_init_start_ts);
 }
 
-// PPME_SYSCALL_FORK_20_E
-// Event field validity issues: none
-int32_t fill_event_fork_20_e(scap_sized_buffer scap_buf, size_t* event_size, char* scap_err) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_FORK_20_E, 0);
-}
-
 // PPME_SYSCALL_FORK_20_X
 // Event field validity issues:
 // A) Always hardcoded due to value not available in native gVisor event:
@@ -175,12 +163,6 @@ int32_t fill_event_fork_20_x(scap_sized_buffer scap_buf,
 	                                vtid,
 	                                vpid,
 	                                pidns_init_start_ts);
-}
-
-// PPME_SYSCALL_VFORK_20_E
-// Event field validity issues: none
-int32_t fill_event_vfork_20_e(scap_sized_buffer scap_buf, size_t* event_size, char* scap_err) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_VFORK_20_E, 0);
 }
 
 // PPME_SYSCALL_VFORK_20_X
@@ -237,20 +219,6 @@ int32_t fill_event_vfork_20_x(scap_sized_buffer scap_buf,
 	                                pidns_init_start_ts);
 }
 
-// PPME_SYSCALL_EXECVE_19_E
-// Event field validity issues: none
-int32_t fill_event_execve_19_e(scap_sized_buffer scap_buf,
-                               size_t* event_size,
-                               char* scap_err,
-                               const char* filename) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_EXECVE_19_E,
-	                                1,
-	                                filename);
-}
-
 // PPME_SYSCALL_EXECVE_19_X
 // Event field validity issues:
 // A) Always hardcoded due to value not available in native gVisor event:
@@ -262,7 +230,7 @@ int32_t fill_event_execve_19_e(scap_sized_buffer scap_buf,
 // - F11/vm_rss -- hardcoded to 0
 // - F12/vm_swap -- hardcoded to 0
 // - F16/tty -- hardcoded to 0
-// - F17/pgid -- hardcoded to 0
+// - F17/vpgid -- hardcoded to 0
 // - F18/loginuid -- hardcoded to UINT32_MAX
 // - F19/flags -- hardcoded to 0
 // - F20/cap_inheritable -- hardcoded to 0
@@ -275,6 +243,7 @@ int32_t fill_event_execve_19_e(scap_sized_buffer scap_buf,
 // B) Provided by caller, but caller sometimes specifies a hardcoded value
 //    due to value not available in native gVisor event:
 // - F26/uid -- some callers pass in hardcoded value of 0
+// - F29/gid -- some callers pass in hardcoded value of 0
 int32_t fill_event_execve_19_x(scap_sized_buffer scap_buf,
                                size_t* event_size,
                                char* scap_err,
@@ -287,30 +256,31 @@ int32_t fill_event_execve_19_x(scap_sized_buffer scap_buf,
                                const char* comm,
                                scap_const_sized_buffer cgroups,
                                scap_const_sized_buffer env,
-                               uint32_t uid) {
+                               uint32_t uid,
+                               uint32_t gid) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_EXECVE_19_X,
-	                                27,
-	                                res,
-	                                exe,
-	                                args,
-	                                tid,
-	                                pid,
-	                                -1,     // ptid -- INVALID
-	                                cwd,    // cwd
-	                                75000,  // fdlimit -- INVALID
-	                                0,      // pgft_maj -- INVALID
-	                                0,      // pgft_min -- INVALID
-	                                0,      // vm_size -- INVALID
-	                                0,      // vm_rss -- INVALID
-	                                0,      // vm_swap -- INVALID
-	                                comm,
-	                                cgroups,
-	                                env,
+	                                31,
+	                                res,         // res
+	                                exe,         // exe
+	                                args,        // args
+	                                tid,         // tid
+	                                pid,         // pid
+	                                -1,          // ptid -- INVALID
+	                                cwd,         // cwd
+	                                75000,       // fdlimit -- INVALID
+	                                0,           // pgft_maj -- INVALID
+	                                0,           // pgft_min -- INVALID
+	                                0,           // vm_size -- INVALID
+	                                0,           // vm_rss -- INVALID
+	                                0,           // vm_swap -- INVALID
+	                                comm,        // comm
+	                                cgroups,     // cgroups
+	                                env,         // env
 	                                0,           // tty -- INVALID
-	                                0,           // pgid -- INVALID
+	                                0,           // vpgid -- INVALID
 	                                UINT32_MAX,  // loginuid -- INVALID
 	                                0,           // flags -- INVALID
 	                                0,           // cap_inheritable -- INVALID
@@ -319,25 +289,12 @@ int32_t fill_event_execve_19_x(scap_sized_buffer scap_buf,
 	                                0,           // exe_ino -- INVALID
 	                                0,           // exe_ino_ctime -- INVALID
 	                                0,           // exe_ino_mtime -- INVALID
-	                                uid);        // uid
-}
-
-// PPME_SYSCALL_EXECVEAT_E
-// Event field validity issues: none
-int32_t fill_event_execveat_e(scap_sized_buffer scap_buf,
-                              size_t* event_size,
-                              char* scap_err,
-                              int64_t dirfd,
-                              const char* pathname,
-                              uint32_t flags) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_EXECVEAT_E,
-	                                3,
-	                                dirfd,
-	                                pathname,
-	                                flags);
+	                                uid,         // uid
+	                                exe,         // trusted_exepath
+	                                0,           // pgid -- INVALID
+	                                gid,         // gid
+	                                exe          // filename
+	);
 }
 
 // PPME_SYSCALL_EXECVEAT_X
@@ -351,7 +308,7 @@ int32_t fill_event_execveat_e(scap_sized_buffer scap_buf,
 // - F11/vm_rss -- hardcoded to 0
 // - F12/vm_swap -- hardcoded to 0
 // - F16/tty -- hardcoded to 0
-// - F17/pgid -- hardcoded to 0
+// - F17/vpgid -- hardcoded to 0
 // - F18/loginuid -- hardcoded to UINT32_MAX
 // - F19/flags -- hardcoded to 0
 // - F20/cap_inheritable -- hardcoded to 0
@@ -364,6 +321,7 @@ int32_t fill_event_execveat_e(scap_sized_buffer scap_buf,
 // B) Provided by caller, but caller sometimes specifies a hardcoded value
 //    due to value not available in native gVisor event:
 // - F26/uid -- some callers pass in hardcoded value of 0
+// - F29/gid -- some callers pass in hardcoded value of 0
 int32_t fill_event_execveat_x(scap_sized_buffer scap_buf,
                               size_t* event_size,
                               char* scap_err,
@@ -376,12 +334,13 @@ int32_t fill_event_execveat_x(scap_sized_buffer scap_buf,
                               const char* comm,
                               scap_const_sized_buffer cgroups,
                               scap_const_sized_buffer env,
-                              uint32_t uid) {
+                              uint32_t uid,
+                              uint32_t gid) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_EXECVEAT_X,
-	                                27,
+	                                30,
 	                                res,
 	                                exe,
 	                                args,
@@ -408,7 +367,11 @@ int32_t fill_event_execveat_x(scap_sized_buffer scap_buf,
 	                                0,           // exe_ino -- INVALID
 	                                0,           // exe_ino_ctime -- INVALID
 	                                0,           // exe_ino_mtime -- INVALID
-	                                uid);        // uid
+	                                uid,         // uid
+	                                exe,         // trusted_exepath
+	                                0,           // pgid -- INVALID
+	                                gid          // gid
+	);
 }
 
 // PPME_SYSCALL_PROCEXIT_1_E
@@ -542,6 +505,7 @@ int32_t fill_event_creat_e(scap_sized_buffer scap_buf,
 // A) Always hardcoded due to value not available in native gVisor event:
 // - F3/dev -- hardcoded to 0
 // - F4/ino -- hardcoded to 0
+// - F5/creat_flags -- hardcoded to 0
 int32_t fill_event_creat_x(scap_sized_buffer scap_buf,
                            size_t* event_size,
                            char* scap_err,
@@ -552,21 +516,13 @@ int32_t fill_event_creat_x(scap_sized_buffer scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_CREAT_X,
-	                                5,
+	                                6,
 	                                fd,
 	                                name,
 	                                mode,
 	                                0,   // dev -- INVALID
-	                                0);  // ino -- INVALID
-}
-
-// PPME_SYSCALL_CLOSE_E
-// Event field validity issues: none
-int32_t fill_event_close_e(scap_sized_buffer scap_buf,
-                           size_t* event_size,
-                           char* scap_err,
-                           int64_t fd) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_CLOSE_E, 1, fd);
+	                                0,   // ino -- INVALID
+	                                0);  // creat_flags -- INVALID
 }
 
 // PPME_SYSCALL_CLOSE_X
@@ -574,24 +530,15 @@ int32_t fill_event_close_e(scap_sized_buffer scap_buf,
 int32_t fill_event_close_x(scap_sized_buffer scap_buf,
                            size_t* event_size,
                            char* scap_err,
-                           int64_t res) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_CLOSE_X, 1, res);
-}
-
-// PPME_SYSCALL_READ_E
-// Event field validity issues: none
-int32_t fill_event_read_e(scap_sized_buffer scap_buf,
-                          size_t* event_size,
-                          char* scap_err,
-                          int64_t fd,
-                          uint32_t size) {
+                           int64_t res,
+                           int64_t fd) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
-	                                PPME_SYSCALL_READ_E,
+	                                PPME_SYSCALL_CLOSE_X,
 	                                2,
-	                                fd,
-	                                size);
+	                                res,
+	                                fd);
 }
 
 // PPME_SYSCALL_READ_X
@@ -613,24 +560,6 @@ int32_t fill_event_read_x(scap_sized_buffer scap_buf,
 	                                scap_const_sized_buffer{NULL, 0},  // data -- INVALID
 	                                fd,
 	                                size);
-}
-
-// PPME_SYSCALL_PREAD_E
-// Event field validity issues: none
-int32_t fill_event_pread_e(scap_sized_buffer scap_buf,
-                           size_t* event_size,
-                           char* scap_err,
-                           int64_t fd,
-                           uint32_t size,
-                           uint64_t pos) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_PREAD_E,
-	                                3,
-	                                fd,
-	                                size,
-	                                pos);
 }
 
 // PPME_SYSCALL_PREAD_X
@@ -656,15 +585,6 @@ int32_t fill_event_pread_x(scap_sized_buffer scap_buf,
 	                                pos);
 }
 
-// PPME_SYSCALL_READV_E
-// Event field validity issues: none
-int32_t fill_event_readv_e(scap_sized_buffer scap_buf,
-                           size_t* event_size,
-                           char* scap_err,
-                           int64_t fd) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_READV_E, 1, fd);
-}
-
 // PPME_SYSCALL_READV_X
 // Event field validity issues:
 // A) Always hardcoded due to value not available in native gVisor event:
@@ -673,31 +593,17 @@ int32_t fill_event_readv_x(scap_sized_buffer scap_buf,
                            size_t* event_size,
                            char* scap_err,
                            int64_t res,
-                           uint32_t size) {
+                           uint32_t size,
+                           int64_t fd) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_READV_X,
-	                                3,
+	                                4,
 	                                res,
 	                                size,
-	                                scap_const_sized_buffer{NULL, 0});  // data -- INVALID
-}
-
-// PPME_SYSCALL_PREADV_E
-// Event field validity issues: none
-int32_t fill_event_preadv_e(scap_sized_buffer scap_buf,
-                            size_t* event_size,
-                            char* scap_err,
-                            int64_t fd,
-                            uint64_t pos) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_PREADV_E,
-	                                2,
-	                                fd,
-	                                pos);
+	                                scap_const_sized_buffer{NULL, 0},  // data -- INVALID
+	                                fd);
 }
 
 // PPME_SYSCALL_PREADV_X
@@ -708,15 +614,19 @@ int32_t fill_event_preadv_x(scap_sized_buffer scap_buf,
                             size_t* event_size,
                             char* scap_err,
                             int64_t res,
-                            uint32_t size) {
+                            uint32_t size,
+                            int64_t fd,
+                            uint64_t pos) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_PREADV_X,
-	                                3,
+	                                5,
 	                                res,
 	                                size,
-	                                scap_const_sized_buffer{NULL, 0});  // data -- INVALID
+	                                scap_const_sized_buffer{NULL, 0},  // data -- INVALID
+	                                fd,
+	                                pos);
 }
 
 // PPME_SYSCALL_CONNECT_E
@@ -744,33 +654,17 @@ int32_t fill_event_connect_x(scap_sized_buffer scap_buf,
                              char* scap_err,
                              int64_t res,
                              scap_const_sized_buffer tuple,
-                             int64_t fd) {
+                             int64_t fd,
+                             scap_const_sized_buffer addr) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SOCKET_CONNECT_X,
-	                                3,
+	                                4,
 	                                res,
 	                                tuple,  // local addr hardcoded 0 -- INVALID
-	                                fd);
-}
-
-// PPME_SYSCALL_SOCKET_E
-// Event field validity issues: none
-int32_t fill_event_socket_e(scap_sized_buffer scap_buf,
-                            size_t* event_size,
-                            char* scap_err,
-                            uint32_t domain,
-                            uint32_t type,
-                            uint32_t protocol) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SOCKET_SOCKET_E,
-	                                3,
-	                                domain,
-	                                type,
-	                                protocol);
+	                                fd,
+	                                addr);
 }
 
 // PPME_SYSCALL_SOCKET_X
@@ -793,12 +687,6 @@ int32_t fill_event_socket_x(scap_sized_buffer scap_buf,
 	                                protocol);
 }
 
-// PPME_SYSCALL_CHDIR_E
-// Event field validity issues: none
-int32_t fill_event_chdir_e(scap_sized_buffer scap_buf, size_t* event_size, char* scap_err) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_CHDIR_E, 0);
-}
-
 // PPME_SYSCALL_CHDIR_X
 // Event field validity issues: none
 int32_t fill_event_chdir_x(scap_sized_buffer scap_buf,
@@ -815,31 +703,20 @@ int32_t fill_event_chdir_x(scap_sized_buffer scap_buf,
 	                                path);
 }
 
-// PPME_SYSCALL_FCHDIR_E
-// Event field validity issues: none
-int32_t fill_event_fchdir_e(scap_sized_buffer scap_buf,
-                            size_t* event_size,
-                            char* scap_err,
-                            int64_t fd) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_FCHDIR_E, 1, fd);
-}
-
 // PPME_SYSCALL_FCHDIR_X
 // Event field validity issues: none
 int32_t fill_event_fchdir_x(scap_sized_buffer scap_buf,
                             size_t* event_size,
                             char* scap_err,
-                            int64_t res) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_FCHDIR_X, 1, res);
-}
-
-// PPME_SYSCALL_SETUID_E
-// Event field validity issues: none
-int32_t fill_event_setuid_e(scap_sized_buffer scap_buf,
-                            size_t* event_size,
-                            char* scap_err,
-                            uint32_t uid) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_SETUID_E, 1, uid);
+                            int64_t res,
+                            int64_t fd) {
+	return scap_event_encode_params(scap_buf,
+	                                event_size,
+	                                scap_err,
+	                                PPME_SYSCALL_FCHDIR_X,
+	                                2,
+	                                res,
+	                                fd);
 }
 
 // PPME_SYSCALL_SETUID_X
@@ -847,17 +724,15 @@ int32_t fill_event_setuid_e(scap_sized_buffer scap_buf,
 int32_t fill_event_setuid_x(scap_sized_buffer scap_buf,
                             size_t* event_size,
                             char* scap_err,
-                            int64_t res) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_SETUID_X, 1, res);
-}
-
-// PPME_SYSCALL_SETGID_E
-// Event field validity issues: none
-int32_t fill_event_setgid_e(scap_sized_buffer scap_buf,
-                            size_t* event_size,
-                            char* scap_err,
-                            uint32_t gid) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_SETGID_E, 1, gid);
+                            int64_t res,
+                            uint32_t uid) {
+	return scap_event_encode_params(scap_buf,
+	                                event_size,
+	                                scap_err,
+	                                PPME_SYSCALL_SETUID_X,
+	                                2,
+	                                res,
+	                                uid);
 }
 
 // PPME_SYSCALL_SETGID_X
@@ -865,14 +740,15 @@ int32_t fill_event_setgid_e(scap_sized_buffer scap_buf,
 int32_t fill_event_setgid_x(scap_sized_buffer scap_buf,
                             size_t* event_size,
                             char* scap_err,
-                            int64_t res) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_SETGID_X, 1, res);
-}
-
-// PPME_SYSCALL_SETSID_E
-// Event field validity issues: none
-int32_t fill_event_setsid_e(scap_sized_buffer scap_buf, size_t* event_size, char* scap_err) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_SETSID_E, 0);
+                            int64_t res,
+                            uint32_t gid) {
+	return scap_event_encode_params(scap_buf,
+	                                event_size,
+	                                scap_err,
+	                                PPME_SYSCALL_SETGID_X,
+	                                2,
+	                                res,
+	                                gid);
 }
 
 // PPME_SYSCALL_SETSID_X
@@ -884,54 +760,24 @@ int32_t fill_event_setsid_x(scap_sized_buffer scap_buf,
 	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_SETSID_X, 1, res);
 }
 
-// PPME_SYSCALL_SETRESUID_E
+// PPME_SYSCALL_SETRESUID_X
 // Event field validity issues: none
-int32_t fill_event_setresuid_e(scap_sized_buffer scap_buf,
+int32_t fill_event_setresuid_x(scap_sized_buffer scap_buf,
                                size_t* event_size,
                                char* scap_err,
+                               int64_t res,
                                uint32_t ruid,
                                uint32_t euid,
                                uint32_t suid) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
-	                                PPME_SYSCALL_SETRESUID_E,
-	                                3,
+	                                PPME_SYSCALL_SETRESUID_X,
+	                                4,
+	                                res,
 	                                ruid,
 	                                euid,
 	                                suid);
-}
-
-// PPME_SYSCALL_SETRESUID_X
-// Event field validity issues: none
-int32_t fill_event_setresuid_x(scap_sized_buffer scap_buf,
-                               size_t* event_size,
-                               char* scap_err,
-                               int64_t res) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_SETRESUID_X,
-	                                1,
-	                                res);
-}
-
-// PPME_SYSCALL_SETRESGID_E
-// Event field validity issues: none
-int32_t fill_event_setresgid_e(scap_sized_buffer scap_buf,
-                               size_t* event_size,
-                               char* scap_err,
-                               uint32_t rgid,
-                               uint32_t egid,
-                               uint32_t sgid) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_SETRESGID_E,
-	                                3,
-	                                rgid,
-	                                egid,
-	                                sgid);
 }
 
 // PPME_SYSCALL_SETRESGID_X
@@ -939,29 +785,19 @@ int32_t fill_event_setresgid_e(scap_sized_buffer scap_buf,
 int32_t fill_event_setresgid_x(scap_sized_buffer scap_buf,
                                size_t* event_size,
                                char* scap_err,
-                               int64_t res) {
+                               int64_t res,
+                               uint32_t rgid,
+                               uint32_t egid,
+                               uint32_t sgid) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_SETRESGID_X,
-	                                1,
-	                                res);
-}
-
-// PPME_SYSCALL_PRLIMIT_E
-// Event field validity issues: none
-int32_t fill_event_prlimit_e(scap_sized_buffer scap_buf,
-                             size_t* event_size,
-                             char* scap_err,
-                             int64_t pid,
-                             uint8_t resource) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_PRLIMIT_E,
-	                                2,
-	                                pid,
-	                                resource);
+	                                4,
+	                                res,
+	                                rgid,
+	                                egid,
+	                                sgid);
 }
 
 // PPME_SYSCALL_PRLIMIT_X
@@ -986,12 +822,6 @@ int32_t fill_event_prlimit_x(scap_sized_buffer scap_buf,
 	                                oldmax);
 }
 
-// PPME_SYSCALL_PIPE_E
-// Event field validity issues: none
-int32_t fill_event_pipe_e(scap_sized_buffer scap_buf, size_t* event_size, char* scap_err) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_PIPE_E, 0);
-}
-
 // PPME_SYSCALL_PIPE_X
 // Event field validity issues:
 // A) Always hardcoded due to value not available in native gVisor event:
@@ -1013,22 +843,6 @@ int32_t fill_event_pipe_x(scap_sized_buffer scap_buf,
 	                                0);  // ino -- INVALID
 }
 
-// PPME_SYSCALL_FCNTL_E
-// Event field validity issues: none
-int32_t fill_event_fcntl_e(scap_sized_buffer scap_buf,
-                           size_t* event_size,
-                           char* scap_err,
-                           int64_t fd,
-                           uint8_t cmd) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_FCNTL_E,
-	                                2,
-	                                fd,
-	                                cmd);
-}
-
 // PPME_SYSCALL_FCNTL_X
 // Event field validity issues: none
 int32_t fill_event_fcntl_x(scap_sized_buffer scap_buf,
@@ -1036,15 +850,6 @@ int32_t fill_event_fcntl_x(scap_sized_buffer scap_buf,
                            char* scap_err,
                            int64_t res) {
 	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_FCNTL_X, 1, res);
-}
-
-// PPME_SYSCALL_DUP_1_E
-// Event field validity issues: none
-int32_t fill_event_dup_1_e(scap_sized_buffer scap_buf,
-                           size_t* event_size,
-                           char* scap_err,
-                           int64_t fd) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_DUP_1_E, 1, fd);
 }
 
 // PPME_SYSCALL_DUP_1_X
@@ -1063,15 +868,6 @@ int32_t fill_event_dup_1_x(scap_sized_buffer scap_buf,
 	                                oldfd);
 }
 
-// PPME_SYSCALL_DUP2_E
-// Event field validity issues: none
-int32_t fill_event_dup2_e(scap_sized_buffer scap_buf,
-                          size_t* event_size,
-                          char* scap_err,
-                          int64_t fd) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_DUP2_E, 1, fd);
-}
-
 // PPME_SYSCALL_DUP2_X
 // Event field validity issues: none
 int32_t fill_event_dup2_x(scap_sized_buffer scap_buf,
@@ -1088,15 +884,6 @@ int32_t fill_event_dup2_x(scap_sized_buffer scap_buf,
 	                                res,
 	                                oldfd,
 	                                newfd);
-}
-
-// PPME_SYSCALL_DUP3_E
-// Event field validity issues: none
-int32_t fill_event_dup3_e(scap_sized_buffer scap_buf,
-                          size_t* event_size,
-                          char* scap_err,
-                          int64_t fd) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_DUP3_E, 1, fd);
 }
 
 // PPME_SYSCALL_DUP3_X
@@ -1119,42 +906,24 @@ int32_t fill_event_dup3_x(scap_sized_buffer scap_buf,
 	                                flags);
 }
 
-// PPME_SYSCALL_SIGNALFD_E
+// PPME_SYSCALL_SIGNALFD_X
 // Event field validity issues: none
-int32_t fill_event_signalfd_e(scap_sized_buffer scap_buf,
+int32_t fill_event_signalfd_x(scap_sized_buffer scap_buf,
                               size_t* event_size,
                               char* scap_err,
+                              int64_t res,
                               int64_t fd,
                               uint32_t mask,
                               uint8_t flags) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
-	                                PPME_SYSCALL_SIGNALFD_E,
-	                                3,
+	                                PPME_SYSCALL_SIGNALFD_X,
+	                                4,
+	                                res,
 	                                fd,
 	                                mask,
 	                                flags);
-}
-
-// PPME_SYSCALL_SIGNALFD_X
-// Event field validity issues: none
-int32_t fill_event_signalfd_x(scap_sized_buffer scap_buf,
-                              size_t* event_size,
-                              char* scap_err,
-                              int64_t res) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_SIGNALFD_X,
-	                                1,
-	                                res);
-}
-
-// PPME_SYSCALL_CHROOT_E
-// Event field validity issues: none
-int32_t fill_event_chroot_e(scap_sized_buffer scap_buf, size_t* event_size, char* scap_err) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_CHROOT_E, 0);
 }
 
 // PPME_SYSCALL_CHROOT_X
@@ -1173,22 +942,6 @@ int32_t fill_event_chroot_x(scap_sized_buffer scap_buf,
 	                                path);
 }
 
-// PPME_SYSCALL_EVENTFD_E
-// Event field validity issues: none
-int32_t fill_event_eventfd_e(scap_sized_buffer scap_buf,
-                             size_t* event_size,
-                             char* scap_err,
-                             uint64_t initval,
-                             uint32_t flags) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_EVENTFD_E,
-	                                2,
-	                                initval,
-	                                flags);
-}
-
 // PPME_SYSCALL_EVENTFD_X
 // Event field validity issues: none
 int32_t fill_event_eventfd_x(scap_sized_buffer scap_buf,
@@ -1196,15 +949,6 @@ int32_t fill_event_eventfd_x(scap_sized_buffer scap_buf,
                              char* scap_err,
                              int64_t res) {
 	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SYSCALL_EVENTFD_X, 1, res);
-}
-
-// PPME_SYSCALL_BIND_E
-// Event field validity issues: none
-int32_t fill_event_bind_e(scap_sized_buffer scap_buf,
-                          size_t* event_size,
-                          char* scap_err,
-                          int64_t fd) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SOCKET_BIND_E, 1, fd);
 }
 
 // PPME_SYSCALL_BIND_X
@@ -1223,12 +967,6 @@ int32_t fill_event_bind_x(scap_sized_buffer scap_buf,
 	                                res,
 	                                addr,
 	                                fd);
-}
-
-// PPME_SYSCALL_ACCEPT_5_E
-// Event field validity issues: none
-int32_t fill_event_accept_5_e(scap_sized_buffer scap_buf, size_t* event_size, char* scap_err) {
-	return scap_event_encode_params(scap_buf, event_size, scap_err, PPME_SOCKET_ACCEPT_5_E, 0);
 }
 
 // PPME_SYSCALL_ACCEPT_5_X
@@ -1255,20 +993,6 @@ int32_t fill_event_accept_5_x(scap_sized_buffer scap_buf,
 	                                0);     // queuemax -- INVALID
 }
 
-// PPME_SYSCALL_ACCEPT4_6_E
-// Event field validity issues: none
-int32_t fill_event_accept4_6_e(scap_sized_buffer scap_buf,
-                               size_t* event_size,
-                               char* scap_err,
-                               int32_t flags) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SOCKET_ACCEPT4_6_E,
-	                                1,
-	                                flags);
-}
-
 // PPME_SYSCALL_ACCEPT4_6_X
 // Event field validity issues:
 // A) Always hardcoded due to value not available in native gVisor event:
@@ -1280,32 +1004,18 @@ int32_t fill_event_accept4_6_x(scap_sized_buffer scap_buf,
                                size_t* event_size,
                                char* scap_err,
                                int64_t fd,
-                               scap_const_sized_buffer tuple) {
+                               scap_const_sized_buffer tuple,
+                               int32_t flags) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SOCKET_ACCEPT4_6_X,
-	                                5,
+	                                6,
 	                                fd,
 	                                tuple,  // local address portion hardcoded to 0 -- INVALID
 	                                0,      // queuepct -- INVALID
 	                                0,      // queuelen -- INVALID
-	                                0);     // queuemax -- INVALID
-}
-
-// PPME_SYSCALL_TIMERFD_CREATE_E
-// Event field validity issues: none
-int32_t fill_event_timerfd_create_e(scap_sized_buffer scap_buf,
-                                    size_t* event_size,
-                                    char* scap_err,
-                                    uint8_t clockid,
-                                    uint8_t flags) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_TIMERFD_CREATE_E,
-	                                2,
-	                                clockid,
+	                                0,      // queuemax -- INVALID
 	                                flags);
 }
 
@@ -1314,26 +1024,16 @@ int32_t fill_event_timerfd_create_e(scap_sized_buffer scap_buf,
 int32_t fill_event_timerfd_create_x(scap_sized_buffer scap_buf,
                                     size_t* event_size,
                                     char* scap_err,
-                                    int64_t res) {
+                                    int64_t res,
+                                    uint8_t clockid,
+                                    uint8_t flags) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_TIMERFD_CREATE_X,
-	                                1,
-	                                res);
-}
-
-// PPME_SYSCALL_INOTIFY_INIT_E
-// Event field validity issues: none
-int32_t fill_event_inotify_init_e(scap_sized_buffer scap_buf,
-                                  size_t* event_size,
-                                  char* scap_err,
-                                  uint8_t flags) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_INOTIFY_INIT_E,
-	                                1,
+	                                3,
+	                                res,
+	                                clockid,
 	                                flags);
 }
 
@@ -1342,31 +1042,15 @@ int32_t fill_event_inotify_init_e(scap_sized_buffer scap_buf,
 int32_t fill_event_inotify_init_x(scap_sized_buffer scap_buf,
                                   size_t* event_size,
                                   char* scap_err,
-                                  int64_t res) {
+                                  int64_t res,
+                                  uint8_t flags) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_INOTIFY_INIT_X,
-	                                1,
-	                                res);
-}
-
-// PPME_SYSCALL_SOCKETPAIR_E
-// Event field validity issues: none
-int32_t fill_event_socketpair_e(scap_sized_buffer scap_buf,
-                                size_t* event_size,
-                                char* scap_err,
-                                uint32_t domain,
-                                uint32_t type,
-                                uint32_t proto) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SOCKET_SOCKETPAIR_E,
-	                                3,
-	                                domain,
-	                                type,
-	                                proto);
+	                                2,
+	                                res,
+	                                flags);
 }
 
 // PPME_SYSCALL_SOCKETPAIR_X
@@ -1392,22 +1076,6 @@ int32_t fill_event_socketpair_x(scap_sized_buffer scap_buf,
 	                                0);  // peer -- INVALID
 }
 
-// PPME_SYSCALL_WRITE_E
-// Event field validity issues: none
-int32_t fill_event_write_e(scap_sized_buffer scap_buf,
-                           size_t* event_size,
-                           char* scap_err,
-                           int64_t fd,
-                           uint32_t size) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_WRITE_E,
-	                                2,
-	                                fd,
-	                                size);
-}
-
 // PPME_SYSCALL_WRITE_X
 // Event field validity issues:
 // A) Always hardcoded due to value not available in native gVisor event:
@@ -1415,32 +1083,18 @@ int32_t fill_event_write_e(scap_sized_buffer scap_buf,
 int32_t fill_event_write_x(scap_sized_buffer scap_buf,
                            size_t* event_size,
                            char* scap_err,
-                           int64_t res) {
+                           int64_t res,
+                           int64_t fd,
+                           uint32_t size) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_WRITE_X,
-	                                2,
+	                                4,
 	                                res,
-	                                scap_const_sized_buffer{NULL, 0});  // data -- INVALID
-}
-
-// PPME_SYSCALL_PWRITE_E
-// Event field validity issues: none
-int32_t fill_event_pwrite_e(scap_sized_buffer scap_buf,
-                            size_t* event_size,
-                            char* scap_err,
-                            int64_t fd,
-                            uint32_t size,
-                            uint64_t pos) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_PWRITE_E,
-	                                3,
+	                                scap_const_sized_buffer{NULL, 0},
 	                                fd,
-	                                size,
-	                                pos);
+	                                size);  // data -- INVALID
 }
 
 // PPME_SYSCALL_PWRITE_X
@@ -1450,30 +1104,20 @@ int32_t fill_event_pwrite_e(scap_sized_buffer scap_buf,
 int32_t fill_event_pwrite_x(scap_sized_buffer scap_buf,
                             size_t* event_size,
                             char* scap_err,
-                            int64_t res) {
+                            int64_t res,
+                            int64_t fd,
+                            uint32_t size,
+                            uint64_t pos) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_PWRITE_X,
-	                                2,
+	                                5,
 	                                res,
-	                                scap_const_sized_buffer{NULL, 0});  // data -- INVALID
-}
-
-// PPME_SYSCALL_WRITEV_E
-// Event field validity issues: none
-int32_t fill_event_writev_e(scap_sized_buffer scap_buf,
-                            size_t* event_size,
-                            char* scap_err,
-                            int64_t fd,
-                            uint32_t size) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_WRITEV_E,
-	                                2,
+	                                scap_const_sized_buffer{NULL, 0},
 	                                fd,
-	                                size);
+	                                size,
+	                                pos);  // data -- INVALID
 }
 
 // PPME_SYSCALL_WRITEV_X
@@ -1483,32 +1127,18 @@ int32_t fill_event_writev_e(scap_sized_buffer scap_buf,
 int32_t fill_event_writev_x(scap_sized_buffer scap_buf,
                             size_t* event_size,
                             char* scap_err,
-                            int64_t res) {
+                            int64_t res,
+                            int64_t fd,
+                            uint32_t size) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_WRITEV_X,
-	                                2,
+	                                4,
 	                                res,
-	                                scap_const_sized_buffer{NULL, 0});  // data -- INVALID
-}
-
-// PPME_SYSCALL_PWRITEV_E
-// Event field validity issues: none
-int32_t fill_event_pwritev_e(scap_sized_buffer scap_buf,
-                             size_t* event_size,
-                             char* scap_err,
-                             int64_t fd,
-                             uint32_t size,
-                             uint64_t pos) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_PWRITEV_E,
-	                                3,
+	                                scap_const_sized_buffer{NULL, 0},  // data -- INVALID
 	                                fd,
-	                                size,
-	                                pos);
+	                                size);
 }
 
 // PPME_SYSCALL_PWRITEV_X
@@ -1518,38 +1148,20 @@ int32_t fill_event_pwritev_e(scap_sized_buffer scap_buf,
 int32_t fill_event_pwritev_x(scap_sized_buffer scap_buf,
                              size_t* event_size,
                              char* scap_err,
-                             int64_t res) {
+                             int64_t res,
+                             int64_t fd,
+                             uint32_t size,
+                             uint64_t pos) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_PWRITEV_X,
-	                                2,
+	                                5,
 	                                res,
-	                                scap_const_sized_buffer{NULL, 0});  // data -- INVALID
-}
-
-// PPME_SYSCALL_MMAP_E
-// Event field validity issues: none
-int32_t fill_event_mmap_e(scap_sized_buffer scap_buf,
-                          size_t* event_size,
-                          char* scap_err,
-                          uint64_t addr,
-                          uint64_t length,
-                          uint32_t prot,
-                          uint32_t flags,
-                          int64_t fd,
-                          uint64_t offset) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_MMAP_E,
-	                                6,
-	                                addr,
-	                                length,
-	                                prot,
-	                                flags,
+	                                scap_const_sized_buffer{NULL, 0},  // data -- INVALID
 	                                fd,
-	                                offset);
+	                                size,
+	                                pos);
 }
 
 // PPME_SYSCALL_MMAP_X
@@ -1561,32 +1173,28 @@ int32_t fill_event_mmap_e(scap_sized_buffer scap_buf,
 int32_t fill_event_mmap_x(scap_sized_buffer scap_buf,
                           size_t* event_size,
                           char* scap_err,
-                          int64_t res) {
+                          int64_t res,
+                          uint64_t addr,
+                          uint64_t length,
+                          uint32_t prot,
+                          uint32_t flags,
+                          int64_t fd,
+                          uint64_t offset) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_MMAP_X,
-	                                4,
+	                                10,
 	                                res,
-	                                0,   // vm_size -- INVALID
-	                                0,   // vm_rss -- INVALID
-	                                0);  // vm_swap -- INVALID
-}
-
-// PPME_SYSCALL_MUNMAP_E
-// Event field validity issues: none
-int32_t fill_event_munmap_e(scap_sized_buffer scap_buf,
-                            size_t* event_size,
-                            char* scap_err,
-                            uint64_t addr,
-                            uint64_t length) {
-	return scap_event_encode_params(scap_buf,
-	                                event_size,
-	                                scap_err,
-	                                PPME_SYSCALL_MUNMAP_E,
-	                                6,
+	                                0,  // vm_size -- INVALID
+	                                0,  // vm_rss -- INVALID
+	                                0,  // vm_swap -- INVALID
 	                                addr,
-	                                length);
+	                                length,
+	                                prot,
+	                                flags,
+	                                fd,
+	                                offset);
 }
 
 // PPME_SYSCALL_MUNMAP_X
@@ -1598,16 +1206,20 @@ int32_t fill_event_munmap_e(scap_sized_buffer scap_buf,
 int32_t fill_event_munmap_x(scap_sized_buffer scap_buf,
                             size_t* event_size,
                             char* scap_err,
-                            int64_t res) {
+                            int64_t res,
+                            uint64_t addr,
+                            uint64_t length) {
 	return scap_event_encode_params(scap_buf,
 	                                event_size,
 	                                scap_err,
 	                                PPME_SYSCALL_MUNMAP_X,
-	                                4,
+	                                6,
 	                                res,
-	                                0,   // vm_size -- INVALID
-	                                0,   // vm_rss -- INVALID
-	                                0);  // vm_swap -- INVALID
+	                                0,  // vm_size -- INVALID
+	                                0,  // vm_rss -- INVALID
+	                                0,  // vm_swap -- INVALID
+	                                addr,
+	                                length);
 }
 
 }  // namespace fillers

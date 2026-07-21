@@ -356,20 +356,14 @@ static __always_inline unsigned long bpf_syscall_get_argument_from_ctx(void *ctx
 }
 
 static __always_inline unsigned long bpf_syscall_get_socketcall_arg(void *ctx, int idx) {
-	unsigned long arg = 0;
-	unsigned long args_pointer = 0;
-
-	args_pointer = bpf_syscall_get_argument_from_ctx(ctx, 1);
+	unsigned long args_pointer = bpf_syscall_get_argument_from_ctx(ctx, 1);
 	if(bpf_in_ia32_syscall()) {
-		bpf_probe_read_user(&arg,
-		                    sizeof(uint32_t),
-		                    (void *)(args_pointer + (idx * sizeof(uint32_t))));
+		uint32_t *ptr = (uint32_t *)args_pointer;
+		return _READ_USER(ptr[idx]);
 	} else {
-		bpf_probe_read_user(&arg,
-		                    sizeof(unsigned long),
-		                    (void *)(args_pointer + (idx * sizeof(unsigned long))));
+		unsigned long *ptr = (unsigned long *)args_pointer;
+		return _READ_USER(ptr[idx]);
 	}
-	return arg;
 }
 
 static __always_inline unsigned long bpf_syscall_get_argument(struct filler_data *data, int idx) {
@@ -548,7 +542,6 @@ static __always_inline int bpf_test_bit(int nr, unsigned long *addr) {
 	return 1UL & (_READ(addr[BIT_WORD(nr)]) >> (nr & (BITS_PER_LONG - 1)));
 }
 
-#if defined(CAPTURE_SCHED_PROC_FORK) || defined(CAPTURE_SCHED_PROC_EXEC)
 static __always_inline bool bpf_drop_syscall_exit_events(void *ctx, ppm_event_code evt_type) {
 	long ret = 0;
 	switch(evt_type) {
@@ -569,23 +562,19 @@ static __always_inline bool bpf_drop_syscall_exit_events(void *ctx, ppm_event_co
 		return ret == 0;
 #endif
 
-		/* If `CAPTURE_SCHED_PROC_EXEC` logic is enabled we collect execve-family
-		 * exit events through a dedicated tracepoint so we can ignore them here.
-		 */
-#ifdef CAPTURE_SCHED_PROC_EXEC
 	case PPME_SYSCALL_EXECVE_19_X:
 	case PPME_SYSCALL_EXECVEAT_X:
+		/* We collect execve-family successful exit events through a dedicated `sched_process_exec`
+		 * tracepoint , so we can ignore them here.
+		 */
 		ret = bpf_syscall_get_retval(ctx);
-		/* We ignore only successful events, so ret == 0! */
 		return ret == 0;
-#endif
 
 	default:
 		break;
 	}
 	return false;
 }
-#endif
 
 static __always_inline bool drop_event(void *ctx,
                                        struct scap_bpf_per_cpu_state *state,
@@ -605,45 +594,6 @@ static __always_inline bool drop_event(void *ctx,
 
 		break;
 	}
-	case PPME_SYSCALL_CLOSE_E: {
-		struct sys_enter_args *args;
-		struct files_struct *files;
-		struct task_struct *task;
-		unsigned long *open_fds;
-		struct fdtable *fdt;
-		int close_fd;
-		int max_fds;
-
-		close_fd = bpf_syscall_get_argument_from_ctx(ctx, 0);
-		if(close_fd < 0)
-			return true;
-
-		task = (struct task_struct *)bpf_get_current_task();
-		if(!task)
-			break;
-
-		files = _READ(task->files);
-		if(!files)
-			break;
-
-		fdt = _READ(files->fdt);
-		if(!fdt)
-			break;
-
-		max_fds = _READ(fdt->max_fds);
-		if(close_fd >= max_fds)
-			return true;
-
-		open_fds = _READ(fdt->open_fds);
-		if(!open_fds)
-			break;
-
-		if(!bpf_test_bit(close_fd, open_fds))
-			return true;
-
-		break;
-	}
-	case PPME_SYSCALL_FCNTL_E:
 	case PPME_SYSCALL_FCNTL_X: {
 		long cmd = bpf_syscall_get_argument_from_ctx(ctx, 1);
 

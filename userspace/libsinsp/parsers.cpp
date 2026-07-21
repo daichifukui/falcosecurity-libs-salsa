@@ -27,43 +27,58 @@ limitations under the License.
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
+#include <cinttypes>
 #include <limits>
 
-#include <libsinsp/container_engine/mesos.h>
 #include <libsinsp/sinsp.h>
 #include <libsinsp/sinsp_int.h>
 #include <libsinsp/parsers.h>
 #include <libsinsp/sinsp_errno.h>
 #include <libsinsp/filter.h>
-#include <libsinsp/filterchecks.h>
 #include <libscap/strl.h>
 #include <libsinsp/plugin_manager.h>
 #include <libsinsp/sinsp_observer.h>
-#include <libsinsp/sinsp_int.h>
 #include <libsinsp/user.h>
+#include <libsinsp/packed_data.h>
 
-#if !defined(MINIMAL_BUILD) && !defined(__EMSCRIPTEN__)
-#include <libsinsp/container_engine/docker/async_source.h>
-#endif
+sinsp_parser::sinsp_parser(const sinsp_mode &sinsp_mode,
+                           const scap_machine_info *const &machine_info,
+                           const std::vector<std::string> &event_sources,
+                           const size_t syscall_event_source_idx,
+                           const sinsp_network_interfaces &network_interfaces,
+                           const bool &hostname_and_port_resolution_enabled,
+                           const sinsp_threadinfo_factory &threadinfo_factory,
+                           const sinsp_fdinfo_factory &fdinfo_factory,
+                           const std::shared_ptr<const sinsp_plugin> &input_plugin,
+                           const plugin_tables &plugin_tables,
+                           const bool &large_envs_enabled,
+                           const std::shared_ptr<sinsp_plugin_manager> &plugin_manager,
+                           const std::shared_ptr<sinsp_thread_manager> &thread_manager,
+                           const std::shared_ptr<sinsp_usergroup_manager> &usergroup_manager,
+                           const std::shared_ptr<sinsp_stats_v2> &sinsp_stats_v2,
+                           sinsp_observer *const &observer,
+                           sinsp_evt &tmp_evt,
+                           scap_platform *const &scap_platform):
+        m_sinsp_mode{sinsp_mode},
+        m_machine_info{machine_info},
+        m_event_sources{event_sources},
+        m_syscall_event_source_idx{syscall_event_source_idx},
+        m_network_interfaces{network_interfaces},
+        m_hostname_and_port_resolution_enabled{hostname_and_port_resolution_enabled},
+        m_threadinfo_factory{threadinfo_factory},
+        m_fdinfo_factory{fdinfo_factory},
+        m_input_plugin{input_plugin},
+        m_plugin_tables{plugin_tables},
+        m_large_envs_enabled{large_envs_enabled},
+        m_plugin_manager{plugin_manager},
+        m_thread_manager{thread_manager},
+        m_usergroup_manager{usergroup_manager},
+        m_sinsp_stats_v2{sinsp_stats_v2},
+        m_observer{observer},
+        m_tmp_evt{tmp_evt},
+        m_scap_platform{scap_platform} {}
 
-sinsp_parser::sinsp_parser(sinsp *inspector):
-        m_inspector(inspector),
-        m_tmp_evt(m_inspector),
-        m_syscall_event_source_idx(sinsp_no_event_source_idx) {
-	if(m_inspector != nullptr) {
-		m_sinsp_stats_v2 = m_inspector->get_sinsp_stats_v2();
-	} else {
-		m_sinsp_stats_v2 = nullptr;
-	}
-}
-
-sinsp_parser::~sinsp_parser() {
-	while(!m_tmp_events_buffer.empty()) {
-		auto ptr = m_tmp_events_buffer.top();
-		free(ptr);
-		m_tmp_events_buffer.pop();
-	}
-}
+sinsp_parser::~sinsp_parser() {}
 
 void sinsp_parser::set_track_connection_status(bool enabled) {
 	m_track_connection_status = enabled;
@@ -72,57 +87,33 @@ void sinsp_parser::set_track_connection_status(bool enabled) {
 ///////////////////////////////////////////////////////////////////////////////
 // PROCESSING ENTRY POINT
 ///////////////////////////////////////////////////////////////////////////////
-void sinsp_parser::process_event(sinsp_evt *evt) {
-	const uint16_t etype = evt->get_scap_evt()->type;
+void sinsp_parser::process_event(sinsp_evt &evt, sinsp_parser_verdict &verdict) {
+	const uint16_t etype = evt.get_scap_evt()->type;
 
 	//
 	// Route the event to the proper function
 	//
 	switch(etype) {
-	case PPME_SOCKET_SENDTO_E:
-		if((evt->get_fd_info() == nullptr) && (evt->get_tinfo() != nullptr)) {
-			infer_sendto_fdinfo(evt);
-		}
-
-		// FALLTHRU
 	case PPME_SYSCALL_OPEN_E:
 	case PPME_SYSCALL_CREAT_E:
-	case PPME_SYSCALL_OPENAT_E:
 	case PPME_SYSCALL_OPENAT_2_E:
 	case PPME_SYSCALL_OPENAT2_E:
-	case PPME_SYSCALL_EVENTFD_E:
-	case PPME_SYSCALL_EVENTFD2_E:
-	case PPME_SYSCALL_CHDIR_E:
-	case PPME_SYSCALL_FCHDIR_E:
-	case PPME_SYSCALL_LINK_E:
-	case PPME_SYSCALL_LINKAT_E:
-	case PPME_SYSCALL_MKDIR_E:
-	case PPME_SYSCALL_RMDIR_E:
-	case PPME_SOCKET_SHUTDOWN_E:
-	case PPME_SYSCALL_GETRLIMIT_E:
-	case PPME_SYSCALL_SETRLIMIT_E:
-	case PPME_SYSCALL_PRLIMIT_E:
-	case PPME_SOCKET_SENDMSG_E:
-	case PPME_SYSCALL_SENDFILE_E:
-	case PPME_SYSCALL_SETRESUID_E:
-	case PPME_SYSCALL_SETRESGID_E:
-	case PPME_SYSCALL_SETUID_E:
-	case PPME_SYSCALL_SETGID_E:
-	case PPME_SYSCALL_SETPGID_E:
-	case PPME_SYSCALL_UNLINK_E:
-	case PPME_SYSCALL_UNLINKAT_E:
-	case PPME_SYSCALL_EXECVE_18_E:
+	// note: even if the drivers don't send anymore execve* enter events, scap files still contain
+	// them, and the scap converter still return them to sinsp: this is done in order to let the
+	// parser leverage the enter event parameters in case the exit event lacks of some parameters
+	// (i.e. empty parameters coming from old exit event encodings).
 	case PPME_SYSCALL_EXECVE_19_E:
+		// note: in all these cases, if one of the expected parameters is empty, so is for the other
+		// ones, so just check the presence of the first one, and avoid to store the event as it
+		// doesn't bring any info.
+		if(evt.get_param(0)->empty()) {
+			break;
+		}
+		// fallthrough
+	// See comment above about why we still store `PPME_SYSCALL_EXECVEAT_E` events.
 	case PPME_SYSCALL_EXECVEAT_E:
+	case PPME_SOCKET_CONNECT_E:
 		store_event(evt);
-		break;
-	case PPME_SYSCALL_MKDIR_X:
-	case PPME_SYSCALL_RMDIR_X:
-	case PPME_SYSCALL_LINK_X:
-	case PPME_SYSCALL_LINKAT_X:
-	case PPME_SYSCALL_UNLINK_X:
-	case PPME_SYSCALL_UNLINKAT_X:
-		parse_fspath_related_exit(evt);
 		break;
 	case PPME_SYSCALL_READ_X:
 	case PPME_SYSCALL_WRITE_X:
@@ -140,10 +131,10 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 	case PPME_SYSCALL_PWRITE_X:
 	case PPME_SYSCALL_PREADV_X:
 	case PPME_SYSCALL_PWRITEV_X:
-		parse_rw_exit(evt);
+		parse_rw_exit(evt, verdict);
 		break;
 	case PPME_SYSCALL_SENDFILE_X:
-		parse_sendfile_exit(evt);
+		parse_sendfile_exit(evt, verdict);
 		break;
 	case PPME_SYSCALL_OPEN_X:
 	case PPME_SYSCALL_CREAT_X:
@@ -152,24 +143,6 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 	case PPME_SYSCALL_OPEN_BY_HANDLE_AT_X:
 		parse_open_openat_creat_exit(evt);
 		break;
-	case PPME_SYSCALL_FCHMOD_X:
-	case PPME_SYSCALL_FCHOWN_X:
-		parse_fchmod_fchown_exit(evt);
-		break;
-	case PPME_SYSCALL_OPENAT_X:
-		parse_fspath_related_exit(evt);
-		parse_open_openat_creat_exit(evt);
-		break;
-	case PPME_SYSCALL_SELECT_E:
-	case PPME_SYSCALL_POLL_E:
-	case PPME_SYSCALL_PPOLL_E:
-	case PPME_SYSCALL_EPOLLWAIT_E:
-		parse_select_poll_epollwait_enter(evt);
-		break;
-	case PPME_SYSCALL_UNSHARE_E:
-	case PPME_SYSCALL_SETNS_E:
-		store_event(evt);
-		break;
 	case PPME_SYSCALL_UNSHARE_X:
 	case PPME_SYSCALL_SETNS_X:
 		parse_unshare_setns_exit(evt);
@@ -177,18 +150,11 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 	case PPME_SYSCALL_MEMFD_CREATE_X:
 		parse_memfd_create_exit(evt, SCAP_FD_MEMFD);
 		break;
-	case PPME_SYSCALL_CLONE_11_X:
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_CLONE_17_X:
 	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_FORK_17_X:
 	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_X:
-	case PPME_SYSCALL_VFORK_17_X:
 	case PPME_SYSCALL_VFORK_20_X:
 	case PPME_SYSCALL_CLONE3_X:
-		parse_clone_exit(evt);
+		parse_clone_exit(evt, verdict);
 		break;
 	case PPME_SYSCALL_PIDFD_OPEN_X:
 		parse_pidfd_open_exit(evt);
@@ -196,60 +162,39 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 	case PPME_SYSCALL_PIDFD_GETFD_X:
 		parse_pidfd_getfd_exit(evt);
 		break;
-	case PPME_SYSCALL_EXECVE_8_X:
-	case PPME_SYSCALL_EXECVE_13_X:
-	case PPME_SYSCALL_EXECVE_14_X:
-	case PPME_SYSCALL_EXECVE_15_X:
-	case PPME_SYSCALL_EXECVE_16_X:
-	case PPME_SYSCALL_EXECVE_17_X:
-	case PPME_SYSCALL_EXECVE_18_X:
 	case PPME_SYSCALL_EXECVE_19_X:
 	case PPME_SYSCALL_EXECVEAT_X:
-		parse_execve_exit(evt);
+		parse_execve_exit(evt, verdict);
 		break;
-	case PPME_PROCEXIT_E:
 	case PPME_PROCEXIT_1_E:
-		parse_thread_exit(evt);
+		parse_thread_exit(evt, verdict);
 		break;
 	case PPME_SYSCALL_PIPE_X:
 	case PPME_SYSCALL_PIPE2_X:
 		parse_pipe_exit(evt);
 		break;
-
 	case PPME_SOCKET_SOCKET_X:
 		parse_socket_exit(evt);
 		break;
 	case PPME_SOCKET_BIND_X:
-		parse_bind_exit(evt);
-		break;
-	case PPME_SOCKET_CONNECT_E:
-		parse_connect_enter(evt);
+		parse_bind_exit(evt, verdict);
 		break;
 	case PPME_SOCKET_CONNECT_X:
-		parse_connect_exit(evt);
+		parse_connect_exit(evt, verdict);
 		break;
-	case PPME_SOCKET_ACCEPT_X:
 	case PPME_SOCKET_ACCEPT_5_X:
-	case PPME_SOCKET_ACCEPT4_X:
-	case PPME_SOCKET_ACCEPT4_5_X:
 	case PPME_SOCKET_ACCEPT4_6_X:
-		parse_accept_exit(evt);
-		break;
-	case PPME_SYSCALL_CLOSE_E:
-		parse_close_enter(evt);
+		parse_accept_exit(evt, verdict);
 		break;
 	case PPME_SYSCALL_CLOSE_X:
-		parse_close_exit(evt);
-		break;
-	case PPME_SYSCALL_FCNTL_E:
-		parse_fcntl_enter(evt);
+		parse_close_exit(evt, verdict);
 		break;
 	case PPME_SYSCALL_FCNTL_X:
 		parse_fcntl_exit(evt);
 		break;
 	case PPME_SYSCALL_EVENTFD_X:
 	case PPME_SYSCALL_EVENTFD2_X:
-		parse_eventfd_exit(evt);
+		parse_eventfd_eventfd2_exit(evt);
 		break;
 	case PPME_SYSCALL_CHDIR_X:
 		parse_chdir_exit(evt);
@@ -261,13 +206,12 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 		parse_getcwd_exit(evt);
 		break;
 	case PPME_SOCKET_SHUTDOWN_X:
-		parse_shutdown_exit(evt);
+		parse_shutdown_exit(evt, verdict);
 		break;
-	case PPME_SYSCALL_DUP_X:
 	case PPME_SYSCALL_DUP_1_X:
 	case PPME_SYSCALL_DUP2_X:
 	case PPME_SYSCALL_DUP3_X:
-		parse_dup_exit(evt);
+		parse_dup_exit(evt, verdict);
 		break;
 	case PPME_SYSCALL_SIGNALFD_X:
 	case PPME_SYSCALL_SIGNALFD4_X:
@@ -303,7 +247,6 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 	case PPME_SOCKET_SOCKETPAIR_X:
 		parse_socketpair_exit(evt);
 		break;
-	case PPME_SCHEDSWITCH_1_E:
 	case PPME_SCHEDSWITCH_6_E:
 		parse_context_switch(evt);
 		break;
@@ -311,7 +254,7 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 	case PPME_SYSCALL_MMAP_X:
 	case PPME_SYSCALL_MMAP2_X:
 	case PPME_SYSCALL_MUNMAP_X:
-		parse_brk_munmap_mmap_exit(evt);
+		parse_brk_mmap_mmap2_munmap__exit(evt);
 		break;
 	case PPME_SYSCALL_SETRESUID_X:
 		parse_setresuid_exit(evt);
@@ -331,13 +274,6 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 	case PPME_SYSCALL_SETGID_X:
 		parse_setgid_exit(evt);
 		break;
-	case PPME_CONTAINER_E:
-		parse_container_evt(evt);  // deprecated, only here for backwards compatibility
-		break;
-	case PPME_CONTAINER_JSON_E:
-	case PPME_CONTAINER_JSON_2_E:
-		parse_container_json_evt(evt);
-		break;
 	case PPME_CPU_HOTPLUG_E:
 		parse_cpu_hotplug_enter(evt);
 		break;
@@ -348,8 +284,8 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 		parse_setsid_exit(evt);
 		break;
 	case PPME_SOCKET_GETSOCKOPT_X:
-		if(evt->get_num_params() > 0) {
-			parse_getsockopt_exit(evt);
+		if(evt.get_num_params() > 0) {
+			parse_getsockopt_exit(evt, verdict);
 		}
 		break;
 	case PPME_SYSCALL_CAPSET_X:
@@ -366,37 +302,6 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 	case PPME_SYSCALL_PRCTL_X:
 		parse_prctl_exit_event(evt);
 		break;
-	case PPME_SYSCALL_NEWFSTATAT_X:
-	case PPME_SYSCALL_FCHOWNAT_X:
-	case PPME_SYSCALL_FCHMODAT_X:
-	case PPME_SYSCALL_MKDIRAT_X:
-	case PPME_SYSCALL_UNLINKAT_2_X:
-	case PPME_SYSCALL_MKNODAT_X: {
-		if(evt->get_tinfo() == nullptr) {
-			break;
-		}
-
-		auto res = evt->get_syscall_return_value();
-		if(res >= 0) {
-			// Only if successful
-			auto dirfd = evt->get_param(1)->as<int64_t>();
-			evt->set_fd_info(evt->get_tinfo()->get_fd(dirfd));
-		}
-		break;
-	}
-	case PPME_SYSCALL_SYMLINKAT_X: {
-		if(evt->get_tinfo() == nullptr) {
-			break;
-		}
-
-		auto res = evt->get_syscall_return_value();
-		if(res >= 0) {
-			// Only if successful
-			auto dirfd = evt->get_param(2)->as<int64_t>();
-			evt->set_fd_info(evt->get_tinfo()->get_fd(dirfd));
-		}
-		break;
-	}
 	default:
 		break;
 	}
@@ -404,17 +309,18 @@ void sinsp_parser::process_event(sinsp_evt *evt) {
 	// Check to see if the name changed as a side-effect of
 	// parsing this event. Try to avoid the overhead of a string
 	// compare for every event.
-	if(evt->get_fd_info()) {
-		evt->set_fdinfo_name_changed(evt->get_fd_info()->m_name != evt->get_fd_info()->m_oldname);
+	if(evt.get_fd_info()) {
+		evt.set_fdinfo_name_changed(evt.get_fd_info()->m_name != evt.get_fd_info()->m_oldname);
 	}
 }
 
-void sinsp_parser::event_cleanup(sinsp_evt *evt) {
-	if(evt->get_direction() == SCAP_ED_OUT && evt->get_tinfo() &&
-	   evt->get_tinfo()->get_last_event_data()) {
-		free_event_buffer(evt->get_tinfo()->get_last_event_data());
-		evt->get_tinfo()->set_last_event_data(NULL);
-		evt->get_tinfo()->set_lastevent_data_validity(false);
+void sinsp_parser::event_cleanup(sinsp_evt &evt) {
+	if(evt.get_direction() == SCAP_ED_OUT && evt.get_tinfo() &&
+	   evt.get_tinfo()->get_last_event_data()) {
+		uint8_t *ptr = evt.get_tinfo()->get_last_event_data();
+		free(ptr);
+		evt.get_tinfo()->set_last_event_data(nullptr);
+		evt.get_tinfo()->set_lastevent_data_validity(false);
 	}
 }
 
@@ -422,155 +328,116 @@ void sinsp_parser::event_cleanup(sinsp_evt *evt) {
 // HELPERS
 ///////////////////////////////////////////////////////////////////////////////
 
+/*!
+ * \brief Indicate if the event is a clone or a clone3 exit event.
+ */
+static bool is_clone_exit_event(const uint16_t evt_type) {
+	return evt_type == PPME_SYSCALL_CLONE_20_X || evt_type == PPME_SYSCALL_CLONE3_X;
+}
+
+/*!
+ * \brief Indicate if the event is a fork or a vfork exit event.
+ */
+static bool is_fork_exit_event(const uint16_t evt_type) {
+	return evt_type == PPME_SYSCALL_FORK_20_X || evt_type == PPME_SYSCALL_VFORK_20_X;
+}
+
+static bool is_procexit_event(const uint16_t evt_type) {
+	return evt_type == PPME_PROCEXIT_1_E;
+}
+
+static bool is_schedswitch_event(const uint16_t evt_type) {
+	return evt_type == PPME_SCHEDSWITCH_6_E;
+}
+
+/*!
+ * \brief Indicate if it is allowed to query the operating system for retrieving thread information.
+ * If it is an exit clone event or a scheduler event (many kernel thread), it is not needed to query
+ * the OS.
+ */
+static bool can_query_os_for_thread_info(const uint16_t evt_type) {
+	// If we received a `procexit` event it means that the process is dead in the kernel, and
+	// querying for thread information would generate fake entries.
+	return !(is_clone_exit_event(evt_type) || is_fork_exit_event(evt_type) ||
+	         is_schedswitch_event(evt_type) || is_procexit_event(evt_type));
+}
+
+void sinsp_parser::set_event_source(sinsp_evt &evt) const {
+	uint32_t plugin_id = 0;
+	if(evt.get_type() == PPME_PLUGINEVENT_E || evt.get_type() == PPME_ASYNCEVENT_E) {
+		// Note: async events can potentially encode a non-zero plugin ID to indicate that they've
+		// been produced by a plugin with a specific event source. If an async event has a zero
+		// plugin ID, then we can assume it being of the "syscall" source. On the other hand, plugin
+		// events are not allowed to have a zero plugin ID, so we should be ok on that front.
+		plugin_id = evt.get_param(0)->as<uint32_t>();
+	}
+
+	if(plugin_id != 0) {
+		bool plugin_found = false;
+		const auto src_idx = m_plugin_manager->source_idx_by_plugin_id(plugin_id, plugin_found);
+		if(!plugin_found) {
+			evt.set_source_idx(sinsp_no_event_source_idx);
+			evt.set_source_name(sinsp_no_event_source_name);
+		} else {
+			evt.set_source_idx(src_idx);
+			evt.set_source_name(m_event_sources[src_idx].c_str());
+		}
+	} else {
+		// Every other event falls under the "syscall" event source umbrella.
+		evt.set_source_idx(m_syscall_event_source_idx);
+		evt.set_source_name(m_syscall_event_source_idx != sinsp_no_event_source_idx
+		                            ? sinsp_syscall_event_source_name
+		                            : sinsp_no_event_source_name);
+	}
+}
+
 //
 // Called before starting the parsing.
 // Returns false in case of issues resetting the state.
 //
-bool sinsp_parser::reset(sinsp_evt *evt) {
-	m_syslog_decoder.reset();
+bool sinsp_parser::reset(sinsp_evt &evt) const {
+	uint16_t etype = evt.get_type();
+	// Before anything can happen, the event needs to be initialized.
+	evt.init();
 
-	uint16_t etype = evt->get_type();
-	//
-	// Before anything can happen, the event needs to be
-	// initialized.
-	//
-	// For events created by the container resolvers and pushed
-	// onto the inspector's pending_container_events queue, the
-	// event has a threadinfo pointer that points to the process
-	// that created the container.
-	//
-	// However, for container events that are at the beginning of
-	// trace files and only describe the set of current
-	// containers, the threadinfo pointer is junk and must be
-	// cleared in init(). So only keep the threadinfo for "live"
-	// containers.
-	//
-	bool keep_threadinfo = false;
-	if(!m_inspector->is_capture() &&
-	   (etype == PPME_CONTAINER_JSON_E || etype == PPME_CONTAINER_JSON_2_E) &&
-	   evt->get_tinfo_ref() != nullptr) {
-		// this is a synthetic event generated by the container manager
-		// the threadinfo should already be set properly
-		evt->init_keep_threadinfo();
-		keep_threadinfo = true;
-	} else {
-		evt->init();
-	}
+	set_event_source(evt);
+	evt.set_fdinfo_ref(nullptr);
+	evt.set_fd_info(nullptr);
+	evt.set_errorcode(0);
 
-	uint32_t plugin_id = 0;
-	if(evt->get_type() == PPME_PLUGINEVENT_E || evt->get_type() == PPME_ASYNCEVENT_E) {
-		// note: async events can potentially encode a non-zero plugin ID
-		// to indicate that they've been produced by a plugin with
-		// a specific event source. If an async event has a zero plugin ID, then
-		// we can assume it being of the "syscall" source. On the other hand,
-		// plugin events are not allowed to have a zero plugin ID, so we should
-		// be ok on that front.
-		plugin_id = evt->get_param(0)->as<uint32_t>();
-	}
-
-	if(plugin_id != 0) {
-		bool pfound = false;
-		auto srcidx = m_inspector->get_plugin_manager()->source_idx_by_plugin_id(plugin_id, pfound);
-		if(!pfound) {
-			evt->set_source_idx(sinsp_no_event_source_idx);
-			evt->set_source_name(sinsp_no_event_source_name);
-		} else {
-			evt->set_source_idx(srcidx);
-			evt->set_source_name(m_inspector->event_sources()[srcidx].c_str());
-		}
-	} else {
-		// every other event falls under the "syscall" event source umbrella
-		// cache index of "syscall" event source in case we haven't already
-		if(m_syscall_event_source_idx == sinsp_no_event_source_idx) {
-			// note: the current inspector's implementation guarantees
-			// that the "syscall" event source is always at index 0, being
-			// the first one in the list. However we don't want to leak
-			// that knowledge down to this level, so we search for it
-			// in order to be resilient to future changes.
-			// The search happens only once.
-			for(size_t i = 0; i < m_inspector->event_sources().size(); i++) {
-				if(m_inspector->event_sources()[i] == sinsp_syscall_event_source_name) {
-					m_syscall_event_source_idx = i;
-					break;
-				}
-			}
-		}
-		evt->set_source_idx(m_syscall_event_source_idx);
-		evt->set_source_name((m_syscall_event_source_idx != sinsp_no_event_source_idx)
-		                             ? sinsp_syscall_event_source_name
-		                             : sinsp_no_event_source_name);
-	}
-
-	if(keep_threadinfo) {
-		return true;
-	}
-
-	ppm_event_flags eflags = evt->get_info_flags();
-
-	evt->set_fdinfo_ref(nullptr);
-	evt->set_fd_info(NULL);
-	evt->set_errorcode(0);
-
-	//
-	// Ignore scheduler events
-	//
-	if(eflags & EF_SKIPPARSERESET) {
+	// Ignore events with EF_SKIPPARSERESET flag.
+	if(const auto eflags = evt.get_info_flags(); eflags & EF_SKIPPARSERESET) {
+		sinsp_threadinfo *tinfo = nullptr;
 		if(etype == PPME_PROCINFO_E) {
-			evt->set_tinfo(
-			        m_inspector->get_thread_ref(evt->get_scap_evt()->tid, false, false).get());
-		} else {
-			evt->set_tinfo(NULL);
+			tinfo = m_thread_manager->find_thread(evt.get_scap_evt()->tid, false).get();
 		}
-
+		evt.set_tinfo(tinfo);
 		return false;
-	}
-
-	//
-	// Find the thread info
-	//
-
-	//
-	// If we're exiting a clone or if we have a scheduler event
-	// (many kernel thread), we don't look for /proc
-	//
-	bool query_os;
-	if(etype == PPME_SYSCALL_CLONE_11_X || etype == PPME_SYSCALL_CLONE_16_X ||
-	   etype == PPME_SYSCALL_CLONE_17_X || etype == PPME_SYSCALL_CLONE_20_X ||
-	   etype == PPME_SYSCALL_FORK_X || etype == PPME_SYSCALL_FORK_17_X ||
-	   etype == PPME_SYSCALL_FORK_20_X || etype == PPME_SYSCALL_VFORK_X ||
-	   etype == PPME_SYSCALL_VFORK_17_X || etype == PPME_SYSCALL_VFORK_20_X ||
-	   etype == PPME_SYSCALL_CLONE3_X || etype == PPME_SCHEDSWITCH_6_E ||
-	   /* If we received a `procexit` event it means that the process
-	    * is dead in the kernel, `query_os==true` would just generate fake entries.
-	    */
-	   etype == PPME_PROCEXIT_E || etype == PPME_PROCEXIT_1_E) {
-		query_os = false;
-	} else {
-		query_os = true;
 	}
 
 	// todo(jasondellaluce): should we do this for all meta-events in general?
-	if(etype == PPME_CONTAINER_JSON_E || etype == PPME_CONTAINER_JSON_2_E ||
-	   etype == PPME_USER_ADDED_E || etype == PPME_USER_DELETED_E || etype == PPME_GROUP_ADDED_E ||
+	if(etype == PPME_CONTAINER_JSON_2_E || etype == PPME_USER_ADDED_E ||
+	   etype == PPME_USER_DELETED_E || etype == PPME_GROUP_ADDED_E ||
 	   etype == PPME_GROUP_DELETED_E || etype == PPME_PLUGINEVENT_E || etype == PPME_ASYNCEVENT_E) {
-		evt->set_tinfo(nullptr);
+		// Note: still managing container events cases. They might still be present in existing scap
+		// files, even if they are then parsed by the container plugin.
+		evt.set_tinfo(nullptr);
 		return true;
-	} else {
-		evt->set_tinfo(
-		        m_inspector->get_thread_ref(evt->get_scap_evt()->tid, query_os, false).get());
 	}
 
-	if(etype == PPME_SCHEDSWITCH_6_E) {
+	const auto tid = evt.get_scap_evt()->tid;
+	const bool query_os = can_query_os_for_thread_info(etype);
+	const auto tinfo = query_os ? m_thread_manager->get_thread(tid, false).get()
+	                            : m_thread_manager->find_thread(tid, false).get();
+
+	evt.set_tinfo(tinfo);
+
+	if(is_schedswitch_event(etype)) {
 		return false;
 	}
 
-	if(!evt->get_tinfo()) {
-		if(etype == PPME_SYSCALL_CLONE_11_X || etype == PPME_SYSCALL_CLONE_16_X ||
-		   etype == PPME_SYSCALL_CLONE_17_X || etype == PPME_SYSCALL_CLONE_20_X ||
-		   etype == PPME_SYSCALL_FORK_X || etype == PPME_SYSCALL_FORK_17_X ||
-		   etype == PPME_SYSCALL_FORK_20_X || etype == PPME_SYSCALL_VFORK_X ||
-		   etype == PPME_SYSCALL_VFORK_17_X || etype == PPME_SYSCALL_VFORK_20_X ||
-		   etype == PPME_SYSCALL_CLONE3_X) {
+	if(!tinfo) {
+		if(is_clone_exit_event(etype) || is_fork_exit_event(etype)) {
 			if(m_sinsp_stats_v2 != nullptr) {
 				m_sinsp_stats_v2->m_n_failed_thread_lookups--;
 			}
@@ -579,128 +446,82 @@ bool sinsp_parser::reset(sinsp_evt *evt) {
 	}
 
 	if(query_os) {
-		evt->get_tinfo()->m_flags |= PPM_CL_ACTIVE;
+		tinfo->m_flags |= PPM_CL_ACTIVE;
 	}
 
-	// todo!: at the end of we work we should remove this if/else and ideally we should set the
-	// fdinfos directly here and return if they are not present
+	// todo!: at the end of we work we should remove the enter/exit distinction and ideally we
+	//   should set the fdinfos directly here and return if they are not present.
 	if(PPME_IS_ENTER(etype)) {
-		evt->get_tinfo()->m_lastevent_fd = -1;
-		evt->get_tinfo()->set_lastevent_type(etype);
+		tinfo->m_lastevent_fd = -1;
+		tinfo->set_lastevent_type(etype);
 
-		if(evt->uses_fd()) {
-			//
-			// Get the fd.
-			// An fd will usually be the first parameter of the enter event,
-			// but there are exceptions, as is the case with mmap, mmap2
-			//
-			int fd_location = get_enter_event_fd_location((ppm_event_code)etype);
-			ASSERT(evt->get_param_info(fd_location)->type == PT_FD);
-			evt->get_tinfo()->m_lastevent_fd = evt->get_param(fd_location)->as<int64_t>();
-			evt->set_fd_info(evt->get_tinfo()->get_fd(evt->get_tinfo()->m_lastevent_fd));
+		if(evt.uses_fd()) {
+			const int fd_location = get_enter_event_fd_location(static_cast<ppm_event_code>(etype));
+			ASSERT(evt.get_param_info(fd_location)->type == PT_FD);
+			tinfo->m_lastevent_fd = evt.get_param(fd_location)->as<int64_t>();
+			evt.set_fd_info(tinfo->get_fd(tinfo->m_lastevent_fd));
 		}
+		return true;
+	}
 
-		evt->get_tinfo()->m_latency = 0;
-		evt->get_tinfo()->m_last_latency_entertime = evt->get_ts();
+	// note: if an "execveat" call is successful, we receive an "execveat" enter event followed by
+	// an "execve" exit event.
+	if(etype == PPME_SYSCALL_EXECVE_19_X &&
+	   tinfo->get_lastevent_type() == PPME_SYSCALL_EXECVEAT_E) {
+		tinfo->set_lastevent_data_validity(true);
+	} else if(etype == tinfo->get_lastevent_type() + 1) {
+		tinfo->set_lastevent_data_validity(true);
 	} else {
-		sinsp_threadinfo *tinfo = evt->get_tinfo();
+		tinfo->set_lastevent_data_validity(false);
+		// We cannot be sure that the lastevent_fd is something valid, it could be the socket of
+		// the previous `socket` syscall, or it could be something completely unrelated, for now
+		// we don't trust it in any case.
+		tinfo->m_lastevent_fd = -1;
+	}
 
-		//
-		// event latency
-		//
-		if(tinfo->m_last_latency_entertime != 0) {
-			tinfo->m_latency = evt->get_ts() - tinfo->m_last_latency_entertime;
-			ASSERT((int64_t)tinfo->m_latency >= 0);
+	//
+	// Error detection logic
+	//
+	if(evt.has_return_value()) {
+		if(const int64_t res = evt.get_syscall_return_value(); res < 0) {
+			evt.set_errorcode(-static_cast<int32_t>(res));
 		}
+	}
 
-		if((etype == PPME_SYSCALL_EXECVE_18_X || etype == PPME_SYSCALL_EXECVE_19_X) &&
-		   tinfo->get_lastevent_type() == PPME_SYSCALL_EXECVEAT_E) {
-			tinfo->set_lastevent_data_validity(true);
-		} else if(etype == tinfo->get_lastevent_type() + 1) {
-			tinfo->set_lastevent_data_validity(true);
-		} else {
-			tinfo->set_lastevent_data_validity(false);
-			// We cannot be sure that the lastevent_fd is something valid, it could be the socket of
-			// the previous `socket` syscall or it could be something completely unrelated, for now
-			// we don't trust it in any case.
-			tinfo->m_lastevent_fd = -1;
-		}
+	if(!evt.uses_fd()) {
+		return true;
+	}
 
-		//
-		// Error detection logic
-		//
-		if(evt->has_return_value()) {
-			int64_t res = evt->get_syscall_return_value();
+	//
+	// Handling section for events using FDs.
+	//
 
-			if(res < 0) {
-				evt->set_errorcode(-(int32_t)res);
-			}
-		}
-
-		//
-		// Retrieve the fd
-		//
-		if(evt->uses_fd()) {
-			//
-			// The copy_file_range syscall has the peculiarity of using two fds
-			// Set as m_lastevent_fd the output fd
-			//
-			if(etype == PPME_SYSCALL_COPY_FILE_RANGE_X) {
-				tinfo->m_lastevent_fd = evt->get_param(1)->as<int64_t>();
-			}
-
-			// sendmmsg and recvmmsg send all data in the exit event, fd included
-			if((etype == PPME_SOCKET_SENDMMSG_X || etype == PPME_SOCKET_RECVMMSG_X) &&
-			   evt->get_num_params() > 0) {
-				tinfo->m_lastevent_fd = evt->get_param(1)->as<int64_t>();
-			}
-
-			// todo!: this should become the unique logic when we'll disable the enter events.
-			if(tinfo->m_lastevent_fd == -1) {
-				int fd_location = get_exit_event_fd_location((ppm_event_code)etype);
-				if(fd_location != -1) {
-					tinfo->m_lastevent_fd = evt->get_param(fd_location)->as<int64_t>();
-				}
-			}
-
-			evt->set_fd_info(tinfo->get_fd(tinfo->m_lastevent_fd));
-			if(evt->get_fd_info() == NULL) {
-				return false;
-			}
-
-			if(evt->get_errorcode() != 0 && m_inspector->get_observer()) {
-				m_inspector->get_observer()->on_error(evt);
-			}
-
-			if(evt->get_fd_info()->m_flags & sinsp_fdinfo::FLAGS_CLOSE_CANCELED) {
-				//
-				// A close gets canceled when the same fd is created successfully between
-				// close enter and close exit.
-				// If that happens
-				//
-				erase_fd_params eparams;
-
-				evt->get_fd_info()->m_flags &= ~sinsp_fdinfo::FLAGS_CLOSE_CANCELED;
-				eparams.m_fd = CANCELED_FD_NUMBER;
-				eparams.m_fdinfo = tinfo->get_fd(CANCELED_FD_NUMBER);
-
-				//
-				// Remove the fd from the different tables
-				//
-				eparams.m_remove_from_table = true;
-				eparams.m_tinfo = tinfo;
-				eparams.m_ts = evt->get_ts();
-
-				erase_fd(&eparams);
+	// todo!: this should become the unique logic when we'll disable the enter events.
+	if(tinfo->m_lastevent_fd == -1) {
+		if(const int fd_location = get_exit_event_fd_location(static_cast<ppm_event_code>(etype));
+		   fd_location != -1 && static_cast<uint32_t>(fd_location) < evt.get_num_params()) {
+			// It is possible that the fd_param is empty.
+			if(const auto fd_param = evt.get_param(fd_location); !fd_param->empty()) {
+				tinfo->m_lastevent_fd = fd_param->as<int64_t>();
 			}
 		}
+	}
+
+	const auto fdinfo = tinfo->get_fd(tinfo->m_lastevent_fd);
+	evt.set_fd_info(fdinfo);
+	if(fdinfo == nullptr) {
+		return false;
+	}
+
+	if(evt.get_errorcode() != 0 && m_observer) {
+		m_observer->on_error(&evt);
 	}
 
 	return true;
 }
 
-void sinsp_parser::store_event(sinsp_evt *evt) {
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::store_event(sinsp_evt &evt) {
+	if(evt.get_tinfo() == nullptr) {
 		//
 		// No thread in the table. We won't store this event, which mean that
 		// we won't be able to parse the corresponding exit event and we'll have
@@ -712,12 +533,10 @@ void sinsp_parser::store_event(sinsp_evt *evt) {
 		return;
 	}
 
-	uint32_t elen;
-
 	//
 	// Make sure the event data is going to fit
 	//
-	elen = scap_event_getlen(evt->get_scap_evt());
+	const uint32_t elen = scap_event_getlen(evt.get_scap_evt());
 
 	if(elen > SP_EVT_BUF_SIZE) {
 		ASSERT(false);
@@ -727,35 +546,38 @@ void sinsp_parser::store_event(sinsp_evt *evt) {
 	//
 	// Copy the data
 	//
-	auto tinfo = evt->get_tinfo();
-	if(tinfo->get_last_event_data() == NULL) {
-		tinfo->set_last_event_data(reserve_event_buffer());
-		if(tinfo->get_last_event_data() == NULL) {
-			throw sinsp_exception("cannot reserve event buffer in sinsp_parser::store_event.");
-			return;
-		}
+	auto tinfo = evt.get_tinfo();
+	uint8_t *last_event_data = tinfo->get_last_event_data();
+	if(last_event_data != nullptr) {
+		free(last_event_data);
 	}
-	memcpy(tinfo->get_last_event_data(), evt->get_scap_evt(), elen);
-	tinfo->set_lastevent_cpuid(evt->get_cpuid());
+	last_event_data = (uint8_t *)malloc(sizeof(uint8_t) * elen);
+	tinfo->set_last_event_data(last_event_data);
+	if(tinfo->get_last_event_data() == nullptr) {
+		throw sinsp_exception("cannot reserve event buffer in sinsp_parser::store_event.");
+		return;
+	}
+	memcpy(tinfo->get_last_event_data(), evt.get_scap_evt(), elen);
+	tinfo->set_lastevent_cpuid(evt.get_cpuid());
 
 	if(m_sinsp_stats_v2 != nullptr) {
 		m_sinsp_stats_v2->m_n_stored_evts++;
 	}
 }
 
-bool sinsp_parser::retrieve_enter_event(sinsp_evt *enter_evt, sinsp_evt *exit_evt) {
+bool sinsp_parser::retrieve_enter_event(sinsp_evt &enter_evt, sinsp_evt &exit_evt) const {
 	//
 	// Make sure there's a valid thread info
 	//
-	if(!exit_evt->get_tinfo()) {
+	if(!exit_evt.get_tinfo()) {
 		return false;
 	}
 
 	//
 	// Retrieve the copy of the enter event and initialize it
 	//
-	if(!(exit_evt->get_tinfo()->is_lastevent_data_valid() &&
-	     exit_evt->get_tinfo()->get_last_event_data())) {
+	if(!(exit_evt.get_tinfo()->is_lastevent_data_valid() &&
+	     exit_evt.get_tinfo()->get_last_event_data())) {
 		//
 		// This happen especially at the beginning of trace files, where events
 		// can be truncated
@@ -766,8 +588,8 @@ bool sinsp_parser::retrieve_enter_event(sinsp_evt *enter_evt, sinsp_evt *exit_ev
 		return false;
 	}
 
-	enter_evt->init(exit_evt->get_tinfo()->get_last_event_data(),
-	                exit_evt->get_tinfo()->get_lastevent_cpuid());
+	enter_evt.init_from_raw(exit_evt.get_tinfo()->get_last_event_data(),
+	                        exit_evt.get_tinfo()->get_lastevent_cpuid());
 
 	/* The `execveat` syscall is a wrapper of `execve`, when the call
 	 * succeeds the event returned is simply an `execve` exit event.
@@ -778,9 +600,8 @@ bool sinsp_parser::retrieve_enter_event(sinsp_evt *enter_evt, sinsp_evt *exit_ev
 	 * only check for the same syscall event, so `PPME_SYSCALL_EXECVE_..._E`,
 	 * we have also to check for the `PPME_SYSCALL_EXECVEAT_E`.
 	 */
-	if((exit_evt->get_type() == PPME_SYSCALL_EXECVE_18_X ||
-	    exit_evt->get_type() == PPME_SYSCALL_EXECVE_19_X) &&
-	   enter_evt->get_type() == PPME_SYSCALL_EXECVEAT_E) {
+	if(exit_evt.get_type() == PPME_SYSCALL_EXECVE_19_X &&
+	   enter_evt.get_type() == PPME_SYSCALL_EXECVEAT_E) {
 		if(m_sinsp_stats_v2 != nullptr) {
 			m_sinsp_stats_v2->m_n_retrieved_evts++;
 		}
@@ -791,9 +612,9 @@ bool sinsp_parser::retrieve_enter_event(sinsp_evt *enter_evt, sinsp_evt *exit_ev
 	// Make sure that we're using the right enter event, to prevent inconsistencies when events
 	// are dropped
 	//
-	if(enter_evt->get_type() != (exit_evt->get_type() - 1)) {
+	if(enter_evt.get_type() != (exit_evt.get_type() - 1)) {
 		// ASSERT(false);
-		exit_evt->get_tinfo()->set_lastevent_data_validity(false);
+		exit_evt.get_tinfo()->set_lastevent_data_validity(false);
 		if(m_sinsp_stats_v2 != nullptr) {
 			m_sinsp_stats_v2->m_n_retrieve_evts_drops++;
 		}
@@ -810,9 +631,10 @@ bool sinsp_parser::retrieve_enter_event(sinsp_evt *enter_evt, sinsp_evt *exit_ev
 // PARSERS
 ///////////////////////////////////////////////////////////////////////////////
 
-void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
-	uint16_t etype = evt->get_type();
-	int64_t caller_tid = evt->get_tid();
+void sinsp_parser::parse_clone_exit_caller(sinsp_evt &evt,
+                                           sinsp_parser_verdict &verdict,
+                                           const int64_t child_tid) const {
+	int64_t caller_tid = evt.get_tid();
 
 	/* We have a collision when we force a removal in the thread table because
 	 * we have 2 entries with the same tid.
@@ -835,7 +657,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 	 * ===========================*/
 
 	/* Let's see if we have some info regarding the caller */
-	auto caller_tinfo = m_inspector->get_thread_ref(caller_tid, true);
+	auto caller_tinfo = m_thread_manager->get_thread(caller_tid);
 
 	/* This happens only if we reach the max entries in our table otherwise we should obtain a new
 	 * fresh empty thread info to populate even if we are not able to recover any information! If
@@ -843,7 +665,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 	 */
 	if(caller_tinfo == nullptr) {
 		/* Invalidate the thread info associated with this event */
-		evt->set_tinfo(nullptr);
+		evt.set_tinfo(nullptr);
 		return;
 	}
 
@@ -857,42 +679,30 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 		valid_caller = false;
 
 		/* pid. */
-		caller_tinfo->m_pid = evt->get_param(4)->as<int64_t>();
+		caller_tinfo->m_pid = evt.get_param(4)->as<int64_t>();
 
 		/* ptid */
-		caller_tinfo->m_ptid = evt->get_param(5)->as<int64_t>();
+		caller_tinfo->m_ptid = evt.get_param(5)->as<int64_t>();
 
 		/* vtid & vpid */
-		/* We preset them for old scap-files compatibility. */
-		caller_tinfo->m_vtid = caller_tid;
-		caller_tinfo->m_vpid = -1;
-		switch(etype) {
-		case PPME_SYSCALL_CLONE_11_X:
-		case PPME_SYSCALL_CLONE_16_X:
-		case PPME_SYSCALL_CLONE_17_X:
-		case PPME_SYSCALL_FORK_X:
-		case PPME_SYSCALL_FORK_17_X:
-		case PPME_SYSCALL_VFORK_X:
-		case PPME_SYSCALL_VFORK_17_X:
-			break;
-		case PPME_SYSCALL_CLONE_20_X:
-		case PPME_SYSCALL_FORK_20_X:
-		case PPME_SYSCALL_VFORK_20_X:
-		case PPME_SYSCALL_CLONE3_X:
-			caller_tinfo->m_vtid = evt->get_param(18)->as<int64_t>();
-
-			caller_tinfo->m_vpid = evt->get_param(19)->as<int64_t>();
-			break;
-		default:
-			ASSERT(false);
+		// If one of these parameters is present, so is for the other ones, so just check the
+		// presence of one of them.
+		const auto vtid_param = evt.get_param(18);
+		const auto vpid_param = evt.get_param(19);
+		if(!vpid_param->empty()) {
+			caller_tinfo->m_vtid = vtid_param->as<int64_t>();
+			caller_tinfo->m_vpid = vpid_param->as<int64_t>();
+		} else {
+			caller_tinfo->m_vtid = caller_tid;
+			caller_tinfo->m_vpid = -1;
 		}
 
 		/* Create thread groups and parenting relationships */
-		m_inspector->m_thread_manager->create_thread_dependencies(caller_tinfo);
+		m_thread_manager->create_thread_dependencies(caller_tinfo);
 	}
 
-	/* Update the evt->get_tinfo() of the caller. */
-	evt->set_tinfo(caller_tinfo.get());
+	/* Update the evt.get_tinfo() of the caller. */
+	evt.set_tinfo(caller_tinfo.get());
 
 	/// todo(@Andreagit97): here we could update `comm` `exe` and `args` with fresh info from the
 	/// event
@@ -907,30 +717,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 	 * also the caller will be marked as a thread with the `PPM_CL_CLONE_THREAD` flag.
 	 */
 
-	uint32_t flags = 0;
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-		flags = evt->get_param(8)->as<uint32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_VFORK_X:
-		flags = evt->get_param(13)->as<uint32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_VFORK_17_X:
-		flags = evt->get_param(14)->as<uint32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		flags = evt->get_param(15)->as<uint32_t>();
-		break;
-	default:
-		ASSERT(false);
-	}
+	const auto flags = evt.get_param(15)->as<uint32_t>();
 
 	/* PPM_CL_CHILD_IN_PIDNS is true when:
 	 * - the caller is running into a container and so the child
@@ -961,11 +748,46 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 
 	/*=============================== CHILD IN CONTAINER CASE ===========================*/
 
+	/*=============================== CHILD / VFORK CASE ================================*/
+
+	/* Historically, the "child case" in parse_clone_exit_caller() was likely introduced
+	 * as a safeguard against missing clone exit events. For example, on some
+	 * architectures (e.g., ARM), the child-side clone exit event was not always
+	 * reported, and this workaround ensured the child thread was still tracked.
+	 * That issue was later addressed properly in the drivers, which now use a
+	 * different hook to guarantee clone exit delivery.
+	 *
+	 * However, keeping the child-addition logic here introduced a new problem:
+	 * in certain cases the procexit event may arrive before the caller’s clone
+	 * exit. If the caller then "re-adds" the child after it has already been
+	 * removed, we end up leaking a threadinfo
+	 * (see: https://github.com/falcosecurity/falco/issues/3664).
+	 *
+	 * This out-of-order behavior is explicitly documented for vfork, and for
+	 * clone/clone3 when used with the CLONE_VFORK flag (which are equivalent to vfork).
+	 * With vfork, the
+	 * parent is suspended until the child either calls execve or _exit,
+	 * so the kernel can legitimately report the child’s exit before the parent
+	 * resumes and receives its clone return. In contrast, when not in vfork case,
+	 * both the parent and the child are runnable after the clone, and no
+	 * particular ordering is guaranteed.
+	 *
+	 * Since the vfork ordering is well-defined (and expected), but all other
+	 * out-of-order cases are undefined and presumably rare, we just special-case handling of
+	 * vfork/CLONE_VFORK here. Other cases are left to the autopurge
+	 * mechanisms that eventually clean up stale threads.
+	 */
+	const uint16_t etype = evt.get_scap_evt()->type;
+	if(flags & PPM_CL_CLONE_VFORK || etype == PPME_SYSCALL_VFORK_20_X) {
+		return;
+	}
+
+	/*=============================== CHILD / VFORK CASE ================================*/
+
 	/*=============================== CHILD ALREADY THERE ===========================*/
 
 	/* See if the child is already there, if yes and it is valid we return immediately */
-	sinsp_threadinfo *existing_child_tinfo =
-	        m_inspector->get_thread_ref(child_tid, false, true).get();
+	sinsp_threadinfo *existing_child_tinfo = m_thread_manager->find_thread(child_tid, true).get();
 	if(existing_child_tinfo != nullptr) {
 		/* If this was an inverted clone, all is fine, we've already taken care
 		 * of adding the thread table entry in the child.
@@ -975,7 +797,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 		if(existing_child_tinfo->m_flags & PPM_CL_CLONE_INVERTED) {
 			return;
 		} else {
-			m_inspector->remove_thread(child_tid);
+			m_thread_manager->remove_thread(child_tid);
 			tid_collision = child_tid;
 		}
 	}
@@ -989,7 +811,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 	/* Allocate the new thread info and initialize it.
 	 * We avoid `malloc` here and get the item from a preallocated list.
 	 */
-	auto child_tinfo = m_inspector->build_threadinfo();
+	auto child_tinfo = m_threadinfo_factory.create();
 
 	/* Initialise last exec time to zero (can be overridden in the case of a
 	 * thread clone)
@@ -1017,7 +839,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 			 * flag
 			 */
 			sinsp_fdtable *fd_table_ptr = caller_tinfo->get_fd_table();
-			if(fd_table_ptr != NULL) {
+			if(fd_table_ptr != nullptr) {
 				child_tinfo->get_fdtable().clear();
 				child_tinfo->get_fdtable().set_tid(child_tinfo->m_tid);
 				fd_table_ptr->const_loop([&child_tinfo](int64_t fd, const sinsp_fdinfo &info) {
@@ -1088,140 +910,62 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 	child_tinfo->m_vpid = child_tinfo->m_pid;
 
 	/* exe */
-	child_tinfo->m_exe = evt->get_param(1)->as<std::string>();
+	child_tinfo->m_exe = evt.get_param(1)->as<std::string>();
 
 	/* args */
-	child_tinfo->set_args(evt->get_param(2)->as<std::vector<std::string>>());
+	child_tinfo->set_args(evt.get_param(2)->as<std::vector<std::string>>());
 
 	/* comm */
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_VFORK_X:
+	if(const auto comm_param = evt.get_param(13); !comm_param->empty()) {
+		child_tinfo->m_comm = comm_param->as<std::string>();
+	} else {
 		child_tinfo->m_comm = child_tinfo->m_exe;
-		break;
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_17_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		child_tinfo->m_comm = evt->get_param(13)->as<std::string>();
-		break;
-	default:
-		ASSERT(false);
 	}
 
 	/* fdlimit */
-	child_tinfo->m_fdlimit = evt->get_param(7)->as<int64_t>();
+	child_tinfo->m_fdlimit = evt.get_param(7)->as<int64_t>();
 
 	/* Generic memory info */
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-		break;
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_X:
-	case PPME_SYSCALL_VFORK_17_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		/* pgflt_maj */
-		child_tinfo->m_pfmajor = evt->get_param(8)->as<uint64_t>();
-
-		/* pgflt_min */
-		child_tinfo->m_pfminor = evt->get_param(9)->as<uint64_t>();
-
-		/* vm_size */
-		child_tinfo->m_vmsize_kb = evt->get_param(10)->as<uint32_t>();
-
-		/* vm_rss */
-		child_tinfo->m_vmrss_kb = evt->get_param(11)->as<uint32_t>();
-
-		/* vm_swap */
-		child_tinfo->m_vmswap_kb = evt->get_param(12)->as<uint32_t>();
-		break;
-	default:
-		ASSERT(false);
+	// If one of these parameters is present, so is for the other ones, so just check the
+	// presence of one of them.
+	const auto pgft_maj_param = evt.get_param(8);
+	const auto pgft_min_param = evt.get_param(9);
+	const auto vm_size_param = evt.get_param(10);
+	const auto vm_rss_param = evt.get_param(11);
+	const auto vm_swap_param = evt.get_param(12);
+	if(!vm_swap_param->empty()) {
+		child_tinfo->m_pfmajor = pgft_maj_param->as<uint64_t>();
+		child_tinfo->m_pfminor = pgft_min_param->as<uint64_t>();
+		child_tinfo->m_vmsize_kb = vm_size_param->as<uint32_t>();
+		child_tinfo->m_vmrss_kb = vm_rss_param->as<uint32_t>();
+		child_tinfo->m_vmswap_kb = vm_swap_param->as<uint32_t>();
 	}
 
 	/* uid */
-	int32_t uid = 0;
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-		uid = evt->get_param(9)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_VFORK_X:
-		uid = evt->get_param(14)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_VFORK_17_X:
-		uid = evt->get_param(15)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		uid = evt->get_param(16)->as<int32_t>();
-		break;
-	default:
-		ASSERT(false);
-	}
-	child_tinfo->set_user(uid);
+	const auto uid = evt.get_param(16)->as<int32_t>();
+	child_tinfo->m_uid = uid;
 
 	/* gid */
-	int32_t gid = 0;
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-		gid = evt->get_param(10)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_VFORK_X:
-		gid = evt->get_param(15)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_VFORK_17_X:
-		gid = evt->get_param(16)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		gid = evt->get_param(17)->as<int32_t>();
-		break;
-	default:
-		ASSERT(false);
-	}
-	child_tinfo->set_group(gid);
+	const auto gid = evt.get_param(17)->as<int32_t>();
+	child_tinfo->m_gid = gid;
 
-	/* Set cgroups and heuristically detect container id */
-	switch(etype) {
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		child_tinfo->set_cgroups(evt->get_param(14)->as<std::vector<std::string>>());
-		m_inspector->m_container_manager.resolve_container(
-		        child_tinfo.get(),
-		        m_inspector->is_live() || m_inspector->is_syscall_plugin());
-		break;
+	m_usergroup_manager->add_user("",
+	                              child_tinfo->m_pid,
+	                              uid,
+	                              gid,
+	                              must_notify_thread_user_update());
+	m_usergroup_manager->add_group("", child_tinfo->m_pid, gid, must_notify_thread_group_update());
+
+	// Set cgroups
+	if(const auto cgroups_param = evt.get_param(14); !cgroups_param->empty()) {
+		child_tinfo->set_cgroups(cgroups_param->as<std::vector<std::string>>());
 	}
 
 	/* Initialize the thread clone time */
-	child_tinfo->m_clone_ts = evt->get_ts();
+	child_tinfo->m_clone_ts = evt.get_ts();
 
 	/* Get pid namespace start ts - convert monotonic time in ns to epoch ts */
-	child_tinfo->m_pidns_init_start_ts = m_inspector->get_machine_info()->boot_ts_epoch;
+	child_tinfo->m_pidns_init_start_ts = m_machine_info->boot_ts_epoch;
 
 	/* Take some further info from the caller */
 	if(valid_caller) {
@@ -1246,7 +990,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 
 		child_tinfo->m_tty = caller_tinfo->m_tty;
 
-		child_tinfo->set_loginuid(caller_tinfo->m_loginuid);
+		child_tinfo->m_loginuid = caller_tinfo->m_loginuid;
 
 		child_tinfo->m_cap_permitted = caller_tinfo->m_cap_permitted;
 
@@ -1270,7 +1014,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 		caller_tinfo->m_comm = child_tinfo->m_comm;
 
 		/* args */
-		caller_tinfo->set_args(evt->get_param(2)->as<std::vector<std::string>>());
+		caller_tinfo->set_args(evt.get_param(2)->as<std::vector<std::string>>());
 	}
 
 	/*=============================== CREATE CHILD ===========================*/
@@ -1278,7 +1022,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 	/*=============================== ADD THREAD TO THE TABLE ===========================*/
 
 	/* Until we use the shared pointer we need it here, after we can move it at the end */
-	auto new_child = m_inspector->add_thread(std::move(child_tinfo));
+	auto new_child = m_thread_manager->add_thread(std::move(child_tinfo), false);
 	if(!new_child) {
 		// note: we expect the thread manager to log a warning already
 		return;
@@ -1287,8 +1031,8 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 	//
 	// If there's a listener, add a callback to later invoke it.
 	//
-	if(m_inspector->get_observer()) {
-		m_inspector->m_post_process_cbs.emplace(
+	if(m_observer) {
+		verdict.add_post_process_cbs(
 		        [new_child, tid_collision](sinsp_observer *observer, sinsp_evt *evt) {
 			        observer->on_clone(evt, new_child.get(), tid_collision);
 		        });
@@ -1307,9 +1051,8 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt *evt, int64_t child_tid) {
 	/*=============================== ADD THREAD TO THE TABLE ===========================*/
 }
 
-void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
-	uint16_t etype = evt->get_type();
-	int64_t child_tid = evt->get_tid();
+void sinsp_parser::parse_clone_exit_child(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	int64_t child_tid = evt.get_tid();
 
 	int64_t tid_collision = -1;
 	bool valid_lookup_thread = true;
@@ -1323,8 +1066,8 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 	 * Please note that the thread info is associated with the event
 	 * in `sinsp_parser::reset` method.
 	 */
-	if(evt->get_tinfo() != nullptr && evt->get_tinfo()->m_clone_ts != 0) {
-		if(evt->get_ts() - evt->get_tinfo()->m_clone_ts < CLONE_STALE_TIME_NS) {
+	if(evt.get_tinfo() != nullptr && evt.get_tinfo()->m_clone_ts != 0) {
+		if(evt.get_ts() - evt.get_tinfo()->m_clone_ts < CLONE_STALE_TIME_NS) {
 			/* This is a valid thread-info, the caller populated it so we
 			 * have nothing to do here. Note that if we are in a container the caller
 			 * will never generate the child thread-info because it doesn't have
@@ -1335,9 +1078,9 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 		}
 
 		/* The info is too old, we remove it and create a new one */
-		m_inspector->remove_thread(child_tid);
+		m_thread_manager->remove_thread(child_tid);
 		tid_collision = child_tid;
-		evt->set_tinfo(nullptr);
+		evt.set_tinfo(nullptr);
 	}
 
 	/*=============================== CHILD ALREADY THERE ===========================*/
@@ -1356,7 +1099,7 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 	/* Allocate the new thread info and initialize it.
 	 * We must avoid `malloc` here and get the item from a preallocated list.
 	 */
-	auto child_tinfo = m_inspector->build_threadinfo();
+	auto child_tinfo = m_threadinfo_factory.create();
 
 	/* Initialise last exec time to zero (can be overridden in the case of a
 	 * thread clone)
@@ -1367,63 +1110,26 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 	child_tinfo->m_tid = child_tid;
 
 	/* pid */
-	child_tinfo->m_pid = evt->get_param(4)->as<int64_t>();
+	child_tinfo->m_pid = evt.get_param(4)->as<int64_t>();
 
 	/* ptid. */
-	child_tinfo->m_ptid = evt->get_param(5)->as<int64_t>();
+	child_tinfo->m_ptid = evt.get_param(5)->as<int64_t>();
 
-	/* `vtid` and `vpid`
-	 * We preset these values for old scap-files compatibility.
-	 */
-	child_tinfo->m_vtid = child_tinfo->m_tid;
-	child_tinfo->m_vpid = -1;
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_VFORK_X:
-	case PPME_SYSCALL_VFORK_17_X:
-		break;
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		child_tinfo->m_vtid = evt->get_param(18)->as<int64_t>();
-
-		child_tinfo->m_vpid = evt->get_param(19)->as<int64_t>();
-		break;
-	default:
-		ASSERT(false);
+	/* `vtid` and `vpid` */
+	// If one of these parameters is present, so is for the other ones, so just check the
+	// presence of one of them.
+	const auto vtid_param = evt.get_param(18);
+	const auto vpid_param = evt.get_param(19);
+	if(!vpid_param->empty()) {
+		child_tinfo->m_vtid = vtid_param->as<int64_t>();
+		child_tinfo->m_vpid = vpid_param->as<int64_t>();
+	} else {
+		child_tinfo->m_vtid = child_tinfo->m_tid;
+		child_tinfo->m_vpid = -1;
 	}
 
 	/* flags */
-	uint32_t flags = 0;
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-		flags = evt->get_param(8)->as<uint32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_VFORK_X:
-		flags = evt->get_param(13)->as<uint32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_VFORK_17_X:
-		flags = evt->get_param(14)->as<uint32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		flags = evt->get_param(15)->as<uint32_t>();
-		break;
-	default:
-		ASSERT(false);
-	}
-	child_tinfo->m_flags = flags;
+	child_tinfo->m_flags = evt.get_param(15)->as<uint32_t>();
 
 	/* We add this custom `PPM_CL_CLONE_INVERTED` flag.
 	 * It means that we received the child event before the caller one and
@@ -1460,14 +1166,14 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 		child_tinfo->m_flags |= PPM_CL_CLONE_FILES;
 	}
 
-	auto lookup_tinfo = m_inspector->get_thread_ref(lookup_tid, true);
+	auto lookup_tinfo = m_thread_manager->get_thread(lookup_tid);
 	/* This happens only if we reach the max entries in our table otherwise we should obtain a new
 	 * fresh empty thread info to populate even if we are not able to recover any information! If
 	 * `caller_tinfo == nullptr` we return, we won't have enough space for the child in the table!
 	 */
 	if(lookup_tinfo == nullptr) {
 		/* Invalidate the thread_info associated with this event */
-		evt->set_tinfo(nullptr);
+		evt.set_tinfo(nullptr);
 		return;
 	}
 
@@ -1494,7 +1200,7 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 			lookup_tinfo->m_vtid = lookup_tinfo->m_vpid;
 
 			/* Create thread groups and parenting relationships */
-			m_inspector->m_thread_manager->create_thread_dependencies(lookup_tinfo);
+			m_thread_manager->create_thread_dependencies(lookup_tinfo);
 		}
 	}
 
@@ -1503,31 +1209,17 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 	 */
 
 	/* exe */
-	child_tinfo->m_exe = evt->get_param(1)->as<std::string>();
+	child_tinfo->m_exe = evt.get_param(1)->as<std::string>();
 
 	/* comm */
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_VFORK_X:
+	if(const auto comm_param = evt.get_param(13); !comm_param->empty()) {
+		child_tinfo->m_comm = comm_param->as<std::string>();
+	} else {
 		child_tinfo->m_comm = child_tinfo->m_exe;
-		break;
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_17_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		child_tinfo->m_comm = evt->get_param(13)->as<std::string>();
-		break;
-	default:
-		ASSERT(false);
 	}
 
 	/* args */
-	child_tinfo->set_args(evt->get_param(2)->as<std::vector<std::string>>());
+	child_tinfo->set_args(evt.get_param(2)->as<std::vector<std::string>>());
 
 	if(valid_lookup_thread) {
 		/* Please note that these data could be wrong if the lookup thread
@@ -1557,7 +1249,7 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 
 		child_tinfo->m_tty = lookup_tinfo->m_tty;
 
-		child_tinfo->set_loginuid(lookup_tinfo->m_loginuid);
+		child_tinfo->m_loginuid = lookup_tinfo->m_loginuid;
 
 		child_tinfo->m_cap_permitted = lookup_tinfo->m_cap_permitted;
 
@@ -1589,7 +1281,7 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 			 * flag
 			 */
 			sinsp_fdtable *fd_table_ptr = lookup_tinfo->get_fd_table();
-			if(fd_table_ptr != NULL) {
+			if(fd_table_ptr != nullptr) {
 				child_tinfo->get_fdtable().clear();
 				child_tinfo->get_fdtable().set_tid(child_tinfo->m_tid);
 				fd_table_ptr->const_loop([&child_tinfo](int64_t fd, const sinsp_fdinfo &info) {
@@ -1633,149 +1325,86 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 			lookup_tinfo->m_comm = child_tinfo->m_comm;
 
 			/* args */
-			lookup_tinfo->set_args(evt->get_param(2)->as<std::vector<std::string>>());
+			lookup_tinfo->set_args(evt.get_param(2)->as<std::vector<std::string>>());
 		}
 	}
 
 	/* fdlimit */
-	child_tinfo->m_fdlimit = evt->get_param(7)->as<int64_t>();
+	child_tinfo->m_fdlimit = evt.get_param(7)->as<int64_t>();
 
 	/* Generic memory info */
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-		break;
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_X:
-	case PPME_SYSCALL_VFORK_17_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		/* pgflt_maj */
-		child_tinfo->m_pfmajor = evt->get_param(8)->as<uint64_t>();
-
-		/* pgflt_min */
-		child_tinfo->m_pfminor = evt->get_param(9)->as<uint64_t>();
-
-		/* vm_size */
-		child_tinfo->m_vmsize_kb = evt->get_param(10)->as<uint32_t>();
-
-		/* vm_rss */
-		child_tinfo->m_vmrss_kb = evt->get_param(11)->as<uint32_t>();
-
-		/* vm_swap */
-		child_tinfo->m_vmswap_kb = evt->get_param(12)->as<uint32_t>();
-		break;
-	default:
-		ASSERT(false);
+	// If one of these parameters is present, so is for the other ones, so just check the
+	// presence of one of them.
+	const auto pgft_maj_param = evt.get_param(8);
+	const auto pgft_min_param = evt.get_param(9);
+	const auto vm_size_param = evt.get_param(10);
+	const auto vm_rss_param = evt.get_param(11);
+	const auto vm_swap_param = evt.get_param(12);
+	if(!vm_swap_param->empty()) {
+		child_tinfo->m_pfmajor = pgft_maj_param->as<uint64_t>();
+		child_tinfo->m_pfminor = pgft_min_param->as<uint64_t>();
+		child_tinfo->m_vmsize_kb = vm_size_param->as<uint32_t>();
+		child_tinfo->m_vmrss_kb = vm_rss_param->as<uint32_t>();
+		child_tinfo->m_vmswap_kb = vm_swap_param->as<uint32_t>();
 	}
 
 	/* uid */
-	int32_t uid = 0;
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-		uid = evt->get_param(9)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_VFORK_X:
-		uid = evt->get_param(14)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_VFORK_17_X:
-		uid = evt->get_param(15)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		uid = evt->get_param(16)->as<int32_t>();
-		break;
-	default:
-		ASSERT(false);
-	}
-	child_tinfo->set_user(uid);
+	const auto uid = evt.get_param(16)->as<int32_t>();
+	child_tinfo->m_uid = uid;
 
 	/* gid */
-	int32_t gid = 0;
-	switch(etype) {
-	case PPME_SYSCALL_CLONE_11_X:
-		gid = evt->get_param(10)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_16_X:
-	case PPME_SYSCALL_FORK_X:
-	case PPME_SYSCALL_VFORK_X:
-		gid = evt->get_param(15)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_17_X:
-	case PPME_SYSCALL_FORK_17_X:
-	case PPME_SYSCALL_VFORK_17_X:
-		gid = evt->get_param(16)->as<int32_t>();
-		break;
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		gid = evt->get_param(17)->as<int32_t>();
-		break;
-	default:
-		ASSERT(false);
-	}
-	child_tinfo->set_group(gid);
+	const auto gid = evt.get_param(17)->as<int32_t>();
+	child_tinfo->m_gid = gid;
 
-	/* Set cgroups and heuristically detect container id */
-	switch(etype) {
-	case PPME_SYSCALL_FORK_20_X:
-	case PPME_SYSCALL_VFORK_20_X:
-	case PPME_SYSCALL_CLONE_20_X:
-	case PPME_SYSCALL_CLONE3_X:
-		child_tinfo->set_cgroups(evt->get_param(14)->as<std::vector<std::string>>());
-		m_inspector->m_container_manager.resolve_container(child_tinfo.get(),
-		                                                   m_inspector->is_live());
-		break;
+	m_usergroup_manager->add_user("",
+	                              child_tinfo->m_pid,
+	                              uid,
+	                              gid,
+	                              must_notify_thread_user_update());
+	m_usergroup_manager->add_group("", child_tinfo->m_pid, gid, must_notify_thread_group_update());
+
+	// Set cgroups
+	if(const auto cgroups_param = evt.get_param(14); !cgroups_param->empty()) {
+		child_tinfo->set_cgroups(cgroups_param->as<std::vector<std::string>>());
 	}
 
 	/* Initialize the thread clone time */
-	child_tinfo->m_clone_ts = evt->get_ts();
+	child_tinfo->m_clone_ts = evt.get_ts();
 
 	/* Get pid namespace start ts - convert monotonic time in ns to epoch ts */
-	if(evt->get_num_params() > 20) {
-		/* If we are in container! */
-		if(child_tinfo->m_flags & PPM_CL_CHILD_IN_PIDNS ||
-		   child_tinfo->m_flags & PPM_CL_CLONE_NEWPID ||
-		   child_tinfo->m_tid != child_tinfo->m_vtid) {
-			child_tinfo->m_pidns_init_start_ts = evt->get_param(20)->as<uint64_t>() +
-			                                     m_inspector->get_machine_info()->boot_ts_epoch;
-		} else {
-			child_tinfo->m_pidns_init_start_ts = m_inspector->get_machine_info()->boot_ts_epoch;
+	/* If we are in container! */
+	if(child_tinfo->m_flags & PPM_CL_CHILD_IN_PIDNS || child_tinfo->m_flags & PPM_CL_CLONE_NEWPID ||
+	   child_tinfo->m_tid != child_tinfo->m_vtid) {
+		if(const auto pidns_init_start_ts_param = evt.get_param(20);
+		   !pidns_init_start_ts_param->empty()) {
+			child_tinfo->m_pidns_init_start_ts =
+			        pidns_init_start_ts_param->as<uint64_t>() + m_machine_info->boot_ts_epoch;
 		}
+	} else {
+		child_tinfo->m_pidns_init_start_ts = m_machine_info->boot_ts_epoch;
 	}
 
 	/*=============================== CREATE NEW THREAD-INFO ===========================*/
 
 	/* Add the new thread to the table */
-	auto new_child = m_inspector->add_thread(std::move(child_tinfo));
+	auto new_child = m_thread_manager->add_thread(std::move(child_tinfo), false);
 	if(!new_child) {
 		// note: we expect the thread manager to log a warning already
-		evt->set_tinfo(nullptr);
+		evt.set_tinfo(nullptr);
 		return;
 	}
 
-	/* Update the evt->get_tinfo() of the child.
+	/* Update the evt.get_tinfo() of the child.
 	 * We update it here, in this way the `on_clone`
 	 * callback will use updated info.
 	 */
-	evt->set_tinfo(new_child.get());
+	evt.set_tinfo(new_child.get());
 
 	//
 	// If there's a listener, add a callback to later invoke it.
 	//
-	if(m_inspector->get_observer()) {
-		m_inspector->m_post_process_cbs.emplace(
+	if(m_observer) {
+		verdict.add_post_process_cbs(
 		        [new_child, tid_collision](sinsp_observer *observer, sinsp_evt *evt) {
 			        observer->on_clone(evt, new_child.get(), tid_collision);
 		        });
@@ -1796,8 +1425,8 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt *evt) {
 	/*=============================== CREATE NEW THREAD-INFO ===========================*/
 }
 
-void sinsp_parser::parse_clone_exit(sinsp_evt *evt) {
-	int64_t childtid = evt->get_syscall_return_value();
+void sinsp_parser::parse_clone_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	int64_t childtid = evt.get_syscall_return_value();
 	/* Please note that if the child is in a namespace different from the init one
 	 * we should never use this `childtid` otherwise we will use a thread id referred to
 	 * an internal namespace and not to the init one!
@@ -1808,27 +1437,19 @@ void sinsp_parser::parse_clone_exit(sinsp_evt *evt) {
 		//
 		return;
 	} else if(childtid == 0) {
-		parse_clone_exit_child(evt);
+		parse_clone_exit_child(evt, verdict);
 	} else {
-		parse_clone_exit_caller(evt, childtid);
+		parse_clone_exit_caller(evt, verdict, childtid);
 	}
 	return;
 }
 
-void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
-	const sinsp_evt_param *parinfo;
-	int64_t retval;
-	uint16_t etype = evt->get_type();
-	sinsp_evt *enter_evt = &m_tmp_evt;
-
-	// Validate the return value
-	retval = evt->get_syscall_return_value();
-
+void sinsp_parser::parse_execve_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
 	/* Some architectures like s390x send a `PPME_SYSCALL_EXECVEAT_X` exit event
 	 * when the `execveat` syscall succeeds, for this reason, we need to manage also
 	 * this event in the parser.
 	 */
-	if(retval < 0) {
+	if(evt.get_syscall_return_value() < 0) {
 		return;
 	}
 
@@ -1836,13 +1457,13 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
 	// We get here when `execve` or `execveat` return. The thread has already been added by a
 	// previous fork or clone, and we just update the entry with the new information.
 	//
-	if(evt->get_tinfo() == nullptr) {
+	if(evt.get_tinfo() == nullptr) {
 		//
 		// No thread to update?
 		// We probably missed the start event, so we will just do nothing
 		//
 		// fprintf(stderr, "comm = %s, args =
-		// %s\n",evt->get_param(1)->m_val,evt->get_param(1)->m_val); ASSERT(false);
+		// %s\n",evt.get_param(1)->data()),evt.get_param(1)->data())); ASSERT(false);
 		return;
 	}
 
@@ -1854,190 +1475,101 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
 	 * a new PROC_EXIT event will kill it again.
 	 * This is what happens with `stress-ng --exec`.
 	 */
-	if(evt->get_tinfo()->is_dead()) {
-		evt->get_tinfo()->resurrect_thread();
+	if(evt.get_tinfo()->is_dead()) {
+		evt.get_tinfo()->resurrect_thread();
 	}
 
-	// Get the exe
-	parinfo = evt->get_param(1);
-	evt->get_tinfo()->m_exe = parinfo->m_val;
-	evt->get_tinfo()->m_lastexec_ts = evt->get_ts();
+	// Set the exe.
+	auto parinfo = evt.get_param(1);
+	evt.get_tinfo()->m_exe = parinfo->as<std::string>();
+	evt.get_tinfo()->m_lastexec_ts = evt.get_ts();
 
-	auto container_id = evt->get_tinfo()->m_container_id;
-
-	switch(etype) {
-	case PPME_SYSCALL_EXECVE_8_X:
-	case PPME_SYSCALL_EXECVE_13_X:
-	case PPME_SYSCALL_EXECVE_14_X:
-		// Old trace files didn't have comm, so just set it to exe
-		evt->get_tinfo()->m_comm = evt->get_tinfo()->m_exe;
-		break;
-	case PPME_SYSCALL_EXECVE_15_X:
-	case PPME_SYSCALL_EXECVE_16_X:
-	case PPME_SYSCALL_EXECVE_17_X:
-	case PPME_SYSCALL_EXECVE_18_X:
-	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
-		// Get the comm
-		evt->get_tinfo()->m_comm = evt->get_param(13)->as<std::string>();
-		break;
-	default:
-		ASSERT(false);
+	// Set the comm.
+	if(const auto comm_param = evt.get_param(13); !comm_param->empty()) {
+		evt.get_tinfo()->m_comm = comm_param->as<std::string>();
+	} else {
+		// Old trace files didn't have comm, so just set it to exe.
+		evt.get_tinfo()->m_comm = evt.get_tinfo()->m_exe;
 	}
 
-	// Get the command arguments
-	evt->get_tinfo()->set_args(evt->get_param(2)->as<std::vector<std::string>>());
+	// Set the command arguments.
+	evt.get_tinfo()->set_args(evt.get_param(2)->as<std::vector<std::string>>());
 
-	// Get the pid
-	evt->get_tinfo()->m_pid = evt->get_param(4)->as<uint64_t>();
+	// Set the pid.
+	evt.get_tinfo()->m_pid = evt.get_param(4)->as<uint64_t>();
 
 	//
 	// In case this thread is a fake entry,
 	// try to at least patch the parent, since
 	// we have it from the execve event
 	//
-	if(evt->get_tinfo()->is_invalid()) {
-		evt->get_tinfo()->m_ptid = evt->get_param(5)->as<uint64_t>();
+	if(evt.get_tinfo()->is_invalid()) {
+		evt.get_tinfo()->m_ptid = evt.get_param(5)->as<uint64_t>();
 
 		/* We are not in a namespace we recover also vtid and vpid */
-		if((evt->get_tinfo()->m_flags & PPM_CL_CHILD_IN_PIDNS) == 0) {
-			evt->get_tinfo()->m_vtid = evt->get_tinfo()->m_tid;
-			evt->get_tinfo()->m_vpid = evt->get_tinfo()->m_pid;
+		if((evt.get_tinfo()->m_flags & PPM_CL_CHILD_IN_PIDNS) == 0) {
+			evt.get_tinfo()->m_vtid = evt.get_tinfo()->m_tid;
+			evt.get_tinfo()->m_vpid = evt.get_tinfo()->m_pid;
 		}
 
-		auto tinfo = m_inspector->get_thread_ref(evt->get_tinfo()->m_tid, false);
+		auto tinfo = m_thread_manager->find_thread(evt.get_tinfo()->m_tid, true);
 		/* Create thread groups and parenting relationships */
-		m_inspector->m_thread_manager->create_thread_dependencies(tinfo);
+		m_thread_manager->create_thread_dependencies(tinfo);
 	}
 
-	// Get the fdlimit
-	evt->get_tinfo()->m_fdlimit = evt->get_param(7)->as<int64_t>();
+	// Set the fdlimit.
+	evt.get_tinfo()->m_fdlimit = evt.get_param(7)->as<int64_t>();
 
-	switch(etype) {
-	case PPME_SYSCALL_EXECVE_8_X:
-		break;
-	case PPME_SYSCALL_EXECVE_13_X:
-	case PPME_SYSCALL_EXECVE_14_X:
-	case PPME_SYSCALL_EXECVE_15_X:
-	case PPME_SYSCALL_EXECVE_16_X:
-	case PPME_SYSCALL_EXECVE_17_X:
-	case PPME_SYSCALL_EXECVE_18_X:
-	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
-		// Get the pgflt_maj
-		evt->get_tinfo()->m_pfmajor = evt->get_param(8)->as<uint64_t>();
-
-		// Get the pgflt_min
-		evt->get_tinfo()->m_pfminor = evt->get_param(9)->as<uint64_t>();
-
-		// Get the vm_size
-		evt->get_tinfo()->m_vmsize_kb = evt->get_param(10)->as<uint32_t>();
-
-		// Get the vm_rss
-		evt->get_tinfo()->m_vmrss_kb = evt->get_param(11)->as<uint32_t>();
-
-		// Get the vm_swap
-		evt->get_tinfo()->m_vmswap_kb = evt->get_param(12)->as<uint32_t>();
-		break;
-	default:
-		ASSERT(false);
+	// If one the following parameters is present, so is for the other ones, so just check the
+	// presence of one of them.
+	const auto pgft_maj_param = evt.get_param(8);
+	const auto pgft_min_param = evt.get_param(9);
+	const auto vm_size_param = evt.get_param(10);
+	const auto vm_rss_param = evt.get_param(11);
+	const auto vm_swap_param = evt.get_param(12);
+	if(!vm_swap_param->empty()) {
+		evt.get_tinfo()->m_pfmajor = pgft_maj_param->as<uint64_t>();
+		evt.get_tinfo()->m_pfminor = pgft_min_param->as<uint64_t>();
+		evt.get_tinfo()->m_vmsize_kb = vm_size_param->as<uint32_t>();
+		evt.get_tinfo()->m_vmrss_kb = vm_rss_param->as<uint32_t>();
+		evt.get_tinfo()->m_vmswap_kb = vm_swap_param->as<uint32_t>();
 	}
 
-	switch(etype) {
-	case PPME_SYSCALL_EXECVE_8_X:
-	case PPME_SYSCALL_EXECVE_13_X:
-		break;
-	case PPME_SYSCALL_EXECVE_14_X:
-		// Get the environment
-		parinfo = evt->get_param(13);
-		evt->get_tinfo()->set_env(parinfo->m_val, parinfo->m_len);
-		break;
-	case PPME_SYSCALL_EXECVE_15_X:
-		// Get the environment
-		parinfo = evt->get_param(14);
-		evt->get_tinfo()->set_env(parinfo->m_val, parinfo->m_len);
-		break;
-	case PPME_SYSCALL_EXECVE_16_X:
-	case PPME_SYSCALL_EXECVE_17_X:
-	case PPME_SYSCALL_EXECVE_18_X:
-	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
-		// Get the environment
-		parinfo = evt->get_param(15);
-		evt->get_tinfo()->set_env(parinfo->m_val, parinfo->m_len);
-
-		//
-		// Set cgroups and heuristically detect container id
-		//
-		evt->get_tinfo()->set_cgroups(evt->get_param(14)->as<std::vector<std::string>>());
-
-		//
-		// Resync container status after an execve, we need to do it
-		// because at container startup docker spawn a process with vpid=1
-		// outside of container cgroup and correct cgroups are
-		// assigned just before doing execve:
-		//
-		// 1. docker-runc calls fork() and created process with vpid=1
-		// 2. docker-runc changes cgroup hierarchy of it
-		// 3. vpid=1 execve to the real process the user wants to run inside the container
-		//
-		m_inspector->m_container_manager.resolve_container(
-		        evt->get_tinfo(),
-		        m_inspector->is_live() || m_inspector->is_syscall_plugin());
-		break;
-	default:
-		ASSERT(false);
+	// Set the proc env.
+	if(const auto env_param = evt.get_param(15); !env_param->empty()) {
+		const auto can_load_env_from_proc = is_large_envs_enabled();
+		evt.get_tinfo()->set_env(env_param->data(), env_param->len(), can_load_env_from_proc);
 	}
 
-	switch(etype) {
-	case PPME_SYSCALL_EXECVE_8_X:
-	case PPME_SYSCALL_EXECVE_13_X:
-	case PPME_SYSCALL_EXECVE_14_X:
-	case PPME_SYSCALL_EXECVE_15_X:
-	case PPME_SYSCALL_EXECVE_16_X:
-		break;
-	case PPME_SYSCALL_EXECVE_17_X:
-	case PPME_SYSCALL_EXECVE_18_X:
-	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
-		// Get the tty
-		evt->get_tinfo()->m_tty = evt->get_param(16)->as<uint32_t>();
-		break;
-	default:
-		ASSERT(false);
+	// Set cgroups.
+	if(const auto cgroups_param = evt.get_param(14); !cgroups_param->empty()) {
+		evt.get_tinfo()->set_cgroups(cgroups_param->as<std::vector<std::string>>());
 	}
 
-	/*
-	 * Get `exepath`
-	 */
-	if(evt->get_num_params() > 27) {
-		/* In new event versions, with 28 parameters, we can obtain the full exepath with resolved
-		 * symlinks directly from the kernel.
-		 */
+	// Set tty.
+	if(const auto tty_param = evt.get_param(16); !tty_param->empty()) {
+		evt.get_tinfo()->m_tty = tty_param->as<uint32_t>();
+	}
 
+	// Set the exepath.
+	if(!evt.get_param(27)->empty()) {
 		/* Parameter 28: trusted_exepath (type: PT_FSPATH) */
-		evt->get_tinfo()->set_exepath(evt->get_param(27)->as<std::string>());
+		evt.get_tinfo()->set_exepath(evt.get_param(27)->as<std::string>());
 	} else {
 		/* ONLY VALID FOR OLD SCAP-FILES:
 		 * In older event versions we can only rely on our userspace reconstruction
 		 */
 
-		/* We introduced the `filename` argument in the enter event
-		 * only from version `EXECVE_18_E`.
-		 * Moreover if we are not able to retrieve the enter event
-		 * we can do nothing.
-		 */
-		if((etype == PPME_SYSCALL_EXECVE_18_X || etype == PPME_SYSCALL_EXECVE_19_X ||
-		    etype == PPME_SYSCALL_EXECVEAT_X) &&
-		   retrieve_enter_event(enter_evt, evt)) {
+		// If we are not able to retrieve the enter event we can do nothing.
+		sinsp_evt *enter_evt = &m_tmp_evt;
+		if(retrieve_enter_event(*enter_evt, evt)) {
 			std::string fullpath;
 
 			/* We need to manage the 2 possible cases:
 			 * - enter event is an `EXECVE`
 			 * - enter event is an `EXECVEAT`
 			 */
-			if(enter_evt->get_type() == PPME_SYSCALL_EXECVE_18_E ||
-			   enter_evt->get_type() == PPME_SYSCALL_EXECVE_19_E) {
+			if(enter_evt->get_type() == PPME_SYSCALL_EXECVE_19_E) {
 				/*
 				 * Get filename
 				 */
@@ -2051,8 +1583,7 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
 					fullpath = "<NA>";
 				} else {
 					/* Here the filename can be relative or absolute. */
-					fullpath =
-					        sinsp_utils::concatenate_paths(evt->get_tinfo()->get_cwd(), filename);
+					fullpath = sinsp_utils::concatenate_paths(evt.get_tinfo()->get_cwd(), filename);
 				}
 			} else if(enter_evt->get_type() == PPME_SYSCALL_EXECVEAT_E) {
 				/*
@@ -2089,7 +1620,7 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
 
 				// Update event fdinfo since parse_dirfd is stateless
 				if(sdir != "." && sdir != "<UNKNOWN>") {
-					evt->set_fd_info(evt->get_tinfo()->get_fd(dirfd));
+					evt.set_fd_info(evt.get_tinfo()->get_fd(dirfd));
 				}
 
 				/* (4) In this case, we were not able to recover the pathname from the kernel or
@@ -2117,102 +1648,93 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
 					fullpath = sinsp_utils::concatenate_paths(sdir, pathname);
 				}
 			}
-			evt->get_tinfo()->set_exepath(std::move(fullpath));
+			evt.get_tinfo()->set_exepath(std::move(fullpath));
 		}
 	}
 
-	switch(etype) {
-	case PPME_SYSCALL_EXECVE_8_X:
-	case PPME_SYSCALL_EXECVE_13_X:
-	case PPME_SYSCALL_EXECVE_14_X:
-	case PPME_SYSCALL_EXECVE_15_X:
-	case PPME_SYSCALL_EXECVE_16_X:
-	case PPME_SYSCALL_EXECVE_17_X:
-	case PPME_SYSCALL_EXECVE_18_X:
-		break;
-	case PPME_SYSCALL_EXECVE_19_X:
-	case PPME_SYSCALL_EXECVEAT_X:
-		// Get the vpgid
-		evt->get_tinfo()->m_vpgid = evt->get_param(17)->as<int64_t>();
-		break;
-	default:
-		ASSERT(false);
+	// Set the vpgid.
+	if(const auto vpgid_param = evt.get_param(17); !vpgid_param->empty()) {
+		evt.get_tinfo()->m_vpgid = vpgid_param->as<int64_t>();
 	}
 
-	// From scap version 1.2, event types of existent
-	// events are no longer changed.
-	// sinsp_evt::get_num_params() can instead be used
-	// to identify the version of the event.
-	// For example:
-	//
-	// if(evt->get_num_params() > 18)
-	// {
-	//   ...
-	// }
-
-	// Get the loginuid
-	if(evt->get_num_params() > 18) {
-		evt->get_tinfo()->set_loginuid(evt->get_param(18)->as<uint32_t>());
+	// Set the loginuid.
+	if(const auto loginuid_param = evt.get_param(18); !loginuid_param->empty()) {
+		// Notice: this can potentially set loginuid to UINT32_MAX, which is used to denote an
+		// uid invalid value.
+		evt.get_tinfo()->m_loginuid = loginuid_param->as<uint32_t>();
 	}
 
-	// Get execve flags
-	if(evt->get_num_params() > 19) {
-		uint32_t flags = evt->get_param(19)->as<uint32_t>();
-
-		evt->get_tinfo()->m_exe_writable = ((flags & PPM_EXE_WRITABLE) != 0);
-		evt->get_tinfo()->m_exe_upper_layer = ((flags & PPM_EXE_UPPER_LAYER) != 0);
-		evt->get_tinfo()->m_exe_from_memfd = ((flags & PPM_EXE_FROM_MEMFD) != 0);
-		evt->get_tinfo()->m_exe_lower_layer = ((flags & PPM_EXE_LOWER_LAYER) != 0);
+	// Set execve/execveat flags.
+	if(const auto flags_param = evt.get_param(19); !flags_param->empty()) {
+		const auto flags = flags_param->as<uint32_t>();
+		evt.get_tinfo()->m_exe_writable = (flags & PPM_EXE_WRITABLE) != 0;
+		evt.get_tinfo()->m_exe_upper_layer = (flags & PPM_EXE_UPPER_LAYER) != 0;
+		evt.get_tinfo()->m_exe_from_memfd = (flags & PPM_EXE_FROM_MEMFD) != 0;
+		evt.get_tinfo()->m_exe_lower_layer = (flags & PPM_EXE_LOWER_LAYER) != 0;
 	}
 
-	// Get capabilities
-	if(evt->get_num_params() > 22) {
-		if(etype == PPME_SYSCALL_EXECVE_19_X || etype == PPME_SYSCALL_EXECVEAT_X) {
-			evt->get_tinfo()->m_cap_inheritable = evt->get_param(20)->as<uint64_t>();
+	// Set capabilities.
+	const auto cap_inheritable_param = evt.get_param(20);
+	const auto cap_permitted_param = evt.get_param(21);
+	const auto cap_effective_param = evt.get_param(22);
+	// If one capability set is present, so is for the other ones, so just check the
+	// presence of one of them.
+	if(!cap_effective_param->empty()) {
+		evt.get_tinfo()->m_cap_inheritable = cap_inheritable_param->as<uint64_t>();
+		evt.get_tinfo()->m_cap_permitted = cap_permitted_param->as<uint64_t>();
+		evt.get_tinfo()->m_cap_effective = cap_effective_param->as<uint64_t>();
+	}
 
-			evt->get_tinfo()->m_cap_permitted = evt->get_param(21)->as<uint64_t>();
-
-			evt->get_tinfo()->m_cap_effective = evt->get_param(22)->as<uint64_t>();
+	// Set exe ino fields.
+	const auto exe_ino_param = evt.get_param(23);
+	const auto exe_ino_ctime_param = evt.get_param(24);
+	const auto exe_ino_mtime_param = evt.get_param(25);
+	// If one of these parameters is present, so is for the other ones, so just check the
+	// presence of one of them.
+	if(!exe_ino_mtime_param->empty()) {
+		evt.get_tinfo()->m_exe_ino = exe_ino_param->as<uint64_t>();
+		evt.get_tinfo()->m_exe_ino_ctime = exe_ino_ctime_param->as<uint64_t>();
+		evt.get_tinfo()->m_exe_ino_mtime = exe_ino_mtime_param->as<uint64_t>();
+		if(evt.get_tinfo()->m_clone_ts != 0) {
+			evt.get_tinfo()->m_exe_ino_ctime_duration_clone_ts =
+			        evt.get_tinfo()->m_clone_ts - evt.get_tinfo()->m_exe_ino_ctime;
+		}
+		if(evt.get_tinfo()->m_pidns_init_start_ts != 0 &&
+		   (evt.get_tinfo()->m_exe_ino_ctime > evt.get_tinfo()->m_pidns_init_start_ts)) {
+			evt.get_tinfo()->m_exe_ino_ctime_duration_pidns_start =
+			        evt.get_tinfo()->m_exe_ino_ctime - evt.get_tinfo()->m_pidns_init_start_ts;
 		}
 	}
 
-	// Get exe ino fields
-	if(evt->get_num_params() > 25) {
-		evt->get_tinfo()->m_exe_ino = evt->get_param(23)->as<uint64_t>();
-
-		evt->get_tinfo()->m_exe_ino_ctime = evt->get_param(24)->as<uint64_t>();
-
-		evt->get_tinfo()->m_exe_ino_mtime = evt->get_param(25)->as<uint64_t>();
-
-		if(evt->get_tinfo()->m_clone_ts != 0) {
-			evt->get_tinfo()->m_exe_ino_ctime_duration_clone_ts =
-			        evt->get_tinfo()->m_clone_ts - evt->get_tinfo()->m_exe_ino_ctime;
-		}
-
-		if(evt->get_tinfo()->m_pidns_init_start_ts != 0 &&
-		   (evt->get_tinfo()->m_exe_ino_ctime > evt->get_tinfo()->m_pidns_init_start_ts)) {
-			evt->get_tinfo()->m_exe_ino_ctime_duration_pidns_start =
-			        evt->get_tinfo()->m_exe_ino_ctime - evt->get_tinfo()->m_pidns_init_start_ts;
-		}
+	// Set uid.
+	if(const auto uid_param = evt.get_param(26); !uid_param->empty()) {
+		// Notice: this can potentially set uid to UINT32_MAX, which is used to denote an uid
+		// invalid value.
+		evt.get_tinfo()->m_uid = uid_param->as<uint32_t>();
 	}
 
-	// Get uid
-	if(evt->get_num_params() > 26) {
-		evt->get_tinfo()->set_user(evt->get_param(26)->as<uint32_t>());
+	// Set pgid.
+	int64_t pgid = -1;
+	if(const auto pgid_param = evt.get_param(28); !pgid_param->empty()) {
+		pgid = pgid_param->as<int64_t>();
+	}
+	evt.get_tinfo()->m_pgid = pgid;
+
+	// Set gid.
+	if(const auto gid_param = evt.get_param(29); !gid_param->empty()) {
+		evt.get_tinfo()->m_gid = gid_param->as<uint32_t>();
 	}
 
-	// Get pgid
-	if(evt->get_num_params() > 28) {
-		evt->get_tinfo()->m_pgid = evt->get_param(28)->as<int64_t>();
-	} else {
-		evt->get_tinfo()->m_pgid = -1;
-	}
-
-	// Get gid
-	if(evt->get_num_params() > 29) {
-		evt->get_tinfo()->set_group(evt->get_param(29)->as<uint32_t>());
-	}
-
+	std::string container_id = m_plugin_tables.get_container_id(*evt.get_tinfo());
+	m_usergroup_manager->add_user(container_id,
+	                              evt.get_tinfo()->m_pid,
+	                              evt.get_tinfo()->m_uid,
+	                              evt.get_tinfo()->m_gid,
+	                              must_notify_thread_user_update());
+	m_usergroup_manager->add_group(container_id,
+	                               evt.get_tinfo()->m_pid,
+	                               evt.get_tinfo()->m_gid,
+	                               must_notify_thread_group_update());
 	//
 	// execve starts with a clean fd list, so we get rid of the fd list that clone
 	// copied from the parent
@@ -2226,26 +1748,26 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
 	//
 
 	auto spf =
-	        evt->get_tinfo()->m_flags & (PPM_CL_PIPE_SRC | PPM_CL_PIPE_DST | PPM_CL_IS_MAIN_THREAD);
-	bool inverted = ((evt->get_tinfo()->m_flags & PPM_CL_CLONE_INVERTED) != 0);
+	        evt.get_tinfo()->m_flags & (PPM_CL_PIPE_SRC | PPM_CL_PIPE_DST | PPM_CL_IS_MAIN_THREAD);
+	bool inverted = ((evt.get_tinfo()->m_flags & PPM_CL_CLONE_INVERTED) != 0);
 
-	evt->get_tinfo()->m_flags = PPM_CL_ACTIVE;
+	evt.get_tinfo()->m_flags = PPM_CL_ACTIVE;
 
-	evt->get_tinfo()->m_flags |= spf;
+	evt.get_tinfo()->m_flags |= spf;
 	if(inverted) {
-		evt->get_tinfo()->m_flags |= PPM_CL_CLONE_INVERTED;
+		evt.get_tinfo()->m_flags |= PPM_CL_CLONE_INVERTED;
 	}
 
 	//
 	// This process' name changed, so we need to include it in the protocol again
 	//
-	evt->get_tinfo()->m_flags |= PPM_CL_NAME_CHANGED;
+	evt.get_tinfo()->m_flags |= PPM_CL_NAME_CHANGED;
 
 	//
 	// If there's a listener, add a callback to later invoke it.
 	//
-	if(m_inspector->get_observer()) {
-		m_inspector->m_post_process_cbs.emplace(
+	if(m_observer) {
+		verdict.add_post_process_cbs(
 		        [](sinsp_observer *observer, sinsp_evt *evt) { observer->on_execve(evt); });
 	}
 
@@ -2254,12 +1776,11 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
 	 * leader are terminated, and the new program is executed in
 	 * the thread group leader.
 	 *
-	 * if `evt->get_tinfo()->m_tginfo->get_thread_count() > 1` it means
+	 * if `evt.get_tinfo()->m_tginfo->get_thread_count() > 1` it means
 	 * we still have some not leader threads in the group.
 	 */
-	if(evt->get_tinfo()->m_tginfo != nullptr &&
-	   evt->get_tinfo()->m_tginfo->get_thread_count() > 1) {
-		for(const auto &thread : evt->get_tinfo()->m_tginfo->get_thread_list()) {
+	if(evt.get_tinfo()->m_tginfo != nullptr && evt.get_tinfo()->m_tginfo->get_thread_count() > 1) {
+		for(const auto &thread : evt.get_tinfo()->m_tginfo->get_thread_list()) {
 			auto thread_ptr = thread.lock().get();
 			/* we don't want to remove the main thread since it is the one
 			 * running in this parser!
@@ -2274,10 +1795,10 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
 			 * To handle such cases gracefully, keep the event thread.
 			 */
 			if(thread_ptr == nullptr || thread_ptr->is_main_thread() ||
-			   thread_ptr->m_tid == evt->get_tinfo()->m_tid) {
+			   thread_ptr->m_tid == evt.get_tinfo()->m_tid) {
 				continue;
 			}
-			m_inspector->remove_thread(thread_ptr->m_tid);
+			m_thread_manager->remove_thread(thread_ptr->m_tid);
 		}
 	}
 }
@@ -2290,7 +1811,9 @@ void sinsp_parser::parse_execve_exit(sinsp_evt *evt) {
  *   - if we have no information about `dirfd` -> sdir = "<UNKNOWN>".
  *   - if `dirfd` has a valid vaule for us -> sdir = path + "/" at the end.
  */
-std::string sinsp_parser::parse_dirfd(sinsp_evt *evt, std::string_view name, int64_t dirfd) {
+std::string sinsp_parser::parse_dirfd(sinsp_evt &evt,
+                                      const std::string_view name,
+                                      const int64_t dirfd) {
 	bool is_absolute = false;
 	/* This should never happen but just to be sure. */
 	if(name.data() != nullptr) {
@@ -2306,7 +1829,7 @@ std::string sinsp_parser::parse_dirfd(sinsp_evt *evt, std::string_view name, int
 		return ".";
 	}
 
-	if(evt->get_tinfo() == NULL) {
+	if(evt.get_tinfo() == nullptr) {
 		// In this case we can
 		// - neither retrieve the cwd when dirfd == PPM_AT_FDCWD
 		// - nor attempt to query the threadtable for the dirfd fd_info
@@ -2314,11 +1837,11 @@ std::string sinsp_parser::parse_dirfd(sinsp_evt *evt, std::string_view name, int
 	}
 
 	if(dirfd == PPM_AT_FDCWD) {
-		return evt->get_tinfo()->get_cwd();
+		return evt.get_tinfo()->get_cwd();
 	}
 
-	auto fdinfo = evt->get_tinfo()->get_fd(dirfd);
-	if(fdinfo == NULL) {
+	auto fdinfo = evt.get_tinfo()->get_fd(dirfd);
+	if(fdinfo == nullptr) {
 		return "<UNKNOWN>";
 	}
 
@@ -2328,7 +1851,7 @@ std::string sinsp_parser::parse_dirfd(sinsp_evt *evt, std::string_view name, int
 	return fdinfo->m_name + '/';
 }
 
-void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
+void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt &evt) const {
 	int64_t fd;
 	std::string_view name;
 	std::string_view enter_evt_name;
@@ -2336,12 +1859,12 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
 	uint32_t enter_evt_flags;
 	sinsp_evt *enter_evt = &m_tmp_evt;
 	std::string sdir;
-	uint16_t etype = evt->get_type();
+	uint16_t etype = evt.get_type();
 	uint32_t dev = 0;
 	uint64_t ino = 0;
 	bool lastevent_retrieved = false;
 
-	if(evt->get_tinfo() == nullptr) {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
@@ -2349,32 +1872,31 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
 		//
 		// Load the enter event so we can access its arguments
 		//
-		lastevent_retrieved = retrieve_enter_event(enter_evt, evt);
+		lastevent_retrieved = retrieve_enter_event(*enter_evt, evt);
 	}
 
 	//
 	// Check the return value
 	//
-	fd = evt->get_syscall_return_value();
+	fd = evt.get_syscall_return_value();
 
 	//
 	// Parse the parameters, based on the event type
 	//
 	if(etype == PPME_SYSCALL_OPEN_X) {
-		name = evt->get_param(1)->as<std::string_view>();
-		flags = evt->get_param(2)->as<uint32_t>();
-
-		if(evt->get_num_params() > 4) {
-			dev = evt->get_param(4)->as<uint32_t>();
-			if(evt->get_num_params() > 5) {
-				ino = evt->get_param(5)->as<uint64_t>();
+		name = evt.get_param(1)->as<std::string_view>();
+		flags = evt.get_param(2)->as<uint32_t>();
+		if(const auto dev_param = evt.get_param(4); !dev_param->empty()) {
+			dev = dev_param->as<uint32_t>();
+			if(const auto ino_param = evt.get_param(5); !ino_param->empty()) {
+				ino = ino_param->as<uint64_t>();
 			}
 		}
 
 		//
 		// Compare with enter event parameters
 		//
-		if(lastevent_retrieved && enter_evt->get_num_params() >= 2) {
+		if(lastevent_retrieved) {
 			enter_evt_name = enter_evt->get_param(0)->as<std::string_view>();
 			enter_evt_flags = enter_evt->get_param(1)->as<uint32_t>();
 
@@ -2388,22 +1910,22 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
 			}
 		}
 
-		sdir = evt->get_tinfo()->get_cwd();
+		sdir = evt.get_tinfo()->get_cwd();
 	} else if(etype == PPME_SYSCALL_CREAT_X) {
-		name = evt->get_param(1)->as<std::string_view>();
+		name = evt.get_param(1)->as<std::string_view>();
 
 		flags = 0;
 
-		if(evt->get_num_params() > 3) {
-			dev = evt->get_param(3)->as<uint32_t>();
-			if(evt->get_num_params() > 4) {
-				ino = evt->get_param(4)->as<uint64_t>();
-				if(evt->get_num_params() > 5) {
-					uint16_t creat_flags = evt->get_param(5)->as<uint16_t>();
+		if(const auto dev_param = evt.get_param(3); !dev_param->empty()) {
+			dev = dev_param->as<uint32_t>();
+			if(const auto ino_param = evt.get_param(4); !ino_param->empty()) {
+				ino = ino_param->as<uint64_t>();
+				if(const auto creat_flags_param = evt.get_param(5); !creat_flags_param->empty()) {
 					// creat is a special case becuase it has no flags parameter, so the layer info
 					// bits arrive from probe in a separate creat_flags parameter and flags need to
 					// be constructed from it
-					if(creat_flags & PPM_FD_UPPER_LAYER_CREAT) {
+					if(const auto creat_flags = creat_flags_param->as<uint16_t>();
+					   creat_flags & PPM_FD_UPPER_LAYER_CREAT) {
 						flags |= PPM_FD_UPPER_LAYER;
 					} else if(creat_flags & PPM_FD_LOWER_LAYER_CREAT) {
 						flags |= PPM_FD_LOWER_LAYER;
@@ -2412,7 +1934,7 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
 			}
 		}
 
-		if(lastevent_retrieved && enter_evt->get_num_params() >= 1) {
+		if(lastevent_retrieved) {
 			enter_evt_name = enter_evt->get_param(0)->as<std::string_view>();
 			enter_evt_flags = 0;
 
@@ -2423,41 +1945,41 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
 			}
 		}
 
-		sdir = evt->get_tinfo()->get_cwd();
-	} else if(etype == PPME_SYSCALL_OPENAT_X) {
-		name = enter_evt->get_param(1)->as<std::string_view>();
-
-		flags = enter_evt->get_param(2)->as<uint32_t>();
-
-		int64_t dirfd = enter_evt->get_param(0)->as<int64_t>();
-
-		sdir = parse_dirfd(evt, name, dirfd);
+		sdir = evt.get_tinfo()->get_cwd();
 	} else if(etype == PPME_SYSCALL_OPENAT_2_X || etype == PPME_SYSCALL_OPENAT2_X) {
-		name = evt->get_param(2)->as<std::string_view>();
-
-		flags = evt->get_param(3)->as<uint32_t>();
-
-		int64_t dirfd = evt->get_param(1)->as<int64_t>();
-
-		if(etype == PPME_SYSCALL_OPENAT_2_X && evt->get_num_params() > 5) {
-			dev = evt->get_param(5)->as<uint32_t>();
-			if(evt->get_num_params() > 6) {
-				ino = evt->get_param(6)->as<uint64_t>();
-			}
-		} else if(etype == PPME_SYSCALL_OPENAT2_X && evt->get_num_params() > 6) {
-			dev = evt->get_param(6)->as<uint32_t>();
-			if(evt->get_num_params() > 7) {
-				ino = evt->get_param(7)->as<uint64_t>();
-			}
+		sdir = "";
+		name = "<NA>";
+		flags = 0;
+		if(const auto name_param = evt.get_param(2); !name_param->empty()) {
+			name = name_param->as<std::string_view>();
 		}
 
-		//
-		// Compare with enter event parameters
-		//
-		if(lastevent_retrieved && enter_evt->get_num_params() >= 3) {
+		if(const auto flags_param = evt.get_param(3); !flags_param->empty()) {
+			flags = flags_param->as<uint32_t>();
+		}
+
+		const sinsp_evt_param *dev_param = nullptr;
+		const sinsp_evt_param *ino_param = nullptr;
+		if(etype == PPME_SYSCALL_OPENAT_2_X) {
+			dev_param = evt.get_param(5);
+			ino_param = evt.get_param(6);
+		} else {  // PPME_SYSCALL_OPENAT2_X
+			dev_param = evt.get_param(6);
+			ino_param = evt.get_param(7);
+		}
+		// If one the previous parameters is present, so is for the other one, so just check one of
+		// them.
+		if(!ino_param->empty()) {
+			dev = dev_param->as<uint32_t>();
+			ino = ino_param->as<uint64_t>();
+		}
+
+		auto dirfd_param = evt.get_param(1);
+		// Compare with enter event parameters.
+		if(lastevent_retrieved) {
 			enter_evt_name = enter_evt->get_param(1)->as<std::string_view>();
 			enter_evt_flags = enter_evt->get_param(2)->as<uint32_t>();
-			int64_t enter_evt_dirfd = enter_evt->get_param(0)->as<int64_t>();
+			auto enter_evt_dirfd = enter_evt->get_param(0);
 
 			if(enter_evt_name.data() != nullptr && enter_evt_name != "<NA>") {
 				name = enter_evt_name;
@@ -2467,20 +1989,22 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
 				uint32_t added_flags = flags & mask;
 				flags = enter_evt_flags | added_flags;
 
-				dirfd = enter_evt_dirfd;
+				dirfd_param = enter_evt_dirfd;
 			}
 		}
 
-		sdir = parse_dirfd(evt, name, dirfd);
+		if(!dirfd_param->empty()) {
+			sdir = parse_dirfd(evt, name, dirfd_param->as<int64_t>());
+		}
 	} else if(etype == PPME_SYSCALL_OPEN_BY_HANDLE_AT_X) {
-		flags = evt->get_param(2)->as<uint32_t>();
+		flags = evt.get_param(2)->as<uint32_t>();
 
-		name = evt->get_param(3)->as<std::string_view>();
+		name = evt.get_param(3)->as<std::string_view>();
 
-		if(evt->get_num_params() > 4) {
-			dev = evt->get_param(4)->as<uint32_t>();
-			if(evt->get_num_params() > 5) {
-				ino = evt->get_param(5)->as<uint64_t>();
+		if(evt.get_num_params() > 4) {
+			dev = evt.get_param(4)->as<uint32_t>();
+			if(evt.get_num_params() > 5) {
+				ino = evt.get_param(5)->as<uint64_t>();
 			}
 		}
 
@@ -2493,9 +2017,9 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
 	}
 
 	// XXX not implemented yet
-	// parinfo = evt->get_param(2);
-	// ASSERT(parinfo->m_len == sizeof(uint32_t));
-	// mode = *(uint32_t*)parinfo->m_val;
+	// parinfo = evt.get_param(2);
+	// ASSERT(parinfo->len() == sizeof(uint32_t));
+	// mode = *(uint32_t*)parinfo->data());
 
 	std::string fullpath = sinsp_utils::concatenate_paths(sdir, name);
 
@@ -2503,7 +2027,7 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
 		//
 		// Populate the new fdi
 		//
-		auto fdi = m_inspector->build_fdinfo();
+		auto fdi = m_fdinfo_factory.create();
 		if(flags & PPM_O_DIRECTORY) {
 			fdi->m_type = SCAP_FD_DIRECTORY;
 		} else {
@@ -2526,41 +2050,27 @@ void sinsp_parser::parse_open_openat_creat_exit(sinsp_evt *evt) {
 		//
 		// Add the fd to the table.
 		//
-		evt->set_fd_info(evt->get_tinfo()->add_fd(fd, std::move(fdi)));
+		evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 	}
 
-	if(m_inspector->get_observer() && !(flags & PPM_O_DIRECTORY)) {
-		m_inspector->get_observer()->on_file_open(evt, fullpath, flags);
+	if(m_observer && !(flags & PPM_O_DIRECTORY)) {
+		m_observer->on_file_open(&evt, fullpath, flags);
 	}
-}
-
-void sinsp_parser::parse_fchmod_fchown_exit(sinsp_evt *evt) {
-	// Both of these syscalls act on fds although they do not
-	// create them. Take the fd argument and attempt to look up
-	// the fd from the thread.
-	if(evt->get_tinfo() == nullptr) {
-		return;
-	}
-
-	ASSERT(evt->get_param_info(1)->type == PT_FD);
-	int64_t fd = evt->get_param(1)->as<int64_t>();
-	evt->get_tinfo()->m_lastevent_fd = fd;
-	evt->set_fd_info(evt->get_tinfo()->get_fd(fd));
 }
 
 //
 // Helper function to allocate a socket fd, initialize it by parsing its parameters and add it to
 // the fd table of the given thread.
 //
-inline void sinsp_parser::add_socket(sinsp_evt *evt,
-                                     int64_t fd,
-                                     uint32_t domain,
-                                     uint32_t type,
-                                     uint32_t protocol) {
+inline void sinsp_parser::add_socket(sinsp_evt &evt,
+                                     const int64_t fd,
+                                     const uint32_t domain,
+                                     const uint32_t type,
+                                     const uint32_t protocol) const {
 	//
 	// Populate the new fdi
 	//
-	auto fdi = m_inspector->build_fdinfo();
+	auto fdi = m_fdinfo_factory.create();
 	memset(&(fdi->m_sockinfo.m_ipv4info), 0, sizeof(fdi->m_sockinfo.m_ipv4info));
 	fdi->m_type = SCAP_FD_UNKNOWN;
 	fdi->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_UNKNOWN;
@@ -2622,69 +2132,68 @@ inline void sinsp_parser::add_socket(sinsp_evt *evt,
 		SINSP_STR_DEBUG("Unknown fd fd=" + std::to_string(fd) +
 		                " domain=" + std::to_string(domain) + " type=" + std::to_string(type) +
 		                " protocol=" + std::to_string(protocol) +
-		                " pid=" + std::to_string(evt->get_tinfo()->m_pid) +
-		                " comm=" + evt->get_tinfo()->m_comm);
+		                " pid=" + std::to_string(evt.get_tinfo()->m_pid) +
+		                " comm=" + evt.get_tinfo()->m_comm);
 	}
 
 	//
 	// Add the fd to the table.
 	//
-	evt->set_fd_info(evt->get_tinfo()->add_fd(fd, std::move(fdi)));
+	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }
 
 /**
- * If we receive a call to 'sendto()' and the event's m_fdinfo is nullptr,
+ * If we receive a call to 'send()/sendto()/sendmsg()' and the event's m_fdinfo is nullptr,
  * then we likely missed the call to 'socket()' that created the file
  * descriptor.  In that case, we'll guess that it's a SOCK_DGRAM/UDP socket
  * and create the fdinfo based on that.
  *
- * Preconditions: evt->get_fd_info() == nullptr and
- *                evt->get_tinfo() != nullptr
+ * Preconditions: evt.get_fd_info() == nullptr and
+ *                evt.get_tinfo() != nullptr
  *
  */
-inline void sinsp_parser::infer_sendto_fdinfo(sinsp_evt *const evt) {
-	if((evt->get_fd_info() != nullptr) || (evt->get_tinfo() == nullptr)) {
+inline void sinsp_parser::infer_send_sendto_sendmsg_fdinfo(sinsp_evt &evt) const {
+	if((evt.get_fd_info() != nullptr) || (evt.get_tinfo() == nullptr)) {
 		return;
 	}
 
-	const uint32_t FILE_DESCRIPTOR_PARAM = 0;
-	const uint32_t SOCKET_TUPLE_PARAM = 2;
+	constexpr uint32_t FILE_DESCRIPTOR_PARAM_ID = 2;
+	constexpr uint32_t SOCKET_TUPLE_PARAM_ID = 4;
 
-	const sinsp_evt_param *parinfo = nullptr;
-
-	ASSERT(evt->get_param_info(FILE_DESCRIPTOR_PARAM)->type == PT_FD);
-	int64_t fd = evt->get_param(FILE_DESCRIPTOR_PARAM)->as<int64_t>();
-
-	if(fd < 0) {
-		// Call to sendto() with an invalid file descriptor
+	if(evt.get_syscall_return_value() < 0) {
+		// Call to send*() failed so we cannot trust parameters provided by the user.
 		return;
 	}
 
-	parinfo = evt->get_param(SOCKET_TUPLE_PARAM);
-	const char addr_family = *((char *)parinfo->m_val);
+	ASSERT(evt.get_param_info(FILE_DESCRIPTOR_PARAM_ID)->type == PT_FD);
+	const int64_t fd = evt.get_param(FILE_DESCRIPTOR_PARAM_ID)->as<int64_t>();
+	ASSERT(fd >= 0);
+
+	const auto parinfo = evt.get_param(SOCKET_TUPLE_PARAM_ID);
+	const auto addr_family = *parinfo->data();
 
 	if((addr_family == AF_INET) || (addr_family == AF_INET6)) {
 		const uint32_t domain = (addr_family == AF_INET) ? PPM_AF_INET : PPM_AF_INET6;
 
 #ifndef _WIN32
 		SINSP_DEBUG(
-		        "Call to sendto() with fd=%d; missing socket() "
+		        "Call to send*() with fd=%d; missing socket() "
 		        "data. Adding socket %s/SOCK_DGRAM/IPPROTO_UDP "
 		        "for command '%s', pid %d",
 		        fd,
 		        (domain == PPM_AF_INET) ? "PPM_AF_INET" : "PPM_AF_INET6",
-		        evt->get_tinfo()->get_comm().c_str(),
-		        evt->get_tinfo()->m_pid);
+		        evt.get_tinfo()->get_comm().c_str(),
+		        evt.get_tinfo()->m_pid);
 #endif
 
-		// Here we're assuming sendto() means SOCK_DGRAM/UDP, but it
+		// Here we're assuming send*() means SOCK_DGRAM/UDP, but it
 		// can be used with TCP.  We have no way to know for sure at
 		// this point.
 		add_socket(evt, fd, domain, SOCK_DGRAM, IPPROTO_UDP);
 	}
 }
 
-void sinsp_parser::parse_socket_exit(sinsp_evt *evt) {
+void sinsp_parser::parse_socket_exit(sinsp_evt &evt) const {
 	//
 	// NOTE: we don't check the return value of get_param() because we know the arguments we need
 	// are there.
@@ -2692,7 +2201,7 @@ void sinsp_parser::parse_socket_exit(sinsp_evt *evt) {
 	// parameters in one scan. We don't care too much because we assume that we get here
 	// seldom enough that saving few tens of CPU cycles is not important.
 	//
-	int64_t fd = evt->get_syscall_return_value();
+	int64_t fd = evt.get_syscall_return_value();
 
 	if(fd < 0) {
 		//
@@ -2701,16 +2210,16 @@ void sinsp_parser::parse_socket_exit(sinsp_evt *evt) {
 		return;
 	}
 
-	if(evt->get_tinfo() == nullptr) {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
 	//
 	// Extract the arguments
 	//
-	uint32_t domain = evt->get_param(1)->as<uint32_t>();
-	uint32_t type = evt->get_param(2)->as<uint32_t>();
-	uint32_t protocol = evt->get_param(3)->as<uint32_t>();
+	uint32_t domain = evt.get_param(1)->as<uint32_t>();
+	uint32_t type = evt.get_param(2)->as<uint32_t>();
+	uint32_t protocol = evt.get_param(3)->as<uint32_t>();
 
 	//
 	// Allocate a new fd descriptor, populate it and add it to the thread fd table
@@ -2718,34 +2227,31 @@ void sinsp_parser::parse_socket_exit(sinsp_evt *evt) {
 	add_socket(evt, fd, domain, type, protocol);
 }
 
-void sinsp_parser::parse_bind_exit(sinsp_evt *evt) {
+void sinsp_parser::parse_bind_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
 	const sinsp_evt_param *parinfo;
 	int64_t retval;
 	const char *parstr;
-	uint8_t *packed_data;
-	uint8_t family;
 
-	if(evt->get_fd_info() == NULL) {
+	if(evt.get_fd_info() == nullptr) {
 		return;
 	}
 
-	retval = evt->get_syscall_return_value();
+	retval = evt.get_syscall_return_value();
 
 	if(retval < 0) {
 		return;
 	}
 
-	parinfo = evt->get_param(1);
-	if(parinfo->m_len == 0) {
+	parinfo = evt.get_param(1);
+	if(parinfo->empty()) {
 		//
 		// No address, there's nothing we can really do with this.
 		//
 		return;
 	}
 
-	packed_data = (uint8_t *)parinfo->m_val;
-
-	family = *packed_data;
+	const auto packed_data = reinterpret_cast<const uint8_t *>(parinfo->data());
+	const auto family = *packed_data;
 
 	//
 	// Update the FD info with this tuple, assume that if port > 0, means that
@@ -2754,391 +2260,440 @@ void sinsp_parser::parse_bind_exit(sinsp_evt *evt) {
 	if(family == PPM_AF_INET) {
 		uint32_t ip;
 		uint16_t port;
-		memcpy(&ip, packed_data + 1, sizeof(ip));
-		memcpy(&port, packed_data + 5, sizeof(port));
+		memcpy(&ip, packed::in_sockaddr::ip(packed_data), sizeof(ip));
+		memcpy(&port, packed::in_sockaddr::port(packed_data), sizeof(port));
 		if(port > 0) {
-			evt->get_fd_info()->m_type = SCAP_FD_IPV4_SERVSOCK;
-			evt->get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_ip = ip;
-			evt->get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_port = port;
-			evt->get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_l4proto =
-			        evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto;
-			evt->get_fd_info()->set_role_server();
+			evt.get_fd_info()->m_type = SCAP_FD_IPV4_SERVSOCK;
+			evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_ip = ip;
+			evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_port = port;
+			evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_l4proto =
+			        evt.get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto;
+			evt.get_fd_info()->set_role_server();
 		}
 	} else if(family == PPM_AF_INET6) {
-		uint8_t *ip = packed_data + 1;
+		const uint8_t *ip = packed::in6_sockaddr::ip(packed_data);
 		uint16_t port;
-		memcpy(&port, packed_data + 17, sizeof(uint16_t));
+		memcpy(&port, packed::in6_sockaddr::port(packed_data), sizeof(uint16_t));
 		if(port > 0) {
 			if(sinsp_utils::is_ipv4_mapped_ipv6(ip)) {
-				evt->get_fd_info()->m_type = SCAP_FD_IPV4_SERVSOCK;
-				evt->get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_l4proto =
-				        evt->get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto;
-				memcpy(&evt->get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_ip,
-				       packed_data + 13,
+				evt.get_fd_info()->m_type = SCAP_FD_IPV4_SERVSOCK;
+				evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_l4proto =
+				        evt.get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto;
+				memcpy(&evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_ip,
+				       packed::in6_sockaddr::ipv4_mapped_ip(packed_data),
 				       sizeof(uint32_t));
-				evt->get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_port = port;
+				evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_port = port;
 			} else {
-				evt->get_fd_info()->m_type = SCAP_FD_IPV6_SERVSOCK;
-				evt->get_fd_info()->m_sockinfo.m_ipv6serverinfo.m_port = port;
-				memcpy(evt->get_fd_info()->m_sockinfo.m_ipv6serverinfo.m_ip.m_b,
+				evt.get_fd_info()->m_type = SCAP_FD_IPV6_SERVSOCK;
+				evt.get_fd_info()->m_sockinfo.m_ipv6serverinfo.m_port = port;
+				memcpy(evt.get_fd_info()->m_sockinfo.m_ipv6serverinfo.m_ip.m_b,
 				       ip,
 				       sizeof(ipv6addr));
-				evt->get_fd_info()->m_sockinfo.m_ipv6serverinfo.m_l4proto =
-				        evt->get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto;
+				evt.get_fd_info()->m_sockinfo.m_ipv6serverinfo.m_l4proto =
+				        evt.get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto;
 			}
-			evt->get_fd_info()->set_role_server();
+			evt.get_fd_info()->set_role_server();
 		}
 	}
 	//
 	// Update the name of this socket
 	//
-	evt->get_fd_info()->m_name = evt->get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
+	evt.get_fd_info()->m_name = evt.get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
 
 	//
 	// If there's a listener, add a callback to later invoke it.
 	//
-	if(m_inspector->get_observer()) {
-		m_inspector->m_post_process_cbs.emplace(
+	if(m_observer) {
+		verdict.add_post_process_cbs(
 		        [](sinsp_observer *observer, sinsp_evt *evt) { observer->on_bind(evt); });
 	}
 }
 
-/**
- * Register a socket in pending state
- */
-void sinsp_parser::parse_connect_enter(sinsp_evt *evt) {
-	const sinsp_evt_param *parinfo;
-	const char *parstr;
-	uint8_t *packed_data;
-
-	if(evt->get_fd_info() == NULL) {
-		return;
+void sinsp_parser::fill_client_socket_info_from_addr(sinsp_evt &evt,
+                                                     const uint8_t *packed_data,
+                                                     const bool can_resolve_hostname_and_port) {
+	const auto fdinfo = evt.get_fd_info();
+	auto &sockinfo = fdinfo->m_sockinfo;
+	switch(const uint8_t family = *packed_data; family) {
+	case PPM_AF_INET: {
+		fdinfo->m_type = SCAP_FD_IPV4_SOCK;
+		const auto *ip = packed::in_sockaddr::ip(packed_data);
+		const auto *port = packed::in_sockaddr::port(packed_data);
+		memcpy(&sockinfo.m_ipv4info.m_fields.m_dip, ip, sizeof(uint32_t));
+		memcpy(&sockinfo.m_ipv4info.m_fields.m_dport, port, sizeof(uint16_t));
+		break;
 	}
-
-	if(m_track_connection_status) {
-		evt->get_fd_info()->set_socket_pending();
-	}
-
-	if(evt->get_num_params() < 2) {
-		switch(evt->get_fd_info()->m_type) {
-		case SCAP_FD_IPV4_SOCK:
-			evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_dip = 0;
-			evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_dport = 0;
-			break;
-		case SCAP_FD_IPV6_SOCK:
-			evt->get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_dip = ipv6addr::empty_address;
-			evt->get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_dport = 0;
-			break;
-		default:
-			break;
-		}
-		sinsp_utils::sockinfo_to_str(&evt->get_fd_info()->m_sockinfo,
-		                             evt->get_fd_info()->m_type,
-		                             &evt->get_paramstr_storage()[0],
-		                             (uint32_t)evt->get_paramstr_storage().size(),
-		                             m_inspector->is_hostname_and_port_resolution_enabled());
-
-		evt->get_fd_info()->m_name = &evt->get_paramstr_storage()[0];
-		return;
-	}
-
-	parinfo = evt->get_param(1);
-	if(parinfo->m_len == 0) {
-		//
-		// Address can be NULL:
-		// sk is a TCP fastopen active socket and
-		// TCP_FASTOPEN_CONNECT sockopt is set and
-		// we already have a valid cookie for this socket.
-		//
-		return;
-	}
-
-	packed_data = (uint8_t *)parinfo->m_val;
-
-	uint8_t family = *packed_data;
-
-	if(family == PPM_AF_INET) {
-		evt->get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
-		memcpy(&evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_dip,
-		       packed_data + 1,
-		       sizeof(uint32_t));
-		memcpy(&evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_dport,
-		       packed_data + 5,
-		       sizeof(uint16_t));
-	} else if(family == PPM_AF_INET6) {
+	case PPM_AF_INET6: {
 		uint16_t port;
-		memcpy(&port, packed_data + 17, sizeof(uint16_t));
-		uint8_t *ip = packed_data + 1;
+		memcpy(&port, packed::in6_sockaddr::port(packed_data), sizeof(uint16_t));
+		const auto *ip = packed::in6_sockaddr::ip(packed_data);
 		if(sinsp_utils::is_ipv4_mapped_ipv6(ip)) {
-			evt->get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
-			memcpy(&evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_dip,
-			       packed_data + 13,
-			       sizeof(uint32_t));
-			evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_dport = port;
+			fdinfo->m_type = SCAP_FD_IPV4_SOCK;
+			const auto *mapped_dip = packed::in6_sockaddr::ipv4_mapped_ip(packed_data);
+			memcpy(&sockinfo.m_ipv4info.m_fields.m_dip, mapped_dip, sizeof(uint32_t));
+			sockinfo.m_ipv4info.m_fields.m_dport = port;
 		} else {
-			evt->get_fd_info()->m_type = SCAP_FD_IPV6_SOCK;
-			evt->get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_dport = port;
-			memcpy(evt->get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_dip.m_b,
-			       ip,
-			       sizeof(ipv6addr));
+			fdinfo->m_type = SCAP_FD_IPV6_SOCK;
+			sockinfo.m_ipv6info.m_fields.m_dport = port;
+			memcpy(sockinfo.m_ipv6info.m_fields.m_dip.m_b, ip, sizeof(ipv6addr));
 		}
-	} else {
-		//
-		// Add the friendly name to the fd info
-		//
-		evt->get_fd_info()->m_name = evt->get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
+		break;
 	}
-
-	//
-	// If there's a listener callback and we're tracking connection status, invoke it
-	//
-	if(m_track_connection_status && m_inspector->get_observer()) {
-		m_inspector->get_observer()->on_connect(evt, packed_data);
+	default: {
+		// Add the friendly name to the fd info.
+		const char *parstr;
+		fdinfo->m_name = evt.get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
+		break;
+	}
 	}
 }
 
-inline void sinsp_parser::fill_client_socket_info(sinsp_evt *evt,
-                                                  uint8_t *packed_data,
-                                                  bool overwrite_dest) {
-	uint8_t family;
-	const char *parstr;
-	bool changed;
+void sinsp_parser::resolve_connect_ipv6_destination(const uint8_t *tuple_data,
+                                                    const uint8_t *exit_addr_data,
+                                                    const uint8_t *enter_addr_data,
+                                                    const uint8_t *&dip,
+                                                    const uint8_t *&dport) {
+	// This code either returns the exit event tuple destination address or the enter event address.
+	// If the exit event address is different from the exit event tuple destination address, it
+	// means that the tuple destination address is taken from kernel data, so it is safe to use this
+	// latter one. Otherwise, always rely on the enter event address, which is not susceptible to
+	// changes in the context of TOCTOU attacks.
+	const auto *tuple_dip = packed::in6_socktuple::dip(tuple_data);
+	const auto *tuple_dport = packed::in6_socktuple::dport(tuple_data);
 
-	//
-	// Validate the family
-	//
-	family = *packed_data;
+	if(!exit_addr_data || !enter_addr_data) {
+		dip = tuple_dip;
+		dport = tuple_dport;
+		return;
+	}
 
-	//
-	// Fill the fd with the socket info
-	//
-	if(family == PPM_AF_INET || family == PPM_AF_INET6) {
+	const auto *exit_addr_dip = packed::in6_sockaddr::ip(exit_addr_data);
+	const auto *exit_addr_dport = packed::in6_sockaddr::port(exit_addr_data);
+	if(std::memcmp(tuple_dport, exit_addr_dport, 2) || std::memcmp(tuple_dip, exit_addr_dip, 16)) {
+		dip = tuple_dip;
+		dport = tuple_dport;
+		return;
+	}
+
+	dip = packed::in6_sockaddr::ip(enter_addr_data);
+	dport = packed::in6_sockaddr::port(enter_addr_data);
+}
+
+void sinsp_parser::resolve_connect_ipv4_destination(const uint8_t *tuple_data,
+                                                    const uint8_t *exit_addr_data,
+                                                    const uint8_t *enter_addr_data,
+                                                    const uint8_t *&dip,
+                                                    const uint8_t *&dport) {
+	// This code either returns the exit event tuple destination address or the enter event address.
+	// If the exit event address is different from the exit event tuple destination address, it
+	// means that the tuple destination address is taken from kernel data, so it is safe to use this
+	// latter one. Otherwise, always rely on the enter event address, which is not susceptible to
+	// changes in the context of TOCTOU attacks.
+	const auto *tuple_dip = packed::in_socktuple::dip(tuple_data);
+	const auto *tuple_dport = packed::in_socktuple::dport(tuple_data);
+
+	if(!exit_addr_data || !enter_addr_data) {
+		dip = tuple_dip;
+		dport = tuple_dport;
+		return;
+	}
+
+	const auto *exit_addr_dip = packed::in_sockaddr::ip(exit_addr_data);
+	const auto *exit_addr_dport = packed::in_sockaddr::port(exit_addr_data);
+	if(std::memcmp(tuple_dport, exit_addr_dport, 2) || std::memcmp(tuple_dip, exit_addr_dip, 4)) {
+		dip = tuple_dip;
+		dport = tuple_dport;
+		return;
+	}
+
+	dip = packed::in_sockaddr::ip(enter_addr_data);
+	dport = packed::in_sockaddr::port(enter_addr_data);
+}
+
+void sinsp_parser::resolve_connect_unix_destination(const uint8_t *tuple_data,
+                                                    const uint8_t *exit_addr_data,
+                                                    const uint8_t *enter_addr_data,
+                                                    const char *&dpath) {
+	// This code either returns the tuple destination path or the enter event path.
+	// If the exit event path is different from the exit event tuple destination path, it means that
+	// the tuple destination path is taken from kernel data, so it is safe to use this latter one.
+	// Otherwise, always rely on the enter event path, which is not susceptible to changes in the
+	// context of TOCTOU attacks.
+	const auto *tuple_dpath =
+	        reinterpret_cast<const char *>(packed::un_socktuple::dpath(tuple_data));
+
+	if(!exit_addr_data || !enter_addr_data) {
+		dpath = tuple_dpath;
+		return;
+	}
+
+	const auto *exit_addr_dpath =
+	        reinterpret_cast<const char *>(packed::un_sockaddr::dpath(exit_addr_data));
+#define UNIX_PATH_MAX 108  // Taken from kernel code.
+	if(std::strncmp(tuple_dpath, exit_addr_dpath, UNIX_PATH_MAX)) {
+		dpath = tuple_dpath;
+		return;
+	}
+#undef UNIX_PATH_MAX
+
+	dpath = reinterpret_cast<const char *>(packed::un_sockaddr::dpath(enter_addr_data));
+}
+
+const char *sinsp_parser::encode_unix_tuple_fd_name(sinsp_evt &evt,
+                                                    const uint64_t src,
+                                                    const uint64_t dst,
+                                                    const char *path) {
+	// Sanitize the file string.
+	std::string sanitized_str = path;
+	sanitize_string(sanitized_str);
+
+	auto &storage = evt.get_paramstr_storage();
+
+	// Taken from `sinsp_evt::get_param_as_str()` implementation.
+	snprintf(&storage[0],
+	         storage.size(),
+	         "%" PRIx64 "->%" PRIx64 " %s",
+	         src,
+	         dst,
+	         sanitized_str.c_str());
+
+	return &storage[0];
+}
+
+inline void sinsp_parser::fill_client_socket_info(sinsp_evt &evt,
+                                                  const uint8_t *exit_tuple_data,
+                                                  const uint8_t *exit_addr_data,
+                                                  const uint8_t *enter_addr_data,
+                                                  const bool can_resolve_hostname_and_port) {
+	// Fill the fd with the socket info.
+	if(const uint8_t family = *exit_tuple_data; family == PPM_AF_INET || family == PPM_AF_INET6) {
+		// Always overwrite destination address and port.
+		constexpr bool overwrite_dest = true;
+		bool changed;
 		if(family == PPM_AF_INET6) {
-			//
+			const auto *sip = packed::in6_socktuple::sip(exit_tuple_data);
+			const auto *sport = packed::in6_socktuple::sport(exit_tuple_data);
+			const uint8_t *dip;
+			const uint8_t *dport;
+			resolve_connect_ipv6_destination(exit_tuple_data,
+			                                 exit_addr_data,
+			                                 enter_addr_data,
+			                                 dip,
+			                                 dport);
 			// Check to see if it's an IPv4-mapped IPv6 address
 			// (http://en.wikipedia.org/wiki/IPv6#IPv4-mapped_IPv6_addresses)
-			//
-			uint8_t *sip = packed_data + 1;
-			uint8_t *dip = packed_data + 19;
-
 			if(!(sinsp_utils::is_ipv4_mapped_ipv6(sip) && sinsp_utils::is_ipv4_mapped_ipv6(dip))) {
-				evt->get_fd_info()->m_type = SCAP_FD_IPV6_SOCK;
-				changed =
-				        m_inspector->get_parser()->set_ipv6_addresses_and_ports(evt->get_fd_info(),
-				                                                                packed_data,
-				                                                                overwrite_dest);
+				evt.get_fd_info()->m_type = SCAP_FD_IPV6_SOCK;
+				changed = set_ipv6_addresses_and_ports(*evt.get_fd_info(),
+				                                       sip,
+				                                       sport,
+				                                       dip,
+				                                       dport,
+				                                       overwrite_dest);
 			} else {
-				evt->get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
-				changed = m_inspector->get_parser()->set_ipv4_mapped_ipv6_addresses_and_ports(
-				        evt->get_fd_info(),
-				        packed_data,
-				        overwrite_dest);
+				evt.get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
+				const auto *mapped_sip = packed::in6_addr::ipv4_mapped_ip(sip);
+				const auto *mapped_dip = packed::in6_addr::ipv4_mapped_ip(dip);
+				changed = set_ipv4_mapped_ipv6_addresses_and_ports(*evt.get_fd_info(),
+				                                                   mapped_sip,
+				                                                   sport,
+				                                                   mapped_dip,
+				                                                   dport,
+				                                                   overwrite_dest);
 			}
 		} else {
-			evt->get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
-
-			//
-			// Update the FD info with this tuple
-			//
-			changed = m_inspector->get_parser()->set_ipv4_addresses_and_ports(evt->get_fd_info(),
-			                                                                  packed_data,
-			                                                                  overwrite_dest);
+			evt.get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
+			// Update the FD info with this tuple.
+			const auto *sip = packed::in_socktuple::sip(exit_tuple_data);
+			const auto *sport = packed::in_socktuple::sport(exit_tuple_data);
+			const uint8_t *dip;
+			const uint8_t *dport;
+			resolve_connect_ipv4_destination(exit_tuple_data,
+			                                 exit_addr_data,
+			                                 enter_addr_data,
+			                                 dip,
+			                                 dport);
+			changed = set_ipv4_addresses_and_ports(*evt.get_fd_info(),
+			                                       sip,
+			                                       sport,
+			                                       dip,
+			                                       dport,
+			                                       overwrite_dest);
 		}
 
-		if(changed && evt->get_fd_info()->is_role_server() && evt->get_fd_info()->is_udp_socket()) {
-			// connect done by a udp server, swap the addresses
-			swap_addresses(evt->get_fd_info());
+		if(changed && evt.get_fd_info()->is_role_server() && evt.get_fd_info()->is_udp_socket()) {
+			// connect done by a udp server, swap the addresses.
+			swap_addresses(*evt.get_fd_info());
 		}
 
-		//
-		// Add the friendly name to the fd info
-		//
-		sinsp_utils::sockinfo_to_str(&evt->get_fd_info()->m_sockinfo,
-		                             evt->get_fd_info()->m_type,
-		                             &evt->get_paramstr_storage()[0],
-		                             (uint32_t)evt->get_paramstr_storage().size(),
-		                             m_inspector->is_hostname_and_port_resolution_enabled());
+		// Add the friendly name to the fd info.
+		sinsp_utils::sockinfo_to_str(&evt.get_fd_info()->m_sockinfo,
+		                             evt.get_fd_info()->m_type,
+		                             &evt.get_paramstr_storage()[0],
+		                             (uint32_t)evt.get_paramstr_storage().size(),
+		                             can_resolve_hostname_and_port);
 
-		evt->get_fd_info()->m_name = &evt->get_paramstr_storage()[0];
+		evt.get_fd_info()->m_name = &evt.get_paramstr_storage()[0];
 	} else {
-		if(!evt->get_fd_info()->is_unix_socket()) {
-			//
+		if(!evt.get_fd_info()->is_unix_socket()) {
 			// This should happen only in case of a bug in our code, because I'm assuming that the
 			// OS causes a connect with the wrong socket type to fail. Assert in debug mode and just
-			// keep going in release mode.
-			//
+			// return in release mode.
 			ASSERT(false);
+			return;
 		}
 
-		//
-		// Add the friendly name to the fd info
-		//
-		evt->get_fd_info()->m_name = evt->get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
+		const char *dpath;
+		resolve_connect_unix_destination(exit_tuple_data, exit_addr_data, enter_addr_data, dpath);
 
-		//
-		// Update the FD with this tuple
-		//
-		evt->get_fd_info()->set_unix_info(packed_data);
+		// Update tuple info.
+		evt.get_fd_info()->set_unix_info(exit_tuple_data);
+		const auto source = evt.get_fd_info()->m_sockinfo.m_unixinfo.m_fields.m_source;
+		const auto dest = evt.get_fd_info()->m_sockinfo.m_unixinfo.m_fields.m_dest;
+		evt.get_fd_info()->m_name = encode_unix_tuple_fd_name(evt, source, dest, dpath);
 	}
 
-	if(evt->get_fd_info()->is_role_none()) {
-		//
-		// Mark this fd as a client
-		//
-		evt->get_fd_info()->set_role_client();
+	if(evt.get_fd_info()->is_role_none()) {
+		// Mark this fd as a client.
+		evt.get_fd_info()->set_role_client();
 	}
 }
 
-void sinsp_parser::parse_connect_exit(sinsp_evt *evt) {
-	const sinsp_evt_param *parinfo;
-	int64_t retval;
-	int64_t fd;
-	bool force_overwrite_stale_data = false;
-
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_connect_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	if(evt.get_tinfo() == nullptr || evt.get_fd_info() == nullptr) {
 		return;
 	}
 
-	if(evt->get_fd_info() == nullptr) {
-		// Perhaps we dropped the connect enter event.
-		// try harder to be resilient.
-		if(evt->get_num_params() > 2) {
-			fd = evt->get_param(2)->as<int64_t>();
-			if(fd < 0) {
-				//
-				// Accept failure.
-				// Do nothing.
-				//
-				return;
-			}
-			evt->get_tinfo()->m_lastevent_fd = fd;
-			evt->set_fd_info(evt->get_tinfo()->get_fd(evt->get_tinfo()->m_lastevent_fd));
-			if(evt->get_fd_info() == nullptr) {
-				// Ok this is a completely new fd;
-				// we probably lost too many events.
-				// Bye.
-				return;
-			}
-			// ok we got stale data; we probably missed the connect enter event on this thread.
-			// Force overwrite existing fdinfo socket data
-			force_overwrite_stale_data = true;
-		} else {
-			return;
-		}
-	}
-
-	retval = evt->get_syscall_return_value();
+	const int64_t retval = evt.get_syscall_return_value();
 
 	if(m_track_connection_status) {
 		if(retval == -SE_EINPROGRESS) {
-			evt->get_fd_info()->set_socket_pending();
+			evt.get_fd_info()->set_socket_pending();
 		} else if(retval < 0) {
-			evt->get_fd_info()->set_socket_failed();
+			evt.get_fd_info()->set_socket_failed();
 		} else {
-			evt->get_fd_info()->set_socket_connected();
+			evt.get_fd_info()->set_socket_connected();
 		}
 	} else {
 		if(retval < 0 && retval != -SE_EINPROGRESS) {
 			return;
-		} else {
-			evt->get_fd_info()->set_socket_connected();
+		}
+		evt.get_fd_info()->set_socket_connected();
+	}
+
+	// Extract enter event address parameter. This is used as a fallback in case the event tuple is
+	// empty or in case a TOCTOU attack is attempted.
+	auto &enter_evt = m_tmp_evt;
+	const bool enter_evt_retrieved = retrieve_enter_event(enter_evt, evt);
+	const uint8_t *enter_addr_data = nullptr;
+	if(enter_evt_retrieved) {
+		if(const auto *enter_addr_param = enter_evt.get_param(1); !enter_addr_param->empty()) {
+			enter_addr_data = reinterpret_cast<const uint8_t *>(enter_addr_param->data());
 		}
 	}
 
-	parinfo = evt->get_param(1);
-	if(parinfo->m_len == 0) {
-		//
-		// Address can be NULL:
-		// sk is a TCP fastopen active socket and
-		// TCP_FASTOPEN_CONNECT sockopt is set and
-		// we already have a valid cookie for this socket.
-		//
+	const sinsp_evt_param *tuple_param = evt.get_param(1);
+	if(tuple_param->empty()) {
+		// Address can be nullptr: sk is a TCP fastopen active socket and TCP_FASTOPEN_CONNECT
+		// sockopt is set and, we already have a valid cookie for this socket.
+		if(!enter_addr_data) {
+			// No tuple, no enter address. Just give up.
+			return;
+		}
+
+		// Use the enter event address to populate the fdinfo.
+		fill_client_socket_info_from_addr(evt,
+		                                  enter_addr_data,
+		                                  m_hostname_and_port_resolution_enabled);
+
+		// If there's a listener callback, and we're tracking connection status, invoke it.
+		if(m_track_connection_status && m_observer) {
+			// todo(ekoops): remove const_cast once we adapt sinsp_observer::on_connect API to
+			//   accept const pointers/references.
+			m_observer->on_connect(&evt, const_cast<uint8_t *>(enter_addr_data));
+		}
 		return;
 	}
 
-	uint8_t *packed_data = (uint8_t *)parinfo->m_val;
+	// Extract exit event address parameter. This is used to detect TOCTOU attacks.
+	const uint8_t *addr_data = nullptr;
+	if(const auto *addr_param = evt.get_param(3); !addr_param->empty()) {
+		addr_data = reinterpret_cast<const uint8_t *>(addr_param->data());
+	}
 
-	fill_client_socket_info(evt, packed_data, force_overwrite_stale_data);
+	const auto tuple_data = reinterpret_cast<const uint8_t *>(tuple_param->data());
 
-	//
+	// Use the enter event address, the exit event tuple and the exit event address to populate the
+	// fdinfo.
+	fill_client_socket_info(evt,
+	                        tuple_data,
+	                        addr_data,
+	                        enter_addr_data,
+	                        m_hostname_and_port_resolution_enabled);
+
 	// If there's a listener, add a callback to later invoke it.
-	//
-	if(m_inspector->get_observer()) {
-		m_inspector->m_post_process_cbs.emplace(
-		        [packed_data](sinsp_observer *observer, sinsp_evt *evt) {
-			        observer->on_connect(evt, packed_data);
-		        });
+	if(m_observer) {
+		verdict.add_post_process_cbs([tuple_data](sinsp_observer *observer, sinsp_evt *evt) {
+			// TODO(ekoops): remove const_cast once we adapt sinsp_observer::on_connect API to
+			//   accept const pointers/references.
+			observer->on_connect(evt, const_cast<uint8_t *>(tuple_data));
+		});
 	}
 }
 
-void sinsp_parser::parse_accept_exit(sinsp_evt *evt) {
-	const sinsp_evt_param *parinfo;
-	int64_t fd;
-	uint8_t *packed_data;
-	const char *parstr;
-
-	//
-	// Lookup the thread
-	//
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_accept_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	// Lookup the thread.
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	//
-	// Extract the fd
-	//
-	fd = evt->get_syscall_return_value();
+	// Extract the fd.
+	const int64_t fd = evt.get_syscall_return_value();
 
 	if(fd < 0) {
-		//
-		// Accept failure.
-		// Do nothing.
-		//
+		// Accept failure: do nothing.
 		return;
 	}
 
-	//
-	// Update the last event fd. It's needed by the filtering engine
-	//
-	evt->get_tinfo()->m_lastevent_fd = fd;
+	// Update the last event fd. It's needed by the filtering engine.
+	evt.get_tinfo()->m_lastevent_fd = fd;
 
-	//
-	// Extract the address
-	//
-	parinfo = evt->get_param(1);
-	if(parinfo->m_len == 0) {
-		//
+	// Extract the address.
+	const sinsp_evt_param *parinfo = evt.get_param(1);
+	if(parinfo->empty()) {
 		// No address, there's nothing we can really do with this.
 		// This happens for socket types that we don't support, so we have the assertion
 		// to make sure that this is not a type of socket that we support.
-		//
 		return;
 	}
 
-	packed_data = (uint8_t *)parinfo->m_val;
+	const auto packed_data = reinterpret_cast<const uint8_t *>(parinfo->data());
 
-	//
-	// Populate the fd info class
-	//
-	auto fdi = m_inspector->build_fdinfo();
+	// Populate the fd info class.
+	std::shared_ptr fdi = m_fdinfo_factory.create();
 	if(*packed_data == PPM_AF_INET) {
-		set_ipv4_addresses_and_ports(fdi.get(), packed_data);
+		const auto *sip = packed::in_socktuple::sip(packed_data);
+		const auto *sport = packed::in_socktuple::sport(packed_data);
+		const auto *dip = packed::in_socktuple::dip(packed_data);
+		const auto *dport = packed::in_socktuple::dport(packed_data);
+		set_ipv4_addresses_and_ports(*fdi, sip, sport, dip, dport);
 		fdi->m_type = SCAP_FD_IPV4_SOCK;
 		fdi->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_TCP;
 	} else if(*packed_data == PPM_AF_INET6) {
-		//
 		// Check to see if it's an IPv4-mapped IPv6 address
 		// (http://en.wikipedia.org/wiki/IPv6#IPv4-mapped_IPv6_addresses)
-		//
-		uint8_t *sip = packed_data + 1;
-		uint8_t *dip = packed_data + 19;
-
+		const auto *sip = packed::in6_socktuple::sip(packed_data);
+		const auto *sport = packed::in6_socktuple::sport(packed_data);
+		const auto *dip = packed::in6_socktuple::dip(packed_data);
+		const auto *dport = packed::in6_socktuple::dport(packed_data);
 		if(sinsp_utils::is_ipv4_mapped_ipv6(sip) && sinsp_utils::is_ipv4_mapped_ipv6(dip)) {
-			set_ipv4_mapped_ipv6_addresses_and_ports(fdi.get(), packed_data);
+			const auto *mapped_sip = packed::in6_socktuple::ipv4_mapped_sip(packed_data);
+			const auto *mapped_dip = packed::in6_socktuple::ipv4_mapped_dip(packed_data);
+			set_ipv4_mapped_ipv6_addresses_and_ports(*fdi, mapped_sip, sport, mapped_dip, dport);
 			fdi->m_type = SCAP_FD_IPV4_SOCK;
 			fdi->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_TCP;
 		} else {
-			set_ipv6_addresses_and_ports(fdi.get(), packed_data);
+			set_ipv6_addresses_and_ports(*fdi, sip, sport, dip, dport);
 			fdi->m_type = SCAP_FD_IPV6_SOCK;
 			fdi->m_sockinfo.m_ipv6info.m_fields.m_l4proto = SCAP_L4_TCP;
 		}
@@ -3146,52 +2701,36 @@ void sinsp_parser::parse_accept_exit(sinsp_evt *evt) {
 		fdi->m_type = SCAP_FD_UNIX_SOCK;
 		fdi->set_unix_info(packed_data);
 	} else {
-		//
 		// Unsupported family
-		//
 		return;
 	}
 
-	fdi->m_name = evt->get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
+	const char *parstr;
+	fdi->m_name = evt.get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
 	fdi->m_flags = 0;
 
-	//
 	// If there's a listener, add a callback to later invoke it.
-	//
-	if(m_inspector->get_observer()) {
-		m_inspector->m_post_process_cbs.emplace(
-		        [fd, packed_data](sinsp_observer *observer, sinsp_evt *evt) {
-			        observer->on_accept(evt, fd, packed_data, evt->get_fd_info());
+	if(m_observer) {
+		verdict.add_post_process_cbs(
+		        [fd, packed_data, fdi](sinsp_observer *observer, sinsp_evt *evt) {
+			        auto fd_info = evt->get_fd_info();
+			        if(fd_info == nullptr) {
+				        fd_info = fdi.get();
+			        }
+			        // TODO(ekoops): remove const_cast once we adapt sinsp_observer::on_accept API
+			        //   to accept const pointers/references.
+			        observer->on_accept(evt, fd, const_cast<uint8_t *>(packed_data), fd_info);
 		        });
 	}
 
-	//
-	// Mark this fd as a server
-	//
+	// Mark this fd as a server.
 	fdi->set_role_server();
 
-	//
-	// Mark this fd as a connected socket
-	//
+	// Mark this fd as a connected socket.
 	fdi->set_socket_connected();
 
-	//
-	// Add the entry to the table
-	//
-	evt->set_fd_info(evt->get_tinfo()->add_fd(fd, std::move(fdi)));
-}
-
-void sinsp_parser::parse_close_enter(sinsp_evt *evt) {
-	if(evt->get_tinfo() == nullptr) {
-		return;
-	}
-
-	evt->set_fd_info(evt->get_tinfo()->get_fd(evt->get_tinfo()->m_lastevent_fd));
-	if(evt->get_fd_info() == NULL) {
-		return;
-	}
-
-	evt->get_fd_info()->m_flags |= sinsp_fdinfo::FLAGS_CLOSE_IN_PROGRESS;
+	// Add the entry to the table.
+	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }
 
 //
@@ -3199,118 +2738,57 @@ void sinsp_parser::parse_close_enter(sinsp_evt *evt) {
 // (process FD table, connection table...).
 // It's invoked when a close() or a thread exit happens.
 //
-void sinsp_parser::erase_fd(erase_fd_params *params) {
-	if(params->m_fdinfo == NULL) {
-		//
-		// This happens when more than one close has been canceled at the same time for
-		// this thread. Since we currently handle just one canceling at at time (we
-		// don't have a list of canceled closes, just a single entry), the second one
-		// will generate a failed FD lookup. We do nothing.
-		// NOTE: I do realize that this can cause a connection leak, I just assume that it's
-		//       rare enough that the delayed connection cleanup (when the timestamp expires)
-		//       is acceptable.
-		//
-		ASSERT(params->m_fd == CANCELED_FD_NUMBER);
-		return;
+void sinsp_parser::erase_fd(erase_fd_params &params, sinsp_parser_verdict &verdict) const {
+	// Schedule the fd for removal.
+	if(params.m_remove_from_table) {
+		verdict.add_fd_to_remove(params.m_tinfo->m_tid, params.m_fd);
 	}
 
-	//
-	// Schedule the fd for removal
-	//
-	if(params->m_remove_from_table) {
-		m_inspector->set_tid_of_fd_to_remove(params->m_tinfo->m_tid);
-		m_inspector->get_fds_to_remove().push_back(params->m_fd);
-	}
-
-	//
-	// If there's a listener, add a callback to later invoke it.
-	//
-	if(m_inspector->get_observer()) {
-		auto ts = params->m_ts;
-		auto remove_from_table = params->m_remove_from_table;
-		auto fd = params->m_fd;
-		auto tinfo = params->m_tinfo;
-		auto fdinfo = params->m_fdinfo;
-		m_inspector->m_post_process_cbs.emplace(
-		        [ts, remove_from_table, fd, tinfo, fdinfo](sinsp_observer *observer,
-		                                                   sinsp_evt *evt) {
-			        erase_fd_params p = {remove_from_table, fd, tinfo, fdinfo, ts};
-			        observer->on_erase_fd(&p);
-		        });
+	// If there's a listener, invoke the callback.
+	// Note: we avoid postponing this to avoid the risk of use-after-free.
+	if(m_observer) {
+		m_observer->on_erase_fd(&params);
 	}
 }
 
-void sinsp_parser::parse_close_exit(sinsp_evt *evt) {
-	int64_t retval;
-
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	//
+void sinsp_parser::parse_close_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
 	// If the close() was successful, do the cleanup
-	//
-	if(retval >= 0) {
-		if(evt->get_fd_info() == nullptr || evt->get_tinfo() == nullptr) {
+	if(evt.get_syscall_return_value() >= 0) {
+		if(evt.get_fd_info() == nullptr || evt.get_tinfo() == nullptr) {
 			return;
 		}
 
-		//
-		// a close gets canceled when the same fd is created successfully between
-		// close enter and close exit.
-		//
 		erase_fd_params eparams;
-
-		if(evt->get_fd_info()->m_flags & sinsp_fdinfo::FLAGS_CLOSE_CANCELED) {
-			evt->get_fd_info()->m_flags &= ~sinsp_fdinfo::FLAGS_CLOSE_CANCELED;
-			eparams.m_fd = CANCELED_FD_NUMBER;
-			eparams.m_fdinfo = evt->get_tinfo()->get_fd(CANCELED_FD_NUMBER);
-		} else {
-			eparams.m_fd = evt->get_tinfo()->m_lastevent_fd;
-			eparams.m_fdinfo = evt->get_fd_info();
-		}
-
-		//
-		// Remove the fd from the different tables
-		//
+		eparams.m_fd = evt.get_tinfo()->m_lastevent_fd;
+		eparams.m_fdinfo = evt.get_fd_info();
 		eparams.m_remove_from_table = true;
-		eparams.m_tinfo = evt->get_tinfo();
-		eparams.m_ts = evt->get_ts();
+		eparams.m_tinfo = evt.get_tinfo();
+		erase_fd(eparams, verdict);
+		return;
+	}
 
-		erase_fd(&eparams);
-	} else {
-		if(evt->get_fd_info() != NULL) {
-			evt->get_fd_info()->m_flags &= ~sinsp_fdinfo::FLAGS_CLOSE_IN_PROGRESS;
-		}
-
-		//
-		// It is normal when a close fails that the fd lookup failed, so we revert the
-		// increment of m_n_failed_fd_lookups (for the enter event too if there's one).
-		//
-		if(m_sinsp_stats_v2 != nullptr) {
-			m_sinsp_stats_v2->m_n_failed_fd_lookups--;
-		}
-		if(evt->get_tinfo() && evt->get_tinfo()->is_lastevent_data_valid()) {
-			if(m_sinsp_stats_v2 != nullptr) {
-				m_sinsp_stats_v2->m_n_failed_fd_lookups--;
-			}
-		}
+	// It is normal when a close fails that the fd lookup failed, so we revert the increment of
+	// m_n_failed_fd_lookups.
+	if(m_sinsp_stats_v2 != nullptr) {
+		m_sinsp_stats_v2->m_n_failed_fd_lookups--;
 	}
 }
 
-void sinsp_parser::add_pipe(sinsp_evt *evt, int64_t fd, uint64_t ino, uint32_t openflags) {
+void sinsp_parser::add_pipe(sinsp_evt &evt,
+                            const int64_t fd,
+                            const uint64_t ino,
+                            const uint32_t openflags) const {
 	//
 	// lookup the thread info
 	//
-	if(!evt->get_tinfo()) {
+	if(!evt.get_tinfo()) {
 		return;
 	}
 
 	//
 	// Populate the new fdi
 	//
-	auto fdi = m_inspector->build_fdinfo();
+	auto fdi = m_fdinfo_factory.create();
 	fdi->m_type = SCAP_FD_FIFO;
 	fdi->m_ino = ino;
 	fdi->m_openflags = openflags;
@@ -3318,16 +2796,16 @@ void sinsp_parser::add_pipe(sinsp_evt *evt, int64_t fd, uint64_t ino, uint32_t o
 	//
 	// Add the fd to the table.
 	//
-	evt->set_fd_info(evt->get_tinfo()->add_fd(fd, std::move(fdi)));
+	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }
 
-void sinsp_parser::parse_socketpair_exit(sinsp_evt *evt) {
+void sinsp_parser::parse_socketpair_exit(sinsp_evt &evt) const {
 	int64_t fd1, fd2;
 	int64_t retval;
 	uint64_t source_address;
 	uint64_t peer_address;
 
-	retval = evt->get_syscall_return_value();
+	retval = evt.get_syscall_return_value();
 
 	if(retval < 0) {
 		//
@@ -3336,43 +2814,38 @@ void sinsp_parser::parse_socketpair_exit(sinsp_evt *evt) {
 		return;
 	}
 
-	if(evt->get_tinfo() == nullptr) {
+	if(evt.get_tinfo() == nullptr) {
 		// There is nothing we can do here if tinfo is missing
 		return;
 	}
 
-	fd1 = evt->get_param(1)->as<int64_t>();
+	fd1 = evt.get_param(1)->as<int64_t>();
 
-	fd2 = evt->get_param(2)->as<int64_t>();
+	fd2 = evt.get_param(2)->as<int64_t>();
 
 	/*
 	** In the case of 2 equal fds we ignore them (e.g. both equal to -1).
 	*/
 	if(fd1 == fd2) {
-		evt->set_fd_info(NULL);
+		evt.set_fd_info(nullptr);
 		return;
 	}
 
-	source_address = evt->get_param(3)->as<uint64_t>();
+	source_address = evt.get_param(3)->as<uint64_t>();
 
-	peer_address = evt->get_param(4)->as<uint64_t>();
+	peer_address = evt.get_param(4)->as<uint64_t>();
 
-	auto fdi1 = m_inspector->build_fdinfo();
+	auto fdi1 = m_fdinfo_factory.create();
 	fdi1->m_type = SCAP_FD_UNIX_SOCK;
 	fdi1->m_sockinfo.m_unixinfo.m_fields.m_source = source_address;
 	fdi1->m_sockinfo.m_unixinfo.m_fields.m_dest = peer_address;
 	auto fdi2 = fdi1->clone();
-	evt->set_fd_info(evt->get_tinfo()->add_fd(fd1, std::move(fdi1)));
-	evt->get_tinfo()->add_fd(fd2, std::move(fdi2));
+	evt.set_fd_info(evt.get_tinfo()->add_fd(fd1, std::move(fdi1)));
+	evt.get_tinfo()->add_fd(fd2, std::move(fdi2));
 }
 
-void sinsp_parser::parse_pipe_exit(sinsp_evt *evt) {
-	int64_t fd1, fd2;
-	int64_t retval;
-	uint64_t ino;
-	uint32_t openflags = 0;
-
-	retval = evt->get_syscall_return_value();
+void sinsp_parser::parse_pipe_exit(sinsp_evt &evt) const {
+	const int64_t retval = evt.get_syscall_return_value();
 
 	if(retval < 0) {
 		//
@@ -3381,234 +2854,258 @@ void sinsp_parser::parse_pipe_exit(sinsp_evt *evt) {
 		return;
 	}
 
-	fd1 = evt->get_param(1)->as<int64_t>();
-
-	fd2 = evt->get_param(2)->as<int64_t>();
-
-	ino = evt->get_param(3)->as<uint64_t>();
-
-	if(evt->get_type() == PPME_SYSCALL_PIPE2_X) {
-		openflags = evt->get_param(4)->as<uint32_t>();
+	const auto fd1 = evt.get_param(1)->as<int64_t>();
+	const auto fd2 = evt.get_param(2)->as<int64_t>();
+	const auto ino = evt.get_param(3)->as<uint64_t>();
+	uint32_t openflags = 0;
+	if(evt.get_type() == PPME_SYSCALL_PIPE2_X) {
+		openflags = evt.get_param(4)->as<uint32_t>();
 	}
-
 	add_pipe(evt, fd1, ino, openflags);
 	add_pipe(evt, fd2, ino, openflags);
 }
 
-void sinsp_parser::parse_thread_exit(sinsp_evt *evt) {
+void sinsp_parser::parse_thread_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) {
 	/* We set the `m_tinfo` in `reset()`.
 	 * If we don't have the thread info we do nothing, this thread is already deleted
 	 */
-	if(evt->get_tinfo() == nullptr) {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
 	/* [Mark thread as dead]
 	 * We mark the thread as dead here and we will remove it
 	 * from the table during remove_thread().
-	 * Please note that the `!evt->get_tinfo()->is_dead()` shouldn't be
+	 * Please note that the `!evt.get_tinfo()->is_dead()` shouldn't be
 	 * necessary at all since here we shouldn't receive dead threads.
 	 * This is first place where we mark threads as dead.
 	 */
-	if(evt->get_tinfo()->m_tginfo != nullptr && !evt->get_tinfo()->is_dead()) {
-		evt->get_tinfo()->m_tginfo->decrement_thread_count();
+	if(evt.get_tinfo()->m_tginfo != nullptr && !evt.get_tinfo()->is_dead()) {
+		evt.get_tinfo()->m_tginfo->decrement_thread_count();
 	}
-	evt->get_tinfo()->set_dead();
+	evt.get_tinfo()->set_dead();
 
 	/* [Store the tid to remove]
 	 * We set the current tid to remove. We don't remove it here so we can parse the event
 	 */
-	m_inspector->set_tid_to_remove(evt->get_tid());
+	verdict.set_tid_to_remove(evt.get_tid());
 
 	/* If this thread has no children we don't send the reaper info from the kernel,
 	 * so we do nothing.
 	 */
-	if(evt->get_tinfo()->m_children.size() == 0) {
+	if(evt.get_tinfo()->m_children.size() == 0) {
 		return;
 	}
 
 	/* [Set the reaper to the current thread]
 	 * We need to set the reaper for this thread
 	 */
-	if(evt->get_type() == PPME_PROCEXIT_1_E && evt->get_num_params() > 4) {
-		evt->get_tinfo()->m_reaper_tid = evt->get_param(4)->as<int64_t>();
+	if(evt.get_num_params() > 4) {
+		if(const auto reaper_tid_param = evt.get_param(4); !reaper_tid_param->empty()) {
+			evt.get_tinfo()->m_reaper_tid = reaper_tid_param->as<int64_t>();
+		}
 	} else {
-		evt->get_tinfo()->m_reaper_tid = -1;
+		evt.get_tinfo()->m_reaper_tid = -1;
 	}
 }
 
-inline bool sinsp_parser::update_ipv4_addresses_and_ports(sinsp_fdinfo *fdinfo,
-                                                          uint32_t tsip,
-                                                          uint16_t tsport,
-                                                          uint32_t tdip,
-                                                          uint16_t tdport,
-                                                          bool overwrite_dest) {
-	if(fdinfo->m_type == SCAP_FD_IPV4_SOCK) {
-		if((tsip == fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip &&
-		    tsport == fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport &&
-		    tdip == fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip &&
-		    tdport == fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport) ||
-		   (tdip == fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip &&
-		    tdport == fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport &&
-		    tsip == fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip &&
-		    tsport == fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport)) {
+inline bool sinsp_parser::update_ipv4_addresses_and_ports(sinsp_fdinfo &fdinfo,
+                                                          const uint32_t tsip,
+                                                          const uint16_t tsport,
+                                                          const uint32_t tdip,
+                                                          const uint16_t tdport,
+                                                          const bool overwrite_dest) {
+	if(fdinfo.m_type == SCAP_FD_IPV4_SOCK) {
+		if((tsip == fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sip &&
+		    tsport == fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sport &&
+		    tdip == fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dip &&
+		    tdport == fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dport) ||
+		   (tdip == fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sip &&
+		    tdport == fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sport &&
+		    tsip == fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dip &&
+		    tsport == fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dport)) {
 			return false;
 		}
 	}
 
 	bool changed = false;
 
-	if(fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip != tsip) {
-		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip = tsip;
+	if(fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sip != tsip) {
+		fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sip = tsip;
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport != tsport) {
-		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport = tsport;
+	if(fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sport != tsport) {
+		fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sport = tsport;
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip == 0 ||
-	   (overwrite_dest && fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip != tdip)) {
-		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip = tdip;
+	if(fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dip == 0 ||
+	   (overwrite_dest && fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dip != tdip)) {
+		fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dip = tdip;
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport == 0 ||
-	   (overwrite_dest && fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport != tdport)) {
-		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport = tdport;
+	if(fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dport == 0 ||
+	   (overwrite_dest && fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dport != tdport)) {
+		fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dport = tdport;
 		changed = true;
 	}
 
 	return changed;
 }
 
-bool sinsp_parser::set_ipv4_addresses_and_ports(sinsp_fdinfo *fdinfo,
-                                                uint8_t *packed_data,
-                                                bool overwrite_dest) {
-	uint32_t tsip, tdip;
-	uint16_t tsport, tdport;
+bool sinsp_parser::set_ipv4_addresses_and_ports(sinsp_fdinfo &fdinfo,
+                                                const uint8_t *sip,
+                                                const uint8_t *sport,
+                                                const uint8_t *dip,
+                                                const uint8_t *dport,
+                                                const bool overwrite_dest) {
+	uint32_t tmp_sip, tmp_dip;
+	uint16_t tmp_sport, tmp_dport;
 
-	memcpy(&tsip, packed_data + 1, sizeof(uint32_t));
-	memcpy(&tsport, packed_data + 5, sizeof(uint16_t));
-	memcpy(&tdip, packed_data + 7, sizeof(uint32_t));
-	memcpy(&tdport, packed_data + 11, sizeof(uint16_t));
+	memcpy(&tmp_sip, sip, sizeof(uint32_t));
+	memcpy(&tmp_sport, sport, sizeof(uint16_t));
+	memcpy(&tmp_dip, dip, sizeof(uint32_t));
+	memcpy(&tmp_dport, dport, sizeof(uint16_t));
 
-	return update_ipv4_addresses_and_ports(fdinfo, tsip, tsport, tdip, tdport, overwrite_dest);
+	return update_ipv4_addresses_and_ports(fdinfo,
+	                                       tmp_sip,
+	                                       tmp_sport,
+	                                       tmp_dip,
+	                                       tmp_dport,
+	                                       overwrite_dest);
 }
 
-bool sinsp_parser::set_ipv4_mapped_ipv6_addresses_and_ports(sinsp_fdinfo *fdinfo,
-                                                            uint8_t *packed_data,
-                                                            bool overwrite_dest) {
-	uint32_t tsip, tdip;
-	uint16_t tsport, tdport;
+bool sinsp_parser::set_ipv4_mapped_ipv6_addresses_and_ports(sinsp_fdinfo &fdinfo,
+                                                            const uint8_t *sip,
+                                                            const uint8_t *sport,
+                                                            const uint8_t *dip,
+                                                            const uint8_t *dport,
+                                                            const bool overwrite_dest) {
+	uint32_t tmp_sip, tmp_dip;
+	uint16_t tmp_sport, tmp_dport;
 
-	memcpy(&tsip, packed_data + 13, sizeof(uint32_t));
-	memcpy(&tsport, packed_data + 17, sizeof(uint16_t));
-	memcpy(&tdip, packed_data + 31, sizeof(uint32_t));
-	memcpy(&tdport, packed_data + 35, sizeof(uint16_t));
+	memcpy(&tmp_sip, sip, sizeof(uint32_t));
+	memcpy(&tmp_sport, sport, sizeof(uint16_t));
+	memcpy(&tmp_dip, dip, sizeof(uint32_t));
+	memcpy(&tmp_dport, dport, sizeof(uint16_t));
 
-	return update_ipv4_addresses_and_ports(fdinfo, tsip, tsport, tdip, tdport, overwrite_dest);
+	return update_ipv4_addresses_and_ports(fdinfo,
+	                                       tmp_sip,
+	                                       tmp_sport,
+	                                       tmp_dip,
+	                                       tmp_dport,
+	                                       overwrite_dest);
 }
 
-bool sinsp_parser::set_ipv6_addresses_and_ports(sinsp_fdinfo *fdinfo,
-                                                uint8_t *packed_data,
-                                                bool overwrite_dest) {
-	ipv6addr tsip, tdip;
-	uint16_t tsport, tdport;
+bool sinsp_parser::set_ipv6_addresses_and_ports(sinsp_fdinfo &fdinfo,
+                                                const uint8_t *sip,
+                                                const uint8_t *sport,
+                                                const uint8_t *dip,
+                                                const uint8_t *dport,
+                                                const bool overwrite_dest) {
+	ipv6addr tmp_sip, tmp_dip;
+	uint16_t tmp_sport, tmp_dport;
 
-	memcpy((uint8_t *)tsip.m_b, packed_data + 1, sizeof(tsip.m_b));
-	memcpy(&tsport, packed_data + 17, sizeof(tsport));
+	memcpy(tmp_sip.m_b, sip, sizeof(tmp_sip.m_b));
+	memcpy(&tmp_sport, sport, sizeof(tmp_sport));
+	memcpy(tmp_dip.m_b, dip, sizeof(tmp_dip.m_b));
+	memcpy(&tmp_dport, dport, sizeof(tmp_dport));
 
-	memcpy((uint8_t *)tdip.m_b, packed_data + 19, sizeof(tdip.m_b));
-	memcpy(&tdport, packed_data + 35, sizeof(tdport));
+	auto &ipv6_info_fields = fdinfo.m_sockinfo.m_ipv6info.m_fields;
 
-	if(fdinfo->m_type == SCAP_FD_IPV6_SOCK) {
-		if((tsip == fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip &&
-		    tsport == fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport &&
-		    tdip == fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip &&
-		    tdport == fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport) ||
-		   (tdip == fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip &&
-		    tdport == fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport &&
-		    tsip == fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip &&
-		    tsport == fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport)) {
+	if(fdinfo.m_type == SCAP_FD_IPV6_SOCK) {
+		if((tmp_sip == ipv6_info_fields.m_sip && tmp_sport == ipv6_info_fields.m_sport &&
+		    tmp_dip == ipv6_info_fields.m_dip && tmp_dport == ipv6_info_fields.m_dport) ||
+		   (tmp_dip == ipv6_info_fields.m_sip && tmp_dport == ipv6_info_fields.m_sport &&
+		    tmp_sip == ipv6_info_fields.m_dip && tmp_sport == ipv6_info_fields.m_dport)) {
 			return false;
 		}
 	}
 
 	bool changed = false;
 
-	if(fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip != tsip) {
-		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip = tsip;
+	if(ipv6_info_fields.m_sip != tmp_sip) {
+		ipv6_info_fields.m_sip = tmp_sip;
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport != tsport) {
-		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport = tsport;
+	if(ipv6_info_fields.m_sport != tmp_sport) {
+		ipv6_info_fields.m_sport = tmp_sport;
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip == ipv6addr::empty_address ||
-	   (overwrite_dest && fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip != tdip)) {
-		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip = tdip;
+	if(ipv6_info_fields.m_dip == ipv6addr::empty_address ||
+	   (overwrite_dest && ipv6_info_fields.m_dip != tmp_dip)) {
+		ipv6_info_fields.m_dip = tmp_dip;
 		changed = true;
 	}
 
-	if(fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport == 0 ||
-	   (overwrite_dest && fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport != tdport)) {
-		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport = tdport;
+	if(ipv6_info_fields.m_dport == 0 || (overwrite_dest && ipv6_info_fields.m_dport != tmp_dport)) {
+		ipv6_info_fields.m_dport = tmp_dport;
 		changed = true;
 	}
 
 	return changed;
 }
 
-// Return false if the update didn't happen (for example because the tuple is NULL)
-bool sinsp_parser::update_fd(sinsp_evt *evt, const sinsp_evt_param *parinfo) {
-	uint8_t *packed_data = (uint8_t *)parinfo->m_val;
-	uint8_t family = *packed_data;
-
-	if(parinfo->m_len == 0) {
+// Return false if the update didn't happen (for example because the tuple is nullptr)
+bool sinsp_parser::update_fd(sinsp_evt &evt, const sinsp_evt_param &parinfo) const {
+	if(parinfo.empty()) {
 		return false;
 	}
 
+	const auto packed_data = reinterpret_cast<const uint8_t *>(parinfo.data());
+	const auto family = *packed_data;
+
 	if(family == PPM_AF_INET) {
-		if(evt->get_fd_info()->m_type == SCAP_FD_IPV4_SERVSOCK) {
+		if(evt.get_fd_info()->m_type == SCAP_FD_IPV4_SERVSOCK) {
 			//
 			// If this was previously a server socket, propagate the L4 protocol
 			//
-			evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto =
-			        evt->get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_l4proto;
+			evt.get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto =
+			        evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_l4proto;
 		}
 
-		evt->get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
-		if(set_ipv4_addresses_and_ports(evt->get_fd_info(), packed_data) == false) {
+		evt.get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
+		const auto *sip = packed::in_socktuple::sip(packed_data);
+		const auto *sport = packed::in_socktuple::sport(packed_data);
+		const auto *dip = packed::in_socktuple::dip(packed_data);
+		const auto *dport = packed::in_socktuple::dport(packed_data);
+		if(set_ipv4_addresses_and_ports(*evt.get_fd_info(), sip, sport, dip, dport) == false) {
 			return false;
 		}
 	} else if(family == PPM_AF_INET6) {
+		const auto *sip = packed::in6_socktuple::sip(packed_data);
+		const auto *sport = packed::in6_socktuple::sport(packed_data);
+		const auto *dip = packed::in6_socktuple::dip(packed_data);
+		const auto *dport = packed::in6_socktuple::dport(packed_data);
 		//
 		// Check to see if it's an IPv4-mapped IPv6 address
 		// (http://en.wikipedia.org/wiki/IPv6#IPv4-mapped_IPv6_addresses)
 		//
-		uint8_t *sip = packed_data + 1;
-		uint8_t *dip = packed_data + 19;
-
 		if(sinsp_utils::is_ipv4_mapped_ipv6(sip) && sinsp_utils::is_ipv4_mapped_ipv6(dip)) {
-			evt->get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
-
-			if(set_ipv4_mapped_ipv6_addresses_and_ports(evt->get_fd_info(), packed_data) == false) {
+			evt.get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
+			const auto *mapped_sip = packed::in6_socktuple::ipv4_mapped_sip(packed_data);
+			const auto *mapped_dip = packed::in6_socktuple::ipv4_mapped_dip(packed_data);
+			if(set_ipv4_mapped_ipv6_addresses_and_ports(*evt.get_fd_info(),
+			                                            mapped_sip,
+			                                            sport,
+			                                            mapped_dip,
+			                                            dport) == false) {
 				return false;
 			}
 		} else {
 			// It's not an ipv4-mapped ipv6 address. Extract it as a normal address.
-			if(set_ipv6_addresses_and_ports(evt->get_fd_info(), packed_data) == false) {
+			if(set_ipv6_addresses_and_ports(*evt.get_fd_info(), sip, sport, dip, dport) == false) {
 				return false;
 			}
 		}
 	} else if(family == PPM_AF_UNIX) {
-		evt->get_fd_info()->m_type = SCAP_FD_UNIX_SOCK;
-		evt->get_fd_info()->set_unix_info(packed_data);
-		evt->get_fd_info()->m_name = ((char *)packed_data) + 17;
+		evt.get_fd_info()->m_type = SCAP_FD_UNIX_SOCK;
+		evt.get_fd_info()->set_unix_info(packed_data);
+		evt.get_fd_info()->m_name = ((char *)packed_data) + 17;
 
 		return true;
 	}
@@ -3618,90 +3115,199 @@ bool sinsp_parser::update_fd(sinsp_evt *evt, const sinsp_evt_param *parinfo) {
 	// connection is UDP, because TCP would fail if the address is changed in
 	// the middle of a connection.
 	//
-	if(evt->get_fd_info()->m_type == SCAP_FD_IPV4_SOCK) {
-		if(evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto == SCAP_L4_UNKNOWN) {
-			evt->get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_UDP;
+	if(evt.get_fd_info()->m_type == SCAP_FD_IPV4_SOCK) {
+		if(evt.get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto == SCAP_L4_UNKNOWN) {
+			evt.get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_UDP;
 		}
-	} else if(evt->get_fd_info()->m_type == SCAP_FD_IPV6_SOCK) {
-		if(evt->get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto == SCAP_L4_UNKNOWN) {
-			evt->get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto = SCAP_L4_UDP;
+	} else if(evt.get_fd_info()->m_type == SCAP_FD_IPV6_SOCK) {
+		if(evt.get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto == SCAP_L4_UNKNOWN) {
+			evt.get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto = SCAP_L4_UDP;
 		}
 	}
 
 	//
 	// If this is an incomplete tuple, patch it using interface info
 	//
-	m_inspector->get_ifaddr_list().update_fd(*evt->get_fd_info());
+	m_network_interfaces.update_fd(*evt.get_fd_info());
 
 	return true;
 }
 
-void sinsp_parser::swap_addresses(sinsp_fdinfo *fdinfo) {
-	if(fdinfo->m_type == SCAP_FD_IPV4_SOCK) {
-		uint32_t tip;
-		uint16_t tport;
-
-		tip = fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip;
-		tport = fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport;
-		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip = fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip;
-		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport =
-		        fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport;
-		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip = tip;
-		fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport = tport;
+void sinsp_parser::swap_addresses(sinsp_fdinfo &fdinfo) {
+	if(fdinfo.m_type == SCAP_FD_IPV4_SOCK) {
+		const uint32_t tip = fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sip;
+		const uint16_t tport = fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sport;
+		fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sip = fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dip;
+		fdinfo.m_sockinfo.m_ipv4info.m_fields.m_sport =
+		        fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dport;
+		fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dip = tip;
+		fdinfo.m_sockinfo.m_ipv4info.m_fields.m_dport = tport;
 	} else {
-		ipv6addr tip;
-		uint16_t tport;
+		const ipv6addr tip = fdinfo.m_sockinfo.m_ipv6info.m_fields.m_sip;
+		const uint16_t tport = fdinfo.m_sockinfo.m_ipv6info.m_fields.m_sport;
 
-		tip = fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip;
-		tport = fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport;
+		fdinfo.m_sockinfo.m_ipv6info.m_fields.m_sip = fdinfo.m_sockinfo.m_ipv6info.m_fields.m_dip;
+		fdinfo.m_sockinfo.m_ipv6info.m_fields.m_sport =
+		        fdinfo.m_sockinfo.m_ipv6info.m_fields.m_dport;
 
-		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip = fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip;
-		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport =
-		        fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport;
-
-		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip = tip;
-		fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport = tport;
+		fdinfo.m_sockinfo.m_ipv6info.m_fields.m_dip = tip;
+		fdinfo.m_sockinfo.m_ipv6info.m_fields.m_dport = tport;
 	}
 }
 
-void sinsp_parser::parse_fspath_related_exit(sinsp_evt *evt) {
-	sinsp_evt *enter_evt = &m_tmp_evt;
-	if(retrieve_enter_event(enter_evt, evt)) {
-		evt->save_enter_event_params(enter_evt);
+#ifndef _WIN32
+// ppm_cmsghdr is a mirror of the POSIX cmsghdr structure. The fundamental assumption when working
+// with it is that actual control message variable-size data follows this (padding-aligned) header.
+struct ppm_cmsghdr {
+	// Length of ppm_cmsghdr structure plus data following it.
+	size_t cmsg_len;
+	// Originating protocol.
+	int cmsg_level;
+	// Protocol specific type.
+	int cmsg_type;
+};
+
+// PPM_CMSG_* macros definitions. Their purpose is to manipulate ppm_cmsghdr structure and fields.
+// Majority of them are equivalent to the corresponding variants without PPM_* prefix, but they
+// don't depend on msghdr definition (as we don't need it at the moment).
+#define PPM_CMSG_FIRSTHDR(msg_control, msg_controllen) \
+	((size_t)msg_controllen >= sizeof(ppm_cmsghdr) ? (ppm_cmsghdr *)msg_control : (ppm_cmsghdr *)0)
+
+#define PPM_CMSG_UNALIGNED_READ(cmsg, field, dest)           \
+	(memcpy((void *)&(dest),                                 \
+	        ((char *)(cmsg)) + offsetof(ppm_cmsghdr, field), \
+	        sizeof((cmsg)->field)))
+
+#define PPM_CMSG_ALIGN(len) (((len) + sizeof(size_t) - 1) & (size_t) ~(sizeof(size_t) - 1))
+
+// Given a length, return the additional padding necessary such that
+// `len + __PPM_CMSG_PADDING(len) == PPM_CMSG_ALIGN(len)`.
+#define __PPM_CMSG_PADDING(len) \
+	((sizeof(size_t) - ((len) & (sizeof(size_t) - 1))) & (sizeof(size_t) - 1))
+
+#define PPM_CMSG_NXTHDR(msg_control, msg_controllen, cmsg) \
+	ppm_cmsg_nxthdr(msg_control, msg_controllen, cmsg)
+static ppm_cmsghdr *ppm_cmsg_nxthdr(char const *msg_control,
+                                    size_t const msg_controllen,
+                                    ppm_cmsghdr *cmsg) {
+	size_t cmsg_len;
+	PPM_CMSG_UNALIGNED_READ(cmsg, cmsg_len, cmsg_len);
+	if(cmsg_len < sizeof(ppm_cmsghdr)) {
+		return nullptr;
+	}
+
+	// Check that there is enough space between cmsg and the end of the buffer to hold the current
+	// cmsg *and* the next one.
+	const size_t size_needed = sizeof(ppm_cmsghdr) + __PPM_CMSG_PADDING(cmsg_len);
+	const size_t remaining_room =
+	        static_cast<size_t>(msg_control + msg_controllen - reinterpret_cast<char *>(cmsg));
+	if(remaining_room < size_needed || remaining_room - size_needed < cmsg_len) {
+		return nullptr;
+	}
+
+	// Now, we trust cmsg_len and can use it to find the next header.
+	return reinterpret_cast<ppm_cmsghdr *>(reinterpret_cast<char *>(cmsg) +
+	                                       PPM_CMSG_ALIGN(cmsg_len));
+}
+
+#define PPM_CMSG_DATA(cmsg) ((char *)((ppm_cmsghdr *)(cmsg) + 1))
+
+#define PPM_CMSG_LEN(len) (PPM_CMSG_ALIGN(sizeof(ppm_cmsghdr)) + (len))
+
+inline void sinsp_parser::process_recvmsg_ancillary_data_fds(scap_platform *scap_platform,
+                                                             int const *fds,
+                                                             size_t const fds_len,
+                                                             scap_threadinfo &scap_tinfo) {
+	char error[SCAP_LASTERR_SIZE] = {};
+	for(size_t i = 0; i < fds_len; i++) {
+		if(scap_get_fdinfo(scap_platform, &scap_tinfo, fds[i], error) != SCAP_SUCCESS) {
+			libsinsp_logger()->format(
+			        sinsp_logger::SEV_DEBUG,
+			        "scap_get_fdinfo failed: %s, proc table will not be updated with new fd.",
+			        error);
+		}
 	}
 }
 
-void sinsp_parser::parse_rw_exit(sinsp_evt *evt) {
+inline void sinsp_parser::process_recvmsg_ancillary_data(sinsp_evt &evt,
+                                                         const sinsp_evt_param &parinfo) const {
+	// Seek for SCM_RIGHTS control message headers and extract passed file descriptors.
+	char const *msg_ctrl = parinfo.data();
+	size_t const msg_ctrllen = parinfo.len();
+	for(ppm_cmsghdr *cmsg = PPM_CMSG_FIRSTHDR(msg_ctrl, msg_ctrllen); cmsg != nullptr;
+	    cmsg = PPM_CMSG_NXTHDR(msg_ctrl, msg_ctrllen, cmsg)) {
+		// Check for malformed control message buffer:
+		if(reinterpret_cast<const char *>(cmsg) < msg_ctrl ||
+		   reinterpret_cast<const char *>(cmsg) >= msg_ctrl + msg_ctrllen) {
+			libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
+			                          "Malformed ancillary data, skipping.");
+			break;
+		}
+		int cmsg_type;
+		PPM_CMSG_UNALIGNED_READ(cmsg, cmsg_type, cmsg_type);
+		if(cmsg_type != SCM_RIGHTS) {
+			continue;
+		}
+		// Found SCM_RIGHTS control message. Process it.
+		size_t cmsg_len;
+		PPM_CMSG_UNALIGNED_READ(cmsg, cmsg_len, cmsg_len);
+		unsigned long const data_size = cmsg_len - PPM_CMSG_LEN(0);
+		unsigned long const fds_len = data_size / sizeof(int);
+#define SCM_MAX_FD 253  // Taken from kernel.
+		// Guard against malformed event, by checking that data size is a multiple of
+		// sizeof(int) (file descriptor size) and the control message doesn't contain more
+		// data than allowed by kernel constraints.
+		if(data_size % sizeof(int) || fds_len > SCM_MAX_FD) {
+			break;
+		}
+		scap_threadinfo scap_tinfo{};
+		memset(&scap_tinfo, 0, sizeof(scap_tinfo));
+		m_thread_manager->thread_to_scap(*evt.get_tinfo(), &scap_tinfo);
+		int fds[SCM_MAX_FD];
+#undef SCM_MAX_FD
+		memcpy(&fds, PPM_CMSG_DATA(cmsg), data_size);
+		process_recvmsg_ancillary_data_fds(m_scap_platform, fds, fds_len, scap_tinfo);
+	}
+}
+#endif  // _WIN32
+
+void sinsp_parser::parse_rw_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
 	const sinsp_evt_param *parinfo;
 	int64_t retval;
-	int64_t tid = evt->get_tid();
-	sinsp_evt *enter_evt = &m_tmp_evt;
-	ppm_event_flags eflags = evt->get_info_flags();
-	uint16_t etype = evt->get_scap_evt()->type;
+	int64_t tid = evt.get_tid();
+	ppm_event_flags eflags = evt.get_info_flags();
+	uint16_t etype = evt.get_scap_evt()->type;
 
+	// On old scap files, sendmmsg and recvmmsg don't have any parameter, and the scap converter
+	// just adds a series of empty parameters to match the latest event layouts. If one of the
+	// parameters is missing, so is for the other ones, so just check the first of them.
 	if((etype == PPME_SOCKET_SENDMMSG_X || etype == PPME_SOCKET_RECVMMSG_X) &&
-	   evt->get_num_params() == 0) {
+	   evt.get_param(0)->empty()) {
+		return;
+	}
+
+	if((etype == PPME_SOCKET_SEND_X || etype == PPME_SOCKET_SENDTO_X ||
+	    etype == PPME_SOCKET_SENDMSG_X) &&
+	   evt.get_fd_info() == nullptr && evt.get_tinfo() != nullptr) {
+		infer_send_sendto_sendmsg_fdinfo(evt);
+	}
+
+	if(evt.get_fd_info() == nullptr) {
 		return;
 	}
 
 	//
 	// Extract the return value
 	//
-	retval = evt->get_syscall_return_value();
-
-	if(evt->get_fd_info() == NULL) {
-		return;
-	}
+	retval = evt.get_syscall_return_value();
 
 	//
 	// If the operation was successful, validate that the fd exists
 	//
 	if(retval >= 0) {
-		uint16_t etype = evt->get_type();
-
-		if(evt->get_fd_info()->m_type == SCAP_FD_IPV4_SOCK ||
-		   evt->get_fd_info()->m_type == SCAP_FD_IPV6_SOCK) {
-			evt->get_fd_info()->set_socket_connected();
+		if(evt.get_fd_info()->m_type == SCAP_FD_IPV4_SOCK ||
+		   evt.get_fd_info()->m_type == SCAP_FD_IPV6_SOCK) {
+			evt.get_fd_info()->set_socket_connected();
 		}
 
 		if(eflags & EF_READS_FROM_FD) {
@@ -3711,46 +3317,42 @@ void sinsp_parser::parse_rw_exit(sinsp_evt *evt) {
 				tupleparam = 2;
 			} else if(etype == PPME_SOCKET_RECVMSG_X) {
 				tupleparam = 3;
-			} else if(etype == PPME_SOCKET_RECVMMSG_X) {
+			} else if(etype == PPME_SOCKET_RECVMMSG_X || etype == PPME_SOCKET_RECV_X) {
 				tupleparam = 4;
 			}
 
 			if(tupleparam != -1 &&
-			   (evt->get_fd_info()->m_name.length() == 0 || !evt->get_fd_info()->is_tcp_socket())) {
+			   (evt.get_fd_info()->m_name.length() == 0 || !evt.get_fd_info()->is_tcp_socket())) {
 				//
 				// recvfrom contains tuple info.
 				// If the fd still doesn't contain tuple info (because the socket is a
 				// datagram one or because some event was lost),
 				// add it here.
 				//
-				if(update_fd(evt, evt->get_param(tupleparam))) {
+				if(update_fd(evt, *evt.get_param(tupleparam))) {
 					const char *parstr;
 
-					scap_fd_type fdtype = evt->get_fd_info()->m_type;
+					scap_fd_type fdtype = evt.get_fd_info()->m_type;
 
 					if(fdtype == SCAP_FD_IPV4_SOCK || fdtype == SCAP_FD_IPV6_SOCK) {
-						if(evt->get_fd_info()->is_role_none()) {
-							evt->get_fd_info()->set_net_role_by_guessing(m_inspector,
-							                                             evt->get_tinfo(),
-							                                             evt->get_fd_info(),
-							                                             true);
+						if(evt.get_fd_info()->is_role_none()) {
+							evt.get_fd_info()->set_net_role_by_guessing(*evt.get_tinfo(), true);
 						}
 
-						if(evt->get_fd_info()->is_role_client()) {
-							swap_addresses(evt->get_fd_info());
+						if(evt.get_fd_info()->is_role_client()) {
+							swap_addresses(*evt.get_fd_info());
 						}
 
-						sinsp_utils::sockinfo_to_str(
-						        &evt->get_fd_info()->m_sockinfo,
-						        fdtype,
-						        &evt->get_paramstr_storage()[0],
-						        (uint32_t)evt->get_paramstr_storage().size(),
-						        m_inspector->is_hostname_and_port_resolution_enabled());
+						sinsp_utils::sockinfo_to_str(&evt.get_fd_info()->m_sockinfo,
+						                             fdtype,
+						                             &evt.get_paramstr_storage()[0],
+						                             (uint32_t)evt.get_paramstr_storage().size(),
+						                             m_hostname_and_port_resolution_enabled);
 
-						evt->get_fd_info()->m_name = &evt->get_paramstr_storage()[0];
+						evt.get_fd_info()->m_name = &evt.get_paramstr_storage()[0];
 					} else {
-						evt->get_fd_info()->m_name =
-						        evt->get_param_as_str(tupleparam, &parstr, sinsp_evt::PF_SIMPLE);
+						evt.get_fd_info()->m_name =
+						        evt.get_param_as_str(tupleparam, &parstr, sinsp_evt::PF_SIMPLE);
 					}
 				}
 			}
@@ -3760,29 +3362,29 @@ void sinsp_parser::parse_rw_exit(sinsp_evt *evt) {
 			//
 			if(etype == PPME_SYSCALL_READV_X || etype == PPME_SYSCALL_PREADV_X ||
 			   etype == PPME_SOCKET_RECVMSG_X) {
-				parinfo = evt->get_param(2);
+				parinfo = evt.get_param(2);
 			} else if(etype == PPME_SOCKET_RECVMMSG_X) {
-				parinfo = evt->get_param(3);
-			} else {
-				parinfo = evt->get_param(1);
+				parinfo = evt.get_param(3);
+			} else {  // PPME_SOCKET_RECVFROM_X, PPME_SOCKET_RECV_X
+				parinfo = evt.get_param(1);
 			}
 
-			uint32_t datalen = parinfo->m_len;
-			const char *data = parinfo->m_val;
+			const auto data = parinfo->data();
+			const auto data_len = parinfo->len();
 
 			//
 			// If there's a listener, add a callback to later invoke it.
 			//
-			if(m_inspector->get_observer()) {
-				m_inspector->m_post_process_cbs.emplace(
-				        [tid, data, retval, datalen](sinsp_observer *observer, sinsp_evt *evt) {
+			if(m_observer) {
+				verdict.add_post_process_cbs(
+				        [tid, data, retval, data_len](sinsp_observer *observer, sinsp_evt *evt) {
 					        observer->on_read(evt,
 					                          tid,
 					                          evt->get_tinfo()->m_lastevent_fd,
 					                          evt->get_fd_info(),
 					                          data,
 					                          (uint32_t)retval,
-					                          datalen);
+					                          data_len);
 				        });
 			}
 
@@ -3792,107 +3394,54 @@ void sinsp_parser::parse_rw_exit(sinsp_evt *evt) {
 			// accordingly via procfs scan.
 			//
 #ifndef _WIN32
-			int32_t cmparam = -1;
-			if(etype == PPME_SOCKET_RECVMSG_X && evt->get_num_params() >= 5) {
-				cmparam = 4;
-			} else if(etype == PPME_SOCKET_RECVMMSG_X && evt->get_num_params() >= 6) {
-				cmparam = 5;
-			}
+			if(evt.get_fd_info()->is_unix_socket()) {
+				int32_t cmparam = -1;
+				if(etype == PPME_SOCKET_RECVMSG_X && evt.get_num_params() >= 5) {
+					cmparam = 4;
+				} else if(etype == PPME_SOCKET_RECVMMSG_X && evt.get_num_params() >= 6) {
+					cmparam = 5;
+				}
 
-			if(cmparam != -1) {
-				parinfo = evt->get_param(cmparam);
-				if(parinfo->m_len > sizeof(cmsghdr)) {
-					cmsghdr cmsg;
-					memcpy(&cmsg, parinfo->m_val, sizeof(cmsghdr));
-					if(cmsg.cmsg_type == SCM_RIGHTS) {
-						char error[SCAP_LASTERR_SIZE];
-						scap_threadinfo scap_tinfo{};
-
-						memset(&scap_tinfo, 0, sizeof(scap_tinfo));
-
-						m_inspector->m_thread_manager->thread_to_scap(*evt->get_tinfo(),
-						                                              &scap_tinfo);
-
-						// Store current fd; it might get changed by scap_get_fdlist below.
-						int64_t fd = -1;
-						if(evt->get_fd_info()) {
-							fd = evt->get_fd_info()->m_fd;
-						}
-
-						// Get the new fds. The callbacks we have registered populate the fd table
-						// with the new file descriptors.
-						if(scap_get_fdlist(m_inspector->get_scap_platform(), &scap_tinfo, error) !=
-						   SCAP_SUCCESS) {
-							libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
-							                          "scap_get_fdlist failed: %s, proc table will "
-							                          "not be updated with new fds.",
-							                          error);
-						}
-
-						// Force refresh event fdinfo
-						if(fd != -1) {
-							evt->set_fd_info(evt->get_tinfo()->get_fd(fd));
-						}
-					}
+				if(cmparam != -1) {
+					parinfo = evt.get_param(cmparam);
+					process_recvmsg_ancillary_data(evt, *parinfo);
 				}
 			}
 #endif
 
 		} else {
-			uint32_t datalen;
-			int32_t tupleparam = -1;
-
-			if(etype == PPME_SOCKET_SENDTO_X || etype == PPME_SOCKET_SENDMSG_X) {
-				tupleparam = 2;
-			} else if(etype == PPME_SOCKET_SENDMMSG_X) {
-				tupleparam = 4;
-			}
-
-			if(tupleparam != -1 &&
-			   (evt->get_fd_info()->m_name.length() == 0 || !evt->get_fd_info()->is_tcp_socket())) {
-				//
-				// sendto contains tuple info in the enter event.
+			if((etype == PPME_SOCKET_SEND_X || etype == PPME_SOCKET_SENDTO_X ||
+			    etype == PPME_SOCKET_SENDMSG_X || etype == PPME_SOCKET_SENDMMSG_X) &&
+			   (evt.get_fd_info()->m_name.length() == 0 || !evt.get_fd_info()->is_tcp_socket())) {
+				// send, sendto, sendmsg and sendmmsg contain tuple info in the exit event.
 				// If the fd still doesn't contain tuple info (because the socket is a datagram one
 				// or because some event was lost), add it here.
-				//
-				if(etype == PPME_SOCKET_SENDMMSG_X) {
-					// sendmmsg has the tuple as part of the exit event, so
-					// we trick the parser to read it from this event.
-					enter_evt = evt;
-				} else if(!retrieve_enter_event(enter_evt, evt)) {
-					return;
-				}
+				constexpr uint32_t SOCKET_TUPLE_PARAM_ID = 4;
 
-				if(update_fd(evt, enter_evt->get_param(tupleparam))) {
-					const char *parstr;
-
-					scap_fd_type fdtype = evt->get_fd_info()->m_type;
+				if(update_fd(evt, *evt.get_param(SOCKET_TUPLE_PARAM_ID))) {
+					scap_fd_type fdtype = evt.get_fd_info()->m_type;
 
 					if(fdtype == SCAP_FD_IPV4_SOCK || fdtype == SCAP_FD_IPV6_SOCK) {
-						if(evt->get_fd_info()->is_role_none()) {
-							evt->get_fd_info()->set_net_role_by_guessing(m_inspector,
-							                                             evt->get_tinfo(),
-							                                             evt->get_fd_info(),
-							                                             false);
+						if(evt.get_fd_info()->is_role_none()) {
+							evt.get_fd_info()->set_net_role_by_guessing(*evt.get_tinfo(), false);
 						}
 
-						if(evt->get_fd_info()->is_role_server()) {
-							swap_addresses(evt->get_fd_info());
+						if(evt.get_fd_info()->is_role_server()) {
+							swap_addresses(*evt.get_fd_info());
 						}
 
-						sinsp_utils::sockinfo_to_str(
-						        &evt->get_fd_info()->m_sockinfo,
-						        fdtype,
-						        &evt->get_paramstr_storage()[0],
-						        (uint32_t)evt->get_paramstr_storage().size(),
-						        m_inspector->is_hostname_and_port_resolution_enabled());
+						sinsp_utils::sockinfo_to_str(&evt.get_fd_info()->m_sockinfo,
+						                             fdtype,
+						                             &evt.get_paramstr_storage()[0],
+						                             (uint32_t)evt.get_paramstr_storage().size(),
+						                             m_hostname_and_port_resolution_enabled);
 
-						evt->get_fd_info()->m_name = &evt->get_paramstr_storage()[0];
+						evt.get_fd_info()->m_name = &evt.get_paramstr_storage()[0];
 					} else {
-						evt->get_fd_info()->m_name =
-						        enter_evt->get_param_as_str(tupleparam,
-						                                    &parstr,
-						                                    sinsp_evt::PF_SIMPLE);
+						const char *parstr;
+						evt.get_fd_info()->m_name = evt.get_param_as_str(SOCKET_TUPLE_PARAM_ID,
+						                                                 &parstr,
+						                                                 sinsp_evt::PF_SIMPLE);
 					}
 				}
 			}
@@ -3901,153 +3450,99 @@ void sinsp_parser::parse_rw_exit(sinsp_evt *evt) {
 			// Extract the data buffer
 			//
 			if(etype == PPME_SOCKET_SENDMMSG_X) {
-				parinfo = evt->get_param(2);
-			} else {
-				parinfo = evt->get_param(1);
+				parinfo = evt.get_param(2);
+			} else {  // PPME_SOCKET_SEND_X, PPME_SOCKET_SENDTO_X, PPME_SOCKET_SENDMSG_X
+				parinfo = evt.get_param(1);
 			}
-			datalen = parinfo->m_len;
-			const char *data = parinfo->m_val;
+
+			const auto data = parinfo->data();
+			const auto data_len = parinfo->len();
 
 			//
 			// If there's a listener, add a callback to later invoke it.
 			//
-			if(m_inspector->get_observer()) {
-				m_inspector->m_post_process_cbs.emplace(
-				        [tid, data, retval, datalen](sinsp_observer *observer, sinsp_evt *evt) {
+			if(m_observer) {
+				verdict.add_post_process_cbs(
+				        [tid, data, retval, data_len](sinsp_observer *observer, sinsp_evt *evt) {
 					        observer->on_write(evt,
 					                           tid,
 					                           evt->get_tinfo()->m_lastevent_fd,
 					                           evt->get_fd_info(),
 					                           data,
 					                           (uint32_t)retval,
-					                           datalen);
+					                           data_len);
 				        });
-			}
-
-			// perform syslog decoding if applicable
-			if(evt->get_fd_info()->is_syslog()) {
-				m_syslog_decoder.parse_data(data, datalen);
 			}
 		}
 	} else if(m_track_connection_status) {
-		if(evt->get_fd_info()->m_type == SCAP_FD_IPV4_SOCK ||
-		   evt->get_fd_info()->m_type == SCAP_FD_IPV6_SOCK) {
-			evt->get_fd_info()->set_socket_failed();
+		if(evt.get_fd_info()->m_type == SCAP_FD_IPV4_SOCK ||
+		   evt.get_fd_info()->m_type == SCAP_FD_IPV6_SOCK) {
+			evt.get_fd_info()->set_socket_failed();
 			//
 			// If there's a listener, add a callback to later invoke it.
 			//
-			if(m_inspector->get_observer()) {
-				m_inspector->m_post_process_cbs.emplace(
-				        [](sinsp_observer *observer, sinsp_evt *evt) {
-					        observer->on_socket_status_changed(evt);
-				        });
+			if(m_observer) {
+				verdict.add_post_process_cbs([](sinsp_observer *observer, sinsp_evt *evt) {
+					observer->on_socket_status_changed(evt);
+				});
 			}
 		}
 	}
 }
 
-void sinsp_parser::parse_sendfile_exit(sinsp_evt *evt) {
-	int64_t retval;
-
-	if(!evt->get_fd_info()) {
+void sinsp_parser::parse_sendfile_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	if(!evt.get_fd_info()) {
 		return;
 	}
 
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	//
-	// If the operation was successful, validate that the fd exists
-	//
-	if(retval >= 0) {
-		sinsp_evt *enter_evt = &m_tmp_evt;
-
-		if(!retrieve_enter_event(enter_evt, evt)) {
-			return;
-		}
-
-		//
-		// Extract the in FD
-		//
-		int64_t fdin = enter_evt->get_param(1)->as<int64_t>();
-
-		//
-		// If there's a listener, add a callback to later invoke it.
-		//
-		if(m_inspector->get_observer()) {
-			m_inspector->m_post_process_cbs.emplace(
-			        [fdin, retval](sinsp_observer *observer, sinsp_evt *evt) {
-				        observer->on_sendfile(evt, fdin, (uint32_t)retval);
-			        });
-		}
+	// If the operation was successful and there's a listener, add a callback to later invoke it.
+	const int64_t retval = evt.get_syscall_return_value();
+	if(retval < 0 || !m_observer) {
+		return;
 	}
+
+	const int64_t in_fd = evt.get_param(3)->as<int64_t>();
+	verdict.add_post_process_cbs([in_fd, retval](sinsp_observer *observer, sinsp_evt *evt) {
+		observer->on_sendfile(evt, in_fd, (uint32_t)retval);
+	});
 }
 
-void sinsp_parser::parse_eventfd_exit(sinsp_evt *evt) {
-	int64_t fd;
-
-	//
-	// lookup the thread info
-	//
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_eventfd_eventfd2_exit(sinsp_evt &evt) const {
+	// Lookup the thread info.
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	fd = evt->get_syscall_return_value();
-
+	const int64_t fd = evt.get_syscall_return_value();
 	if(fd < 0) {
-		//
 		// eventfd() failed. Nothing to add to the table.
-		//
 		return;
 	}
 
-	//
-	// Populate the new fdi
-	//
-	auto fdi = m_inspector->build_fdinfo();
+	// Populate the new fd info.
+	auto fdi = m_fdinfo_factory.create();
 	fdi->m_type = SCAP_FD_EVENT;
 
-	if(evt->get_type() == PPME_SYSCALL_EVENTFD2_X) {
-		fdi->m_openflags = evt->get_param(1)->as<uint16_t>();
+	if(evt.get_type() == PPME_SYSCALL_EVENTFD2_X) {
+		fdi->m_openflags = evt.get_param(1)->as<uint16_t>();
 	}
 
-	//
 	// Add the fd to the table.
-	//
-	evt->set_fd_info(evt->get_tinfo()->add_fd(fd, std::move(fdi)));
+	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }
 
-void sinsp_parser::parse_chdir_exit(sinsp_evt *evt) {
-	int64_t retval;
-
-	if(evt->get_tinfo() == nullptr) {
-		return;
-	}
-
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	//
-	// In case of success, update the thread working dir
-	//
-	if(retval >= 0) {
-		// Update the thread working directory
-		evt->get_tinfo()->update_cwd(evt->get_param(1)->as<std::string_view>());
+void sinsp_parser::parse_chdir_exit(sinsp_evt &evt) {
+	// In case of success, if the event has an associated thread, update its working directory.
+	if(evt.get_tinfo() != nullptr && evt.get_syscall_return_value() >= 0) {
+		evt.get_tinfo()->update_cwd(evt.get_param(1)->as<std::string_view>());
 	}
 }
 
-void sinsp_parser::parse_fchdir_exit(sinsp_evt *evt) {
-	int64_t retval;
-
+void sinsp_parser::parse_fchdir_exit(sinsp_evt &evt) {
 	//
 	// Extract the return value
 	//
-	retval = evt->get_syscall_return_value();
+	const int64_t retval = evt.get_syscall_return_value();
 
 	//
 	// In case of success, update the thread working dir
@@ -4056,28 +3551,26 @@ void sinsp_parser::parse_fchdir_exit(sinsp_evt *evt) {
 		//
 		// Find the fd name
 		//
-		if(evt->get_fd_info() == nullptr || evt->get_tinfo() == nullptr) {
+		if(evt.get_fd_info() == nullptr || evt.get_tinfo() == nullptr) {
 			return;
 		}
 
 		// Update the thread working directory
-		evt->get_tinfo()->update_cwd(evt->get_fd_info()->m_name);
+		evt.get_tinfo()->update_cwd(evt.get_fd_info()->m_name);
 	}
 }
 
-void sinsp_parser::parse_getcwd_exit(sinsp_evt *evt) {
-	int64_t retval;
-
+void sinsp_parser::parse_getcwd_exit(sinsp_evt &evt) {
 	//
 	// Extract the return value
 	//
-	retval = evt->get_syscall_return_value();
+	const int64_t retval = evt.get_syscall_return_value();
 
 	//
 	// Check if the syscall was successful
 	//
 	if(retval >= 0) {
-		if(evt->get_tinfo() == nullptr) {
+		if(evt.get_tinfo() == nullptr) {
 			//
 			// No thread in the table. We won't store this event, which mean that
 			// we won't be able to parse the corresponding exit event and we'll have
@@ -4086,11 +3579,11 @@ void sinsp_parser::parse_getcwd_exit(sinsp_evt *evt) {
 			return;
 		}
 
-		std::string cwd = evt->get_param(1)->as<std::string>();
+		std::string cwd = evt.get_param(1)->as<std::string>();
 
 #ifdef _DEBUG
 		if(cwd != "/") {
-			if(cwd + "/" != evt->get_tinfo()->get_cwd()) {
+			if(cwd + "/" != evt.get_tinfo()->get_cwd()) {
 				//
 				// This shouldn't happen, because we should be able to stay in synch by
 				// following chdir(). If it does, it's almost sure there was an event drop.
@@ -4104,8 +3597,8 @@ void sinsp_parser::parse_getcwd_exit(sinsp_evt *evt) {
 
 				if(target_res > 0) {
 					target_name[target_res] = '\0';
-					if(target_name != evt->get_tinfo()->get_cwd()) {
-						printf("%s != %s", target_name, evt->get_tinfo()->get_cwd().c_str());
+					if(target_name != evt.get_tinfo()->get_cwd()) {
+						printf("%s != %s", target_name, evt.get_tinfo()->get_cwd().c_str());
 						ASSERT(false);
 					}
 				}
@@ -4116,48 +3609,38 @@ void sinsp_parser::parse_getcwd_exit(sinsp_evt *evt) {
 		}
 #endif
 
-		evt->get_tinfo()->update_cwd(cwd);
+		evt.get_tinfo()->update_cwd(cwd);
 	}
 }
 
-void sinsp_parser::parse_shutdown_exit(sinsp_evt *evt) {
-	int64_t retval;
+void sinsp_parser::parse_shutdown_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	if(evt.get_syscall_return_value() < 0) {
+		return;
+	}
 
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
+	// Operation was successful, do the cleanup.
 
-	//
-	// If the operation was successful, do the cleanup
-	//
-	if(retval >= 0) {
-		if(evt->get_fd_info() == NULL) {
-			return;
-		}
+	if(evt.get_fd_info() == nullptr) {
+		return;
+	}
 
-		//
-		// If there's a listener, add a callback to later invoke it.
-		//
-		if(m_inspector->get_observer()) {
-			m_inspector->m_post_process_cbs.emplace([](sinsp_observer *observer, sinsp_evt *evt) {
-				observer->on_socket_shutdown(evt);
-			});
-		}
+	// If there's a listener, add a callback to later invoke it.
+	if(m_observer) {
+		verdict.add_post_process_cbs([](sinsp_observer *observer, sinsp_evt *evt) {
+			observer->on_socket_shutdown(evt);
+		});
 	}
 }
 
-void sinsp_parser::parse_dup_exit(sinsp_evt *evt) {
-	int64_t retval;
-
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_dup_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
 	//
 	// Extract the return value
 	//
-	retval = evt->get_syscall_return_value();
+	const int64_t retval = evt.get_syscall_return_value();
 
 	//
 	// Check if the syscall was successful
@@ -4167,13 +3650,13 @@ void sinsp_parser::parse_dup_exit(sinsp_evt *evt) {
 		// Heuristic to determine if a thread is part of a shell pipe
 		//
 		if(retval == 0) {
-			evt->get_tinfo()->m_flags |= PPM_CL_PIPE_DST;
+			evt.get_tinfo()->m_flags |= PPM_CL_PIPE_DST;
 		}
 		if(retval == 1) {
-			evt->get_tinfo()->m_flags |= PPM_CL_PIPE_SRC;
+			evt.get_tinfo()->m_flags |= PPM_CL_PIPE_SRC;
 		}
 
-		if(evt->get_fd_info() == NULL) {
+		if(evt.get_fd_info() == nullptr) {
 			return;
 		}
 		//
@@ -4185,31 +3668,29 @@ void sinsp_parser::parse_dup_exit(sinsp_evt *evt) {
 		//			  will close the existing one. So we need to clean it up / overwrite;
 		//  - dup3(): same as dup2().
 		//
-		sinsp_fdinfo *oldfdinfo = evt->get_tinfo()->get_fd(retval);
+		sinsp_fdinfo *oldfdinfo = evt.get_tinfo()->get_fd(retval);
 
-		if(oldfdinfo != NULL) {
+		if(oldfdinfo != nullptr) {
 			erase_fd_params eparams;
 
 			eparams.m_fd = retval;
 			eparams.m_fdinfo = oldfdinfo;
 			eparams.m_remove_from_table = false;
-			eparams.m_tinfo = evt->get_tinfo();
-			eparams.m_ts = evt->get_ts();
-
-			erase_fd(&eparams);
+			eparams.m_tinfo = evt.get_tinfo();
+			erase_fd(eparams, verdict);
 		}
 
 		//
 		// If we are handling the dup3() event exit then we add the flags to the new file
 		// descriptor.
 		//
-		if(evt->get_type() == PPME_SYSCALL_DUP3_X) {
+		if(evt.get_type() == PPME_SYSCALL_DUP3_X) {
 			uint32_t flags;
 
 			//
 			// Get the flags parameter.
 			//
-			flags = evt->get_param(3)->as<uint32_t>();
+			flags = evt.get_param(3)->as<uint32_t>();
 
 			//
 			// We keep the previously flags that has been set on the original file descriptor and
@@ -4219,217 +3700,151 @@ void sinsp_parser::parse_dup_exit(sinsp_evt *evt) {
 				//
 				// set the O_CLOEXEC flag.
 				//
-				evt->get_fd_info()->m_openflags |= flags;
+				evt.get_fd_info()->m_openflags |= flags;
 			} else {
 				//
 				// reset the O_CLOEXEC flag.
 				//
-				evt->get_fd_info()->m_openflags &= ~PPM_O_CLOEXEC;
+				evt.get_fd_info()->m_openflags &= ~PPM_O_CLOEXEC;
 			}
 		}
 
 		//
 		// Add the new fd to the table.
 		//
-		auto fdi = evt->get_fd_info()->clone();
-		evt->set_fd_info(evt->get_tinfo()->add_fd(retval, std::move(fdi)));
+		auto fdi = evt.get_fd_info()->clone();
+		evt.set_fd_info(evt.get_tinfo()->add_fd(retval, std::move(fdi)));
 	}
 }
 
-void sinsp_parser::parse_single_param_fd_exit(sinsp_evt *evt, scap_fd_type type) {
-	int64_t retval;
-
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_single_param_fd_exit(sinsp_evt &evt, const scap_fd_type type) const {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	//
-	// Check if the syscall was successful
-	//
+	const int64_t retval = evt.get_syscall_return_value();
 	if(retval < 0) {
 		return;
 	}
 
-	//
-	// Populate the new fdi
-	//
-	auto fdi = m_inspector->build_fdinfo();
+	// Populate the new fd info.
+	auto fdi = m_fdinfo_factory.create();
 	fdi->m_type = type;
 
-	if(evt->get_type() == PPME_SYSCALL_INOTIFY_INIT1_X) {
-		fdi->m_openflags = evt->get_param(1)->as<uint16_t>();
+	if(evt.get_type() == PPME_SYSCALL_INOTIFY_INIT1_X) {
+		fdi->m_openflags = evt.get_param(1)->as<uint16_t>();
 	}
 
-	if(evt->get_type() == PPME_SYSCALL_SIGNALFD4_X) {
-		fdi->m_openflags = evt->get_param(1)->as<uint16_t>();
+	if(evt.get_type() == PPME_SYSCALL_SIGNALFD4_X) {
+		fdi->m_openflags = evt.get_param(1)->as<uint16_t>();
 	}
 
-	//
 	// Add the fd to the table.
-	//
-	evt->set_fd_info(evt->get_tinfo()->add_fd(retval, std::move(fdi)));
+	evt.set_fd_info(evt.get_tinfo()->add_fd(retval, std::move(fdi)));
 }
 
-void sinsp_parser::parse_getrlimit_setrlimit_exit(sinsp_evt *evt) {
-	int64_t retval;
-	sinsp_evt *enter_evt = &m_tmp_evt;
-	uint8_t resource;
-	int64_t curval;
-
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_getrlimit_setrlimit_exit(sinsp_evt &evt) const {
+	if(evt.get_tinfo() == nullptr || evt.get_syscall_return_value() < 0) {
 		return;
 	}
 
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
+	// Extract the resource number.
+	const uint8_t resource = evt.get_param(3)->as<uint8_t>();
+	if(resource != PPM_RLIMIT_NOFILE) {
+		return;
+	}
 
-	//
-	// Check if the syscall was successful
-	//
-	if(retval >= 0) {
-		//
-		// Load the enter event so we can access its arguments
-		//
-		if(!retrieve_enter_event(enter_evt, evt)) {
+	// Extract the current value for the resource.
+	int64_t curval = evt.get_param(1)->as<uint64_t>();
+	if(curval != -1) {
+		auto main_thread = evt.get_tinfo()->get_main_thread();
+		if(main_thread == nullptr) {
 			return;
 		}
-
-		//
-		// Extract the resource number
-		//
-		resource = enter_evt->get_param(0)->as<uint8_t>();
-
-		if(resource == PPM_RLIMIT_NOFILE) {
-			//
-			// Extract the current value for the resource
-			//
-			curval = evt->get_param(1)->as<uint64_t>();
-
-			if(curval != -1) {
-				auto main_thread = evt->get_tinfo()->get_main_thread();
-				if(main_thread == nullptr) {
-					return;
-				}
-				main_thread->m_fdlimit = curval;
-			} else {
-				ASSERT(false);
-			}
-		}
+		main_thread->m_fdlimit = curval;
+	} else {
+		ASSERT(false);
 	}
 }
 
-void sinsp_parser::parse_prlimit_exit(sinsp_evt *evt) {
-	int64_t retval;
-	sinsp_evt *enter_evt = &m_tmp_evt;
-	uint8_t resource;
+void sinsp_parser::parse_prlimit_exit(sinsp_evt &evt) const {
 	int64_t newcur;
 	int64_t tid;
 
 	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	//
 	// Check if the syscall was successful
 	//
-	if(retval >= 0) {
+	if(evt.get_syscall_return_value() != 0) {
+		return;
+	}
+
+	//
+	// Extract the resource number
+	//
+	const sinsp_evt_param *resource = evt.get_param(6);
+	if(resource->empty()) {
+		return;
+	}
+
+	if(resource->as<uint8_t>() == PPM_RLIMIT_NOFILE) {
 		//
-		// Load the enter event so we can access its arguments
+		// Extract the current value for the resource
 		//
-		if(!retrieve_enter_event(enter_evt, evt)) {
+		newcur = evt.get_param(1)->as<uint64_t>();
+		if(newcur == -1) {
 			return;
 		}
 
 		//
-		// Extract the resource number
+		// Extract the tid and look for its process info
 		//
-		resource = enter_evt->get_param(1)->as<uint8_t>();
-
-		if(resource == PPM_RLIMIT_NOFILE) {
-			//
-			// Extract the current value for the resource
-			//
-			newcur = evt->get_param(1)->as<uint64_t>();
-
-			if(newcur != -1) {
-				//
-				// Extract the tid and look for its process info
-				//
-				tid = enter_evt->get_param(0)->as<int64_t>();
-
-				if(tid == 0) {
-					tid = evt->get_tid();
-				}
-
-				sinsp_threadinfo *ptinfo = m_inspector->get_thread_ref(tid, true, true).get();
-				/* If the thread info is invalid we cannot recover the main thread because we don't
-				 * even have the `pid` of the thread.
-				 */
-				if(ptinfo == nullptr || ptinfo->is_invalid()) {
-					return;
-				}
-
-				//
-				// update the process fdlimit
-				//
-				auto main_thread = ptinfo->get_main_thread();
-				if(main_thread == nullptr) {
-					return;
-				}
-				main_thread->m_fdlimit = newcur;
-			}
+		const sinsp_evt_param *tid_evt = evt.get_param(5);
+		if(tid_evt->empty()) {
+			return;
 		}
+		tid = tid_evt->as<int64_t>();
+		if(tid == 0) {
+			tid = evt.get_tid();
+		}
+
+		sinsp_threadinfo *ptinfo = m_thread_manager->get_thread(tid, true).get();
+		/* If the thread info is invalid we cannot recover the main thread because we don't
+		 * even have the `pid` of the thread.
+		 */
+		if(ptinfo == nullptr || ptinfo->is_invalid()) {
+			return;
+		}
+
+		//
+		// update the process fdlimit
+		//
+		auto main_thread = ptinfo->get_main_thread();
+		if(main_thread == nullptr) {
+			return;
+		}
+		main_thread->m_fdlimit = newcur;
 	}
 }
 
-void sinsp_parser::parse_select_poll_epollwait_enter(sinsp_evt *evt) {
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_fcntl_exit(sinsp_evt &evt) const {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
-
-	if(evt->get_tinfo()->get_last_event_data() == NULL) {
-		evt->get_tinfo()->set_last_event_data(reserve_event_buffer());
-		if(evt->get_tinfo()->get_last_event_data() == NULL) {
-			throw sinsp_exception(
-			        "cannot reserve event buffer in "
-			        "sinsp_parser::parse_select_poll_epollwait_enter.");
-		}
-	}
-	*(uint64_t *)evt->get_tinfo()->get_last_event_data() = evt->get_ts();
-}
-void sinsp_parser::parse_fcntl_enter(sinsp_evt *evt) {
-	if(evt->get_tinfo() == nullptr) {
-		return;
-	}
-
-	uint8_t cmd = evt->get_param(1)->as<int8_t>();
-
-	if(cmd == PPM_FCNTL_F_DUPFD || cmd == PPM_FCNTL_F_DUPFD_CLOEXEC) {
-		store_event(evt);
-	}
-}
-
-void sinsp_parser::parse_fcntl_exit(sinsp_evt *evt) {
-	int64_t retval;
-	sinsp_evt *enter_evt = &m_tmp_evt;
 
 	//
 	// Extract the return value
 	//
-	retval = evt->get_syscall_return_value();
+	const int64_t retval = evt.get_syscall_return_value();
 
 	//
-	// If this is not a F_DUPFD or F_DUPFD_CLOEXEC command, ignore it
+	// Extract the command
 	//
-	if(!retrieve_enter_event(enter_evt, evt)) {
+	const auto cmd = evt.get_param(2)->as<int8_t>();
+
+	//
+	// If not a F_DUPFD or F_DUPFD_CLOEXEC command, ignore the event
+	//
+	if(!(cmd == PPM_FCNTL_F_DUPFD || cmd == PPM_FCNTL_F_DUPFD_CLOEXEC)) {
 		return;
 	}
 
@@ -4437,7 +3852,7 @@ void sinsp_parser::parse_fcntl_exit(sinsp_evt *evt) {
 	// Check if the syscall was successful
 	//
 	if(retval >= 0) {
-		if(evt->get_fd_info() == NULL) {
+		if(evt.get_fd_info() == nullptr) {
 			return;
 		}
 
@@ -4446,538 +3861,170 @@ void sinsp_parser::parse_fcntl_exit(sinsp_evt *evt) {
 		// NOTE: dup2 and dup3 accept an existing FD and in that case they close it.
 		//       For us it's ok to just overwrite it.
 		//
-		evt->set_fd_info(evt->get_tinfo()->add_fd(retval, evt->get_fd_info()->clone()));
+		evt.set_fd_info(evt.get_tinfo()->add_fd(retval, evt.get_fd_info()->clone()));
 	}
 }
 
-void sinsp_parser::parse_context_switch(sinsp_evt *evt) {
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_context_switch(sinsp_evt &evt) {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	evt->get_tinfo()->m_pfmajor = evt->get_param(1)->as<uint64_t>();
-
-	evt->get_tinfo()->m_pfminor = evt->get_param(2)->as<uint64_t>();
-
-	auto main_tinfo = evt->get_tinfo()->get_main_thread();
-	if(main_tinfo) {
-		main_tinfo->m_vmsize_kb = evt->get_param(3)->as<uint32_t>();
-
-		main_tinfo->m_vmrss_kb = evt->get_param(4)->as<uint32_t>();
-
-		main_tinfo->m_vmswap_kb = evt->get_param(5)->as<uint32_t>();
-	}
-}
-
-void sinsp_parser::parse_brk_munmap_mmap_exit(sinsp_evt *evt) {
-	if(evt->get_tinfo() == nullptr) {
+	// If this parameter is not present, so is for the other ones (see scap-converter table).
+	const auto vm_swap_param = evt.get_param(5);
+	if(vm_swap_param->empty()) {
 		return;
 	}
 
-	evt->get_tinfo()->m_vmsize_kb = evt->get_param(1)->as<uint32_t>();
-	evt->get_tinfo()->m_vmrss_kb = evt->get_param(2)->as<uint32_t>();
-	evt->get_tinfo()->m_vmswap_kb = evt->get_param(3)->as<uint32_t>();
-}
-
-void sinsp_parser::parse_setresuid_exit(sinsp_evt *evt) {
-	int64_t retval;
-	sinsp_evt *enter_evt = &m_tmp_evt;
-
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	if(retval == 0 && retrieve_enter_event(enter_evt, evt)) {
-		uint32_t new_euid = enter_evt->get_param(1)->as<uint32_t>();
-
-		if(new_euid < std::numeric_limits<uint32_t>::max()) {
-			sinsp_threadinfo *ti = evt->get_thread_info();
-			if(ti) {
-				ti->set_user(new_euid);
-			}
-		}
+	evt.get_tinfo()->m_pfmajor = evt.get_param(1)->as<uint64_t>();
+	evt.get_tinfo()->m_pfminor = evt.get_param(2)->as<uint64_t>();
+	if(const auto main_tinfo = evt.get_tinfo()->get_main_thread()) {
+		main_tinfo->m_vmsize_kb = evt.get_param(3)->as<uint32_t>();
+		main_tinfo->m_vmrss_kb = evt.get_param(4)->as<uint32_t>();
+		main_tinfo->m_vmswap_kb = vm_swap_param->as<uint32_t>();
 	}
 }
 
-void sinsp_parser::parse_setreuid_exit(sinsp_evt *evt) {
-	int64_t retval;
+void sinsp_parser::parse_brk_mmap_mmap2_munmap__exit(sinsp_evt &evt) {
+	if(evt.get_tinfo() == nullptr) {
+		return;
+	}
 
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	if(retval == 0) {
-		uint32_t new_euid = evt->get_param(1)->as<uint32_t>();
-
-		if(new_euid < std::numeric_limits<uint32_t>::max()) {
-			sinsp_threadinfo *ti = evt->get_thread_info();
-			if(ti) {
-				ti->set_user(new_euid);
-			}
-		}
+	if(const auto vm_size_param = evt.get_param(1); !vm_size_param->empty()) {
+		evt.get_tinfo()->m_vmsize_kb = vm_size_param->as<uint32_t>();
+	}
+	// If one of these parameters is present, so is for the other ones, so just check the presence
+	// of one of them.
+	const auto vm_rss_param = evt.get_param(2);
+	const auto vm_swap_param = evt.get_param(3);
+	if(!vm_swap_param->empty()) {
+		evt.get_tinfo()->m_vmrss_kb = vm_rss_param->as<uint32_t>();
+		evt.get_tinfo()->m_vmswap_kb = vm_swap_param->as<uint32_t>();
 	}
 }
 
-void sinsp_parser::parse_setresgid_exit(sinsp_evt *evt) {
-	int64_t retval;
-	sinsp_evt *enter_evt = &m_tmp_evt;
-
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	if(retval == 0 && retrieve_enter_event(enter_evt, evt)) {
-		uint32_t new_egid = enter_evt->get_param(1)->as<uint32_t>();
-
-		if(new_egid < std::numeric_limits<uint32_t>::max()) {
-			sinsp_threadinfo *ti = evt->get_thread_info();
-			if(ti) {
-				ti->set_group(new_egid);
-			}
-		}
+void sinsp_parser::set_evt_thread_user(sinsp_evt &evt, const sinsp_evt_param &euid_param) const {
+	if(euid_param.empty()) {
+		return;
 	}
+
+	sinsp_threadinfo *ti = evt.get_thread_info();
+	if(ti == nullptr) {
+		return;
+	}
+
+	ti->m_uid = euid_param.as<uint32_t>();
+	std::string container_id = m_plugin_tables.get_container_id(*ti);
+	m_usergroup_manager->add_user(container_id,
+	                              ti->m_pid,
+	                              ti->m_uid,
+	                              ti->m_gid,
+	                              must_notify_thread_user_update());
 }
 
-void sinsp_parser::parse_setregid_exit(sinsp_evt *evt) {
-	int64_t retval;
-
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	if(retval == 0) {
-		uint32_t new_egid = evt->get_param(1)->as<uint32_t>();
-
-		if(new_egid < std::numeric_limits<uint32_t>::max()) {
-			sinsp_threadinfo *ti = evt->get_thread_info();
-			if(ti) {
-				ti->set_group(new_egid);
-			}
-		}
+void sinsp_parser::set_evt_thread_group(sinsp_evt &evt, const sinsp_evt_param &egid_param) const {
+	if(egid_param.empty()) {
+		return;
 	}
+
+	sinsp_threadinfo *ti = evt.get_thread_info();
+	if(ti == nullptr) {
+		return;
+	}
+
+	ti->m_gid = egid_param.as<uint32_t>();
+	std::string container_id = m_plugin_tables.get_container_id(*ti);
+	m_usergroup_manager->add_group(container_id,
+	                               ti->m_pid,
+	                               ti->m_gid,
+	                               must_notify_thread_group_update());
 }
 
-void sinsp_parser::parse_setuid_exit(sinsp_evt *evt) {
-	int64_t retval;
-	sinsp_evt *enter_evt = &m_tmp_evt;
-
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	if(retval == 0 && retrieve_enter_event(enter_evt, evt)) {
-		uint32_t new_euid = enter_evt->get_param(0)->as<uint32_t>();
-		sinsp_threadinfo *ti = evt->get_thread_info();
-		if(ti) {
-			ti->set_user(new_euid);
-		}
+void sinsp_parser::parse_setresuid_exit(sinsp_evt &evt) const {
+	if(evt.get_syscall_return_value() != 0) {
+		return;
 	}
+
+	set_evt_thread_user(evt, *evt.get_param(2));
 }
 
-void sinsp_parser::parse_setgid_exit(sinsp_evt *evt) {
-	int64_t retval;
-	sinsp_evt *enter_evt = &m_tmp_evt;
-
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
-
-	if(retval == 0 && retrieve_enter_event(enter_evt, evt)) {
-		uint32_t new_egid = enter_evt->get_param(0)->as<uint32_t>();
-		sinsp_threadinfo *ti = evt->get_thread_info();
-		if(ti) {
-			ti->set_group(new_egid);
-		}
+void sinsp_parser::parse_setreuid_exit(sinsp_evt &evt) const {
+	if(evt.get_syscall_return_value() != 0) {
+		return;
 	}
+
+	set_evt_thread_user(evt, *evt.get_param(2));
 }
 
-namespace {
-std::string generate_error_message(const Json::Value &value, const char *field) {
-	std::string val_as_string = value.isConvertibleTo(Json::stringValue)
-	                                    ? value.asString().c_str()
-	                                    : "value not convertible to string";
-	std::string err_msg =
-	        "Unable to convert json value '" + val_as_string + "' for the field: '" + field + "'";
+void sinsp_parser::parse_setresgid_exit(sinsp_evt &evt) const {
+	if(evt.get_syscall_return_value() != 0) {
+		return;
+	}
 
-	return err_msg;
+	set_evt_thread_group(evt, *evt.get_param(2));
 }
 
-bool check_int64_json_is_convertible(const Json::Value &value, const char *field) {
-	if(!value.isNull()) {
-		// isConvertibleTo doesn't seem to work on large 64 bit numbers
-		if(value.isInt64()) {
-			return true;
-		} else {
-			std::string err_msg = generate_error_message(value, field);
-			SINSP_DEBUG("%s", err_msg.c_str());
-		}
+void sinsp_parser::parse_setregid_exit(sinsp_evt &evt) const {
+	if(evt.get_syscall_return_value() != 0) {
+		return;
 	}
-	return false;
+
+	set_evt_thread_group(evt, *evt.get_param(2));
 }
 
-bool check_json_val_is_convertible(const Json::Value &value,
-                                   Json::ValueType other,
-                                   const char *field,
-                                   bool log_message = false) {
-	if(value.isNull()) {
-		return false;
+void sinsp_parser::parse_setuid_exit(sinsp_evt &evt) const {
+	if(evt.get_syscall_return_value() != 0) {
+		return;
 	}
 
-	if(!value.isConvertibleTo(other)) {
-		std::string err_msg;
-
-		if(log_message) {
-			err_msg = generate_error_message(value, field);
-			SINSP_WARNING("%s", err_msg.c_str());
-		} else {
-			if(libsinsp_logger()->get_severity() >= sinsp_logger::SEV_DEBUG) {
-				err_msg = generate_error_message(value, field);
-				SINSP_DEBUG("%s", err_msg.c_str());
-			}
-		}
-		return false;
-	}
-	return true;
+	set_evt_thread_user(evt, *evt.get_param(1));
 }
-}  // namespace
 
-void sinsp_parser::parse_container_json_evt(sinsp_evt *evt) {
-	if(evt->get_tinfo_ref() != nullptr) {
-		const auto &container_id = evt->get_tinfo_ref()->m_container_id;
-		const auto container = m_inspector->m_container_manager.get_container(container_id);
-		if(container != nullptr && container->is_successful()) {
-			SINSP_DEBUG("Ignoring container event for already successful lookup of %s",
-			            container_id.c_str());
-			evt->set_filtered_out(true);
-			return;
-		}
+void sinsp_parser::parse_setgid_exit(sinsp_evt &evt) const {
+	if(evt.get_syscall_return_value() != 0) {
+		return;
 	}
 
-	const sinsp_evt_param *parinfo = evt->get_param(0);
-	ASSERT(parinfo);
-	ASSERT(parinfo->m_len > 0);
-	std::string json(parinfo->m_val, parinfo->m_len);
-	SINSP_DEBUG("Parsing Container JSON=%s", json.c_str());
-	Json::Value root;
-	if(Json::Reader().parse(json, root)) {
-		auto container_info = std::make_shared<sinsp_container_info>();
-		const Json::Value &container = root["container"];
-		const Json::Value &id = container["id"];
-		if(check_json_val_is_convertible(id, Json::stringValue, "id")) {
-			container_info->m_id = id.asString();
-		}
-		const Json::Value &full_id = container["full_id"];
-		if(check_json_val_is_convertible(full_id, Json::stringValue, "full_id")) {
-			container_info->m_full_id = full_id.asString();
-		}
-		const Json::Value &type = container["type"];
-		if(check_json_val_is_convertible(type, Json::uintValue, "type")) {
-			container_info->m_type = static_cast<sinsp_container_type>(type.asUInt());
-		}
-		const Json::Value &name = container["name"];
-		if(check_json_val_is_convertible(name, Json::stringValue, "name")) {
-			container_info->m_name = name.asString();
-		}
+	set_evt_thread_group(evt, *evt.get_param(1));
+}
 
-		const Json::Value &is_pod_sandbox = container["is_pod_sandbox"];
-		if(check_json_val_is_convertible(is_pod_sandbox, Json::booleanValue, "is_pod_sandbox")) {
-			container_info->m_is_pod_sandbox = is_pod_sandbox.asBool();
-		}
+void sinsp_parser::parse_user_evt(sinsp_evt &evt) const {
+	const auto uid = evt.get_param(0)->as<uint32_t>();
+	const auto gid = evt.get_param(1)->as<uint32_t>();
+	const auto name = evt.get_param(2)->as<std::string_view>();
+	const auto home = evt.get_param(3)->as<std::string_view>();
+	const auto shell = evt.get_param(4)->as<std::string_view>();
+	const auto container_id = evt.get_param(5)->as<std::string_view>();
 
-		const Json::Value &image = container["image"];
-		if(check_json_val_is_convertible(image, Json::stringValue, "image")) {
-			container_info->m_image = image.asString();
-		}
-		const Json::Value &imageid = container["imageid"];
-		if(check_json_val_is_convertible(imageid, Json::stringValue, "imageid")) {
-			container_info->m_imageid = imageid.asString();
-		}
-		const Json::Value &imagerepo = container["imagerepo"];
-		if(check_json_val_is_convertible(imagerepo, Json::stringValue, "imagerepo")) {
-			container_info->m_imagerepo = imagerepo.asString();
-		}
-		const Json::Value &imagetag = container["imagetag"];
-		if(check_json_val_is_convertible(imagetag, Json::stringValue, "imagetag")) {
-			container_info->m_imagetag = imagetag.asString();
-		}
-		const Json::Value &imagedigest = container["imagedigest"];
-		if(check_json_val_is_convertible(imagedigest, Json::stringValue, "imagedigest")) {
-			container_info->m_imagedigest = imagedigest.asString();
-		}
-		const Json::Value &privileged = container["privileged"];
-		if(check_json_val_is_convertible(privileged, Json::booleanValue, "privileged")) {
-			container_info->m_privileged = privileged.asBool();
-		}
-		const Json::Value &host_pid = container["host_pid"];
-		if(check_json_val_is_convertible(host_pid, Json::booleanValue, "host_pid")) {
-			container_info->m_host_pid = host_pid.asBool();
-		}
-		const Json::Value &host_network = container["host_network"];
-		if(check_json_val_is_convertible(host_network, Json::booleanValue, "host_network")) {
-			container_info->m_host_network = host_network.asBool();
-		}
-		const Json::Value &host_ipc = container["host_ipc"];
-		if(check_json_val_is_convertible(host_ipc, Json::booleanValue, "host_ipc")) {
-			container_info->m_host_ipc = host_ipc.asBool();
-		}
-		const Json::Value &lookup_state = container["lookup_state"];
-		if(check_json_val_is_convertible(lookup_state, Json::uintValue, "lookup_state")) {
-			container_info->set_lookup_status(
-			        static_cast<sinsp_container_lookup::state>(lookup_state.asUInt()));
-			switch(container_info->get_lookup_status()) {
-			case sinsp_container_lookup::state::STARTED:
-			case sinsp_container_lookup::state::SUCCESSFUL:
-			case sinsp_container_lookup::state::FAILED:
-				break;
-			default:
-				container_info->set_lookup_status(sinsp_container_lookup::state::SUCCESSFUL);
-			}
-
-			// state == STARTED doesn't make sense in a scap file
-			// as there's no actual lookup that would ever finish
-			if(!evt->get_tinfo_ref() &&
-			   container_info->get_lookup_status() == sinsp_container_lookup::state::STARTED) {
-				SINSP_DEBUG(
-				        "Rewriting lookup_state = STARTED from scap file to FAILED for container "
-				        "%s",
-				        container_info->m_id.c_str());
-				container_info->set_lookup_status(sinsp_container_lookup::state::FAILED);
-			}
-		} else {
-			// Fallback at successful state
-			container_info->set_lookup_status(sinsp_container_lookup::state::SUCCESSFUL);
-		}
-
-		const Json::Value &created_time = container["created_time"];
-		if(check_int64_json_is_convertible(created_time, "created_time")) {
-			container_info->m_created_time = created_time.asInt64();
-		}
-
-#if !defined(MINIMAL_BUILD) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-		libsinsp::container_engine::docker_async_source::parse_json_mounts(
-		        container["Mounts"],
-		        container_info->m_mounts);
-#endif
-
-		const Json::Value &user = container["User"];
-		if(check_json_val_is_convertible(user, Json::stringValue, "User")) {
-			container_info->m_container_user = user.asString();
-		}
-
-		sinsp_container_info::container_health_probe::parse_health_probes(
-		        container,
-		        container_info->m_health_probes);
-
-		const Json::Value &contip = container["ip"];
-		if(check_json_val_is_convertible(contip, Json::stringValue, "ip")) {
-			uint32_t ip;
-
-			if(inet_pton(AF_INET, contip.asString().c_str(), &ip) == -1) {
-				throw sinsp_exception("Invalid 'ip' field while parsing container info: " + json);
-			}
-
-			container_info->m_container_ip = ntohl(ip);
-		}
-
-		const Json::Value &cniresult = container["cni_json"];
-		if(check_json_val_is_convertible(cniresult, Json::stringValue, "cni_json")) {
-			container_info->m_pod_sandbox_cniresult = cniresult.asString();
-		}
-
-		const Json::Value &pod_sandbox_id = container["pod_sandbox_id"];
-		if(check_json_val_is_convertible(pod_sandbox_id, Json::stringValue, "pod_sandbox_id")) {
-			container_info->m_pod_sandbox_id = pod_sandbox_id.asString();
-		}
-
-		const Json::Value &port_mappings = container["port_mappings"];
-
-		if(check_json_val_is_convertible(port_mappings, Json::arrayValue, "port_mappings")) {
-			for(Json::Value::ArrayIndex i = 0; i != port_mappings.size(); i++) {
-				sinsp_container_info::container_port_mapping map;
-				const Json::Value &host_ip = port_mappings[i]["HostIp"];
-				// We log message for HostIp conversion failure at Warning level
-				if(check_json_val_is_convertible(host_ip, Json::intValue, "HostIp", true)) {
-					map.m_host_ip = host_ip.asInt();
-				}
-				const Json::Value &host_port = port_mappings[i]["HostPort"];
-				// We log message for HostPort conversion failure at Warning level
-				if(check_json_val_is_convertible(host_port, Json::intValue, "HostPort", true)) {
-					map.m_host_port = (uint16_t)host_port.asInt();
-				}
-				const Json::Value &container_port = port_mappings[i]["ContainerPort"];
-				// We log message for ContainerPort conversion failure at Warning level
-				if(check_json_val_is_convertible(container_port,
-				                                 Json::intValue,
-				                                 "ContainerPort",
-				                                 true)) {
-					map.m_container_port = (uint16_t)container_port.asInt();
-				}
-				container_info->m_port_mappings.push_back(map);
-			}
-		}
-
-		std::vector<std::string> labels = container["labels"].getMemberNames();
-		for(std::vector<std::string>::const_iterator it = labels.begin(); it != labels.end();
-		    ++it) {
-			std::string val = container["labels"][*it].asString();
-			container_info->m_labels[*it] = val;
-		}
-
-		std::vector<std::string> pod_sandbox_labels =
-		        container["pod_sandbox_labels"].getMemberNames();
-		for(std::vector<std::string>::const_iterator it = pod_sandbox_labels.begin();
-		    it != pod_sandbox_labels.end();
-		    ++it) {
-			std::string val = container["pod_sandbox_labels"][*it].asString();
-			container_info->m_pod_sandbox_labels[*it] = val;
-		}
-
-		const Json::Value &env_vars = container["env"];
-
-		for(const auto &env_var : env_vars) {
-			if(env_var.isString()) {
-				container_info->m_env.emplace_back(env_var.asString());
-			}
-		}
-
-		const Json::Value &memory_limit = container["memory_limit"];
-		if(check_int64_json_is_convertible(memory_limit, "memory_limit")) {
-			container_info->m_memory_limit = memory_limit.asInt64();
-		}
-
-		const Json::Value &swap_limit = container["swap_limit"];
-		if(check_int64_json_is_convertible(swap_limit, "swap_limit")) {
-			container_info->m_swap_limit = swap_limit.asInt64();
-		}
-
-		const Json::Value &cpu_shares = container["cpu_shares"];
-		if(check_int64_json_is_convertible(cpu_shares, "cpu_shares")) {
-			container_info->m_cpu_shares = cpu_shares.asInt64();
-		}
-
-		const Json::Value &cpu_quota = container["cpu_quota"];
-		if(check_int64_json_is_convertible(cpu_quota, "cpu_quota")) {
-			container_info->m_cpu_quota = cpu_quota.asInt64();
-		}
-
-		const Json::Value &cpu_period = container["cpu_period"];
-		if(check_int64_json_is_convertible(cpu_period, "cpu_period")) {
-			container_info->m_cpu_period = cpu_period.asInt64();
-		}
-
-		const Json::Value &cpuset_cpu_count = container["cpuset_cpu_count"];
-		if(check_json_val_is_convertible(cpuset_cpu_count, Json::intValue, "cpuset_cpu_count")) {
-			container_info->m_cpuset_cpu_count = cpuset_cpu_count.asInt();
-		}
-
-		const Json::Value &mesos_task_id = container["mesos_task_id"];
-		if(check_json_val_is_convertible(mesos_task_id, Json::stringValue, "mesos_task_id")) {
-			container_info->m_mesos_task_id = mesos_task_id.asString();
-		}
-
-		const Json::Value &metadata_deadline = container["metadata_deadline"];
-		if(!metadata_deadline.isNull()) {
-			// isConvertibleTo doesn't seem to work on large 64 bit numbers
-			if(metadata_deadline.isUInt64()) {
-				container_info->m_metadata_deadline = metadata_deadline.asUInt64();
-			} else {
-				SINSP_DEBUG("Unable to convert json value for field: %s", "metadata_deadline");
-			}
-		}
-
-		if(!container_info->is_successful()) {
-			SINSP_DEBUG(
-			        "Filtering container event for failed lookup of %s (but calling callbacks "
-			        "anyway)",
-			        container_info->m_id.c_str());
-			evt->set_filtered_out(true);
-		}
-		evt->set_tinfo_ref(container_info->get_tinfo(m_inspector));
-		evt->set_tinfo(evt->get_tinfo_ref().get());
-		m_inspector->m_container_manager.add_container(container_info, evt->get_thread_info(true));
-		/*
-		SINSP_STR_DEBUG("Container\n-------\nID:" + container_info.m_id +
-		                "\nType: " + std::to_string(container_info.m_type) +
-		                "\nName: " + container_info.m_name +
-		                "\nImage: " + container_info.m_image +
-		                "\nMesos Task ID: " + container_info.m_mesos_task_id);
-		*/
+	if(evt.get_scap_evt()->type == PPME_USER_ADDED_E) {
+		m_usergroup_manager->add_user(std::string(container_id), -1, uid, gid, name, home, shell);
 	} else {
-		std::string errstr;
-		errstr = Json::Reader().getFormattedErrorMessages();
-		throw sinsp_exception("Invalid JSON encountered while parsing container info: " + json +
-		                      "error=" + errstr);
+		m_usergroup_manager->rm_user(std::string(container_id), uid);
 	}
 }
 
-void sinsp_parser::parse_container_evt(sinsp_evt *evt) {
-	const sinsp_evt_param *parinfo;
-	auto container = std::make_shared<sinsp_container_info>();
+void sinsp_parser::parse_group_evt(sinsp_evt &evt) const {
+	const auto gid = evt.get_param(0)->as<uint32_t>();
+	const auto name = evt.get_param(1)->as<std::string_view>();
+	const auto container_id = evt.get_param(2)->as<std::string_view>();
 
-	parinfo = evt->get_param(0);
-	container->m_id = parinfo->m_val;
-
-	container->m_type = (sinsp_container_type)evt->get_param(1)->as<uint32_t>();
-
-	parinfo = evt->get_param(2);
-	container->m_name = parinfo->m_val;
-
-	parinfo = evt->get_param(3);
-	container->m_image = parinfo->m_val;
-
-	m_inspector->m_container_manager.add_container(container, evt->get_thread_info(true));
-}
-
-void sinsp_parser::parse_user_evt(sinsp_evt *evt) {
-	uint32_t uid, gid;
-	std::string_view name, home, shell, container_id;
-
-	uid = evt->get_param(0)->as<uint32_t>();
-
-	gid = evt->get_param(1)->as<uint32_t>();
-
-	name = evt->get_param(2)->as<std::string_view>();
-	home = evt->get_param(3)->as<std::string_view>();
-	shell = evt->get_param(4)->as<std::string_view>();
-	container_id = evt->get_param(5)->as<std::string_view>();
-
-	if(evt->get_scap_evt()->type == PPME_USER_ADDED_E) {
-		m_inspector->m_usergroup_manager
-		        ->add_user(std::string(container_id), -1, uid, gid, name, home, shell);
+	if(evt.get_scap_evt()->type == PPME_GROUP_ADDED_E) {
+		m_usergroup_manager->add_group(container_id.data(), -1, gid, name);
 	} else {
-		m_inspector->m_usergroup_manager->rm_user(std::string(container_id), uid);
+		m_usergroup_manager->rm_group(container_id.data(), gid);
 	}
 }
 
-void sinsp_parser::parse_group_evt(sinsp_evt *evt) {
-	uint32_t gid = evt->get_param(0)->as<uint32_t>();
-
-	std::string_view name = evt->get_param(1)->as<std::string_view>();
-	std::string_view container_id = evt->get_param(2)->as<std::string_view>();
-
-	if(evt->get_scap_evt()->type == PPME_GROUP_ADDED_E) {
-		m_inspector->m_usergroup_manager->add_group(container_id.data(), -1, gid, name.data());
-	} else {
-		m_inspector->m_usergroup_manager->rm_group(container_id.data(), gid);
-	}
-}
-
-void sinsp_parser::parse_cpu_hotplug_enter(sinsp_evt *evt) {
-	if(m_inspector->is_live() || m_inspector->is_syscall_plugin()) {
-		throw sinsp_exception("CPU " + evt->get_param_value_str("cpu") +
+void sinsp_parser::parse_cpu_hotplug_enter(sinsp_evt &evt) const {
+	if(m_sinsp_mode.is_live() || is_syscall_plugin_enabled()) {
+		throw sinsp_exception("CPU " + evt.get_param_value_str("cpu") +
 		                      " configuration change detected. Aborting.");
 	}
 }
 
-void sinsp_parser::parse_prctl_exit_event(sinsp_evt *evt) {
+void sinsp_parser::parse_prctl_exit_event(sinsp_evt &evt) {
 	/* Parameter 1: res (type: PT_ERRNO) */
-	int64_t retval = evt->get_syscall_return_value();
+	const int64_t retval = evt.get_syscall_return_value();
 
 	if(retval < 0) {
 		/* we are not interested in parsing something if the syscall fails */
@@ -4985,7 +4032,7 @@ void sinsp_parser::parse_prctl_exit_event(sinsp_evt *evt) {
 	}
 
 	/* prctl could be called by the main thread but also by a secondary thread */
-	auto caller_tinfo = evt->get_thread_info();
+	auto caller_tinfo = evt.get_thread_info();
 	/* only invalid threads have `caller_tinfo->m_tginfo == nullptr` */
 	if(caller_tinfo == nullptr || caller_tinfo->is_invalid()) {
 		return;
@@ -4994,21 +4041,21 @@ void sinsp_parser::parse_prctl_exit_event(sinsp_evt *evt) {
 	bool child_subreaper = false;
 
 	/* Parameter 2: option (type: PT_ENUMFLAGS32) */
-	uint32_t option = evt->get_param(1)->as<uint32_t>();
+	uint32_t option = evt.get_param(1)->as<uint32_t>();
 	switch(option) {
 	case PPM_PR_SET_CHILD_SUBREAPER:
 		/* Parameter 4: arg2_int (type: PT_INT64) */
 		/* If the user provided an arg2 != 0, we set the child_subreaper
 		 * attribute for the calling process. If arg2 is zero, unset the attribute
 		 */
-		child_subreaper = (evt->get_param(3)->as<int64_t>()) != 0 ? true : false;
+		child_subreaper = (evt.get_param(3)->as<int64_t>()) != 0 ? true : false;
 		caller_tinfo->m_tginfo->set_reaper(child_subreaper);
 		break;
 
 	case PPM_PR_GET_CHILD_SUBREAPER:
 		/* Parameter 4: arg2_int (type: PT_INT64) */
 		/* arg2 != 0 means the calling process is a child_subreaper */
-		child_subreaper = (evt->get_param(3)->as<int64_t>()) != 0 ? true : false;
+		child_subreaper = (evt.get_param(3)->as<int64_t>()) != 0 ? true : false;
 		caller_tinfo->m_tginfo->set_reaper(child_subreaper);
 		break;
 
@@ -5017,244 +4064,172 @@ void sinsp_parser::parse_prctl_exit_event(sinsp_evt *evt) {
 	}
 }
 
-uint8_t *sinsp_parser::reserve_event_buffer() {
-	if(m_tmp_events_buffer.empty()) {
-		return (uint8_t *)malloc(sizeof(uint8_t) * SP_EVT_BUF_SIZE);
-	} else {
-		auto ptr = m_tmp_events_buffer.top();
-		m_tmp_events_buffer.pop();
-		return ptr;
-	}
-}
-
-void sinsp_parser::parse_chroot_exit(sinsp_evt *evt) {
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_chroot_exit(sinsp_evt &evt) {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	int64_t retval = evt->get_syscall_return_value();
+	const int64_t retval = evt.get_syscall_return_value();
 	if(retval == 0) {
 		const char *resolved_path;
-		auto path = evt->get_param_as_str(1, &resolved_path);
+		auto path = evt.get_param_as_str(1, &resolved_path);
 		if(resolved_path[0] == 0) {
-			evt->get_tinfo()->m_root = path;
+			evt.get_tinfo()->m_root = path;
 		} else {
-			evt->get_tinfo()->m_root = resolved_path;
+			evt.get_tinfo()->m_root = resolved_path;
 		}
-		// Root change, let's detect if we are on a container
-
-		auto container_id = evt->get_tinfo()->m_container_id;
-		m_inspector->m_container_manager.resolve_container(
-		        evt->get_tinfo(),
-		        m_inspector->is_live() || m_inspector->is_syscall_plugin());
 	}
 }
 
-void sinsp_parser::parse_setsid_exit(sinsp_evt *evt) {
-	int64_t retval;
-
+void sinsp_parser::parse_setsid_exit(sinsp_evt &evt) {
 	//
 	// Extract the return value
 	//
-	retval = evt->get_syscall_return_value();
+	const int64_t retval = evt.get_syscall_return_value();
 
 	if(retval >= 0) {
-		if(evt->get_thread_info()) {
-			evt->get_thread_info()->m_sid = retval;
+		if(evt.get_thread_info()) {
+			evt.get_thread_info()->m_sid = retval;
 		}
 	}
 }
 
-void sinsp_parser::parse_getsockopt_exit(sinsp_evt *evt) {
-	const sinsp_evt_param *parinfo;
-	int64_t retval;
-	int64_t err;
-	int64_t fd;
-	int8_t level, optname;
-
-	if(evt->get_tinfo() == nullptr) {
+void sinsp_parser::parse_getsockopt_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	if(evt.get_tinfo() == nullptr || evt.get_fd_info() == nullptr || !m_track_connection_status ||
+	   evt.get_syscall_return_value() < 0) {
 		return;
 	}
 
-	fd = evt->get_param(1)->as<int64_t>();
-
-	evt->get_tinfo()->m_lastevent_fd = fd;
-
-	// right now we only parse getsockopt() for SO_ERROR options
-	// if that ever changes, move this check inside
-	// the `if (level == PPM_SOCKOPT_LEVEL_SOL_SOCKET ...)` block
-	if(!m_track_connection_status) {
+	const auto level = evt.get_param(2)->as<int8_t>();
+	const auto optname = evt.get_param(3)->as<int8_t>();
+	if(level != PPM_SOCKOPT_LEVEL_SOL_SOCKET || optname != PPM_SOCKOPT_SO_ERROR) {
 		return;
 	}
 
-	//
-	// Extract the return value
-	//
-	retval = evt->get_syscall_return_value();
+	const auto val_param = evt.get_param(4);
+	ASSERT(*val_param->data() == PPM_SOCKOPT_IDX_ERRNO);
+	ASSERT(val_param->len() == sizeof(int64_t) + 1);
+	const auto err = *reinterpret_cast<const int64_t *>(
+	        val_param->data() + 1);  // Add 1 byte to skip over PT_DYN param index.
 
-	if(retval < 0) {
-		return;
+	evt.set_errorcode(static_cast<int32_t>(err));
+	if(err < 0) {
+		evt.get_fd_info()->set_socket_failed();
+	} else {
+		evt.get_fd_info()->set_socket_connected();
 	}
 
-	level = evt->get_param(2)->as<int8_t>();
-
-	optname = evt->get_param(3)->as<int8_t>();
-
-	if(level == PPM_SOCKOPT_LEVEL_SOL_SOCKET && optname == PPM_SOCKOPT_SO_ERROR) {
-		auto main_thread = evt->get_tinfo()->get_main_thread();
-		if(main_thread == nullptr) {
-			return;
-		}
-		evt->set_fd_info(main_thread->get_fd(fd));
-		if(!evt->get_fd_info()) {
-			return;
-		}
-
-		parinfo = evt->get_param(4);
-		ASSERT(*parinfo->m_val == PPM_SOCKOPT_IDX_ERRNO);
-		ASSERT(parinfo->m_len == sizeof(int64_t) + 1);
-		err = *(int64_t *)(parinfo->m_val + 1);  // add 1 byte to skip over PT_DYN param index
-
-		evt->set_errorcode((int32_t)err);
-		if(err < 0) {
-			evt->get_fd_info()->set_socket_failed();
-		} else {
-			evt->get_fd_info()->set_socket_connected();
-		}
-		//
-		// If there's a listener, add a callback to later invoke it.
-		//
-		if(m_inspector->get_observer()) {
-			m_inspector->m_post_process_cbs.emplace([](sinsp_observer *observer, sinsp_evt *evt) {
-				observer->on_socket_status_changed(evt);
-			});
-		}
+	// If there's a listener, add a callback to later invoke it.
+	if(m_observer) {
+		verdict.add_post_process_cbs([](sinsp_observer *observer, sinsp_evt *evt) {
+			observer->on_socket_status_changed(evt);
+		});
 	}
 }
 
-void sinsp_parser::parse_capset_exit(sinsp_evt *evt) {
-	sinsp_threadinfo *tinfo;
-	int64_t retval;
-
+void sinsp_parser::parse_capset_exit(sinsp_evt &evt) {
 	//
 	// Extract the return value
 	//
-	retval = evt->get_syscall_return_value();
+	const int64_t retval = evt.get_syscall_return_value();
 
-	if(retval < 0 || evt->get_tinfo() == nullptr) {
+	if(retval < 0 || evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	tinfo = evt->get_tinfo();
+	const auto tinfo = evt.get_tinfo();
 
 	//
 	// Extract and update thread capabilities
 	//
-	tinfo->m_cap_inheritable = evt->get_param(1)->as<uint64_t>();
+	tinfo->m_cap_inheritable = evt.get_param(1)->as<uint64_t>();
 
-	tinfo->m_cap_permitted = evt->get_param(2)->as<uint64_t>();
+	tinfo->m_cap_permitted = evt.get_param(2)->as<uint64_t>();
 
-	tinfo->m_cap_effective = evt->get_param(3)->as<uint64_t>();
+	tinfo->m_cap_effective = evt.get_param(3)->as<uint64_t>();
 }
 
-void sinsp_parser::parse_unshare_setns_exit(sinsp_evt *evt) {
-	sinsp_evt *enter_evt = &m_tmp_evt;
-	sinsp_threadinfo *tinfo;
-	int64_t retval;
+void sinsp_parser::parse_unshare_setns_exit(sinsp_evt &evt) {
+	if(evt.get_syscall_return_value() < 0 || evt.get_tinfo() == nullptr) {
+		return;
+	}
+
+	const auto etype = evt.get_scap_evt()->type;
+
+	// Retrieve flags.
 	uint32_t flags = 0;
-
-	retval = evt->get_syscall_return_value();
-
-	if(retval < 0 || evt->get_tinfo() == nullptr) {
-		return;
-	}
-
-	if(!retrieve_enter_event(enter_evt, evt)) {
-		return;
-	}
-
-	uint16_t etype = evt->get_scap_evt()->type;
-
-	//
-	// Retrieve flags from enter event
-	//
 	if(etype == PPME_SYSCALL_UNSHARE_X) {
-		flags = enter_evt->get_param(0)->as<uint32_t>();
+		flags = evt.get_param(1)->as<uint32_t>();
 	} else if(etype == PPME_SYSCALL_SETNS_X) {
-		flags = enter_evt->get_param(1)->as<uint32_t>();
+		const auto flags_param = evt.get_param(2);
+		if(!flags_param->empty()) {
+			flags = flags_param->as<uint32_t>();
+		}
 	}
 
-	//
-	// Update capabilities
-	//
-	if(flags & PPM_CL_CLONE_NEWUSER) {
-		tinfo = evt->get_tinfo();
-		uint64_t max_caps = sinsp_utils::get_max_caps();
-		tinfo->m_cap_inheritable = max_caps;
-		tinfo->m_cap_permitted = max_caps;
-		tinfo->m_cap_effective = max_caps;
+	// Update capabilities.
+	if((flags & PPM_CL_CLONE_NEWUSER) == 0) {
+		return;
 	}
+
+	const auto tinfo = evt.get_tinfo();
+	const auto max_caps = sinsp_utils::get_max_caps();
+	tinfo->m_cap_inheritable = max_caps;
+	tinfo->m_cap_permitted = max_caps;
+	tinfo->m_cap_effective = max_caps;
 }
 
-void sinsp_parser::free_event_buffer(uint8_t *ptr) {
-	if(m_tmp_events_buffer.size() < m_inspector->m_thread_manager->get_threads()->size()) {
-		m_tmp_events_buffer.push(ptr);
-	} else {
-		free(ptr);
-	}
-}
-
-void sinsp_parser::parse_memfd_create_exit(sinsp_evt *evt, scap_fd_type type) {
+void sinsp_parser::parse_memfd_create_exit(sinsp_evt &evt, const scap_fd_type type) const {
 	int64_t fd;
 	uint32_t flags;
 
-	if(evt->get_tinfo() == nullptr) {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
 	/* ret (fd) */
-	fd = evt->get_syscall_return_value();
+	fd = evt.get_syscall_return_value();
 
 	/* name */
 	/*
 	Suppose you create a memfd named libstest resulting in a fd.name libstest while on disk
 	(e.g. ls -l /proc/$PID/fd/$FD_NUM) it may look like /memfd:libstest (deleted)
 	*/
-	auto name = evt->get_param(1)->as<std::string_view>();
+	auto name = evt.get_param(1)->as<std::string_view>();
 
 	/* flags */
-	flags = evt->get_param(2)->as<uint32_t>();
+	flags = evt.get_param(2)->as<uint32_t>();
 
-	auto fdi = m_inspector->build_fdinfo();
+	auto fdi = m_fdinfo_factory.create();
 	if(fd >= 0) {
 		fdi->m_type = type;
 		fdi->add_filename(name);
 		fdi->m_openflags = flags;
 	}
 
-	evt->set_fd_info(evt->get_tinfo()->add_fd(fd, std::move(fdi)));
+	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }
 
-void sinsp_parser::parse_pidfd_open_exit(sinsp_evt *evt) {
+void sinsp_parser::parse_pidfd_open_exit(sinsp_evt &evt) const {
 	int64_t fd;
 	int64_t pid;
 	int64_t flags;
 
-	if(evt->get_tinfo() == nullptr) {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
 	/* ret (fd) */
-	fd = evt->get_syscall_return_value();
+	fd = evt.get_syscall_return_value();
 
 	/* pid (fd) */
-	ASSERT(evt->get_param_info(1)->type == PT_PID);
-	pid = evt->get_param(1)->as<int64_t>();
+	ASSERT(evt.get_param_info(1)->type == PT_PID);
+	pid = evt.get_param(1)->as<int64_t>();
 
 	/* flags */
-	flags = evt->get_param(2)->as<uint32_t>();
+	flags = evt.get_param(2)->as<uint32_t>();
 
-	auto fdi = m_inspector->build_fdinfo();
+	auto fdi = m_fdinfo_factory.create();
 	if(fd >= 0) {
 		// note: approximating equivalent filename as in:
 		// https://man7.org/linux/man-pages/man2/pidfd_getfd.2.html
@@ -5265,38 +4240,38 @@ void sinsp_parser::parse_pidfd_open_exit(sinsp_evt *evt) {
 		fdi->m_pid = pid;
 	}
 
-	evt->set_fd_info(evt->get_tinfo()->add_fd(fd, std::move(fdi)));
+	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }
 
-void sinsp_parser::parse_pidfd_getfd_exit(sinsp_evt *evt) {
+void sinsp_parser::parse_pidfd_getfd_exit(sinsp_evt &evt) const {
 	int64_t fd;
 	int64_t pidfd;
 	int64_t targetfd;
 
-	if(evt->get_tinfo() == nullptr) {
+	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
 	/* ret (fd) */
-	fd = evt->get_syscall_return_value();
+	fd = evt.get_syscall_return_value();
 
 	/* pidfd */
-	ASSERT(evt->get_param_info(1)->type == PT_FD);
-	pidfd = evt->get_param(1)->as<int64_t>();
+	ASSERT(evt.get_param_info(1)->type == PT_FD);
+	pidfd = evt.get_param(1)->as<int64_t>();
 
 	/* targetfd */
-	ASSERT(evt->get_param_info(2)->type == PT_FD);
-	targetfd = evt->get_param(2)->as<int64_t>();
+	ASSERT(evt.get_param_info(2)->type == PT_FD);
+	targetfd = evt.get_param(2)->as<int64_t>();
 
 	/* flags */
 	// currently unused: https://man7.org/linux/man-pages/man2/pidfd_getfd.2.html
 
-	auto pidfd_fdinfo = evt->get_tinfo()->get_fd(pidfd);
+	auto pidfd_fdinfo = evt.get_tinfo()->get_fd(pidfd);
 	if(pidfd_fdinfo == nullptr || !pidfd_fdinfo->is_pidfd()) {
 		return;
 	}
 
-	auto pidfd_tinfo = m_inspector->get_thread_ref(pidfd_fdinfo->m_pid);
+	auto pidfd_tinfo = m_thread_manager->find_thread(pidfd_fdinfo->m_pid, true);
 	if(pidfd_tinfo == nullptr) {
 		return;
 	}
@@ -5305,5 +4280,5 @@ void sinsp_parser::parse_pidfd_getfd_exit(sinsp_evt *evt) {
 	if(targetfd_fdinfo == nullptr) {
 		return;
 	}
-	evt->get_tinfo()->add_fd(fd, targetfd_fdinfo->clone());
+	evt.get_tinfo()->add_fd(fd, targetfd_fdinfo->clone());
 }

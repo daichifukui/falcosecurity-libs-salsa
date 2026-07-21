@@ -32,9 +32,9 @@ class usergroup_manager_test : public sinsp_with_test_input {
 };
 
 TEST_F(usergroup_manager_test, add_rm) {
-	std::string container_id{""};
-
-	sinsp_usergroup_manager mgr(&m_inspector);
+	const std::string container_id{""};
+	const timestamper timestamper{0};
+	sinsp_usergroup_manager mgr{&m_inspector, timestamper};
 	// no data so far
 	ASSERT_EQ(mgr.get_user(container_id, 0), nullptr);
 	ASSERT_EQ(mgr.get_group(container_id, 0), nullptr);
@@ -59,7 +59,7 @@ TEST_F(usergroup_manager_test, add_rm) {
 	}
 
 	// group
-	mgr.add_group(container_id, -1, 0, "test");
+	mgr.add_group(container_id, -1, 0, std::string_view("test"));
 	auto* group = mgr.get_group(container_id, 0);
 	ASSERT_NE(group, nullptr);
 	ASSERT_EQ(group->gid, 0);
@@ -82,9 +82,9 @@ TEST_F(usergroup_manager_test, add_rm) {
 // note(jasondellaluce): emscripten has issues with getpwuid
 #if !defined(__EMSCRIPTEN__)
 TEST_F(usergroup_manager_test, system_lookup) {
-	std::string container_id{""};
-
-	sinsp_usergroup_manager mgr(&m_inspector);
+	const std::string container_id{""};
+	const timestamper timestamper{0};
+	sinsp_usergroup_manager mgr{&m_inspector, timestamper};
 
 	mgr.add_user(container_id, -1, 0, 0, {}, {}, {});
 	auto* user = mgr.get_user(container_id, 0);
@@ -102,7 +102,7 @@ TEST_F(usergroup_manager_test, system_lookup) {
 #endif
 	ASSERT_EQ(std::string(user->shell).empty(), false);
 
-	mgr.add_group(container_id, -1, 0, {});
+	mgr.add_group(container_id, -1, 0, std::string_view{});
 	auto* group = mgr.get_group(container_id, 0);
 	ASSERT_NE(group, nullptr);
 	ASSERT_EQ(group->gid, 0);
@@ -118,9 +118,9 @@ TEST_F(usergroup_manager_test, system_lookup) {
 #endif
 
 TEST_F(usergroup_manager_test, add_no_import_users) {
-	std::string container_id{""};
-
-	sinsp_usergroup_manager mgr(&m_inspector);
+	const std::string container_id{""};
+	const timestamper timestamper{0};
+	sinsp_usergroup_manager mgr{&m_inspector, timestamper};
 	mgr.m_import_users = false;
 
 	auto* added_usr = mgr.add_user(container_id, -1, 37, 15, "test", "/test", "/bin/test");
@@ -134,7 +134,7 @@ TEST_F(usergroup_manager_test, add_no_import_users) {
 	auto* user = mgr.get_user(container_id, 37);
 	ASSERT_EQ(user, nullptr);
 
-	auto* added_grp = mgr.add_group(container_id, -1, 15, "foo");
+	auto* added_grp = mgr.add_group(container_id, -1, 15, std::string_view{"foo"});
 	ASSERT_NE(added_grp, nullptr);
 	ASSERT_EQ(added_grp->gid, 15);
 	ASSERT_STREQ(added_grp->name, "<NA>");
@@ -184,9 +184,9 @@ protected:
 };
 
 TEST_F(usergroup_manager_host_root_test, host_root_lookup) {
-	std::string container_id{""};
-
-	sinsp_usergroup_manager mgr(&m_inspector);
+	const std::string container_id{""};
+	const timestamper timestamper{0};
+	sinsp_usergroup_manager mgr{&m_inspector, timestamper};
 
 	mgr.add_user(container_id, -1, 0, 0, {}, {}, {});
 	auto* user = mgr.get_user(container_id, 0);
@@ -197,7 +197,7 @@ TEST_F(usergroup_manager_host_root_test, host_root_lookup) {
 	ASSERT_STREQ(user->homedir, "/toor");
 	ASSERT_STREQ(user->shell, "/bin/ash");
 
-	mgr.add_group(container_id, -1, 0, {});
+	mgr.add_group(container_id, -1, 0, std::string_view{});
 	auto* group = mgr.get_group(container_id, 0);
 	ASSERT_NE(group, nullptr);
 	ASSERT_EQ(group->gid, 0);
@@ -205,16 +205,16 @@ TEST_F(usergroup_manager_host_root_test, host_root_lookup) {
 }
 
 TEST_F(usergroup_manager_host_root_test, nss_user_lookup) {
-	std::string container_id;  // empty container_id means host
-
-	sinsp_usergroup_manager mgr(&m_inspector);
+	const std::string container_id;  // empty container_id means host
+	const timestamper timestamper{0};
+	sinsp_usergroup_manager mgr{&m_inspector, timestamper};
 	mgr.add_user(container_id, -1, 0, 0, {}, {}, {});
 	mgr.add_user(container_id, -1, 65534, 0, {}, {}, {});
 
 	auto* usr = mgr.add_user(container_id, -1, 0, 0, "+test_user", "", "");
 	ASSERT_EQ(usr, nullptr);
 
-	auto* grp = mgr.add_group(container_id, -1, 0, "+test_group");
+	auto* grp = mgr.add_group(container_id, -1, 0, std::string_view("+test_group"));
 	ASSERT_EQ(grp, nullptr);
 }
 #endif

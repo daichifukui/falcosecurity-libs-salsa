@@ -164,8 +164,7 @@ TEST(events_set, generic_no_events) {
 }
 
 TEST(events_set, non_syscalls_events) {
-	auto ev_set_truth = libsinsp::events::set<ppm_event_code>({PPME_SYSCALL_POLL_E,
-	                                                           PPME_SYSCALL_POLL_X,
+	auto ev_set_truth = libsinsp::events::set<ppm_event_code>({PPME_SYSCALL_POLL_X,
 	                                                           PPME_SIGNALDELIVER_E,
 	                                                           PPME_SIGNALDELIVER_X,
 	                                                           PPME_PROCINFO_E,
@@ -174,8 +173,7 @@ TEST(events_set, non_syscalls_events) {
 
 	auto final_ev_set = libsinsp::events::sc_set_to_event_set(sc_set);
 
-	// POLL_{E,X} are syscalls driven events, therefore they are correctly mapped back.
-	ASSERT_TRUE(final_ev_set.contains(PPME_SYSCALL_POLL_E));
+	// POLL_X is a syscall driven event, therefore it is correctly mapped back.
 	ASSERT_TRUE(final_ev_set.contains(PPME_SYSCALL_POLL_X));
 	ASSERT_TRUE(final_ev_set.contains(PPME_SIGNALDELIVER_E));
 	// PPME_PROCINFO_{E,X} are never sent, therefore they are mapped to NULL in scap_ppm_sc table
@@ -245,7 +243,7 @@ TEST(events_set, event_set_to_names_no_generic_events1) {
 	                                              PPME_SYSCALL_UMOUNT_X,
 	                                              PPME_SYSCALL_EVENTFD_E,
 	                                              PPME_SYSCALL_EVENTFD_X,
-	                                              PPME_PROCEXIT_E,
+	                                              PPME_PROCEXIT_1_E,
 	                                              PPME_CONTAINER_E});
 	auto names = test_utils::unordered_set_to_ordered(names_unordered);
 	ASSERT_NAMES_EQ(names_truth, names);
@@ -329,10 +327,10 @@ TEST(events_set, all_non_generic_sc_event_set) {
 	ASSERT_FALSE(event_set.contains(PPME_GENERIC_E));
 	ASSERT_FALSE(event_set.contains(PPME_GENERIC_X));
 	/* No non sc events expected. */
-	ASSERT_FALSE(event_set.contains(PPME_CONTAINER_E));
-	ASSERT_FALSE(event_set.contains(PPME_CONTAINER_X));
-	ASSERT_FALSE(event_set.contains(PPME_PROCEXIT_E));
-	ASSERT_FALSE(event_set.contains(PPME_PROCEXIT_X));
+	ASSERT_FALSE(event_set.contains(PPME_CONTAINER_JSON_2_E));
+	ASSERT_FALSE(event_set.contains(PPME_CONTAINER_JSON_2_X));
+	ASSERT_FALSE(event_set.contains(PPME_PROCEXIT_1_E));
+	ASSERT_FALSE(event_set.contains(PPME_PROCEXIT_1_X));
 }
 
 TEST(events_set, all_non_sc_event_set) {
@@ -341,13 +339,12 @@ TEST(events_set, all_non_sc_event_set) {
 	/* No sc events at all expected. */
 	ASSERT_FALSE(event_set.contains(PPME_GENERIC_E));
 	ASSERT_FALSE(event_set.contains(PPME_GENERIC_X));
-	ASSERT_FALSE(event_set.contains(PPME_SOCKET_ACCEPT_E));
-	ASSERT_FALSE(event_set.contains(PPME_SOCKET_ACCEPT_X));
+	ASSERT_FALSE(event_set.contains(PPME_SOCKET_ACCEPT_5_X));
 	ASSERT_FALSE(event_set.contains(PPME_SYSCALL_OPENAT2_E));
 	ASSERT_FALSE(event_set.contains(PPME_SYSCALL_OPENAT2_X));
 	/* Some critical expected non sc events. */
-	ASSERT_TRUE(event_set.contains(PPME_CONTAINER_E));
-	ASSERT_TRUE(event_set.contains(PPME_CONTAINER_X));
-	ASSERT_TRUE(event_set.contains(PPME_PROCEXIT_E));
-	ASSERT_TRUE(event_set.contains(PPME_PROCEXIT_X));
+	ASSERT_TRUE(event_set.contains(PPME_CONTAINER_JSON_2_E));
+	ASSERT_TRUE(event_set.contains(PPME_CONTAINER_JSON_2_X));
+	ASSERT_TRUE(event_set.contains(PPME_PROCEXIT_1_E));
+	ASSERT_TRUE(event_set.contains(PPME_PROCEXIT_1_X));
 }

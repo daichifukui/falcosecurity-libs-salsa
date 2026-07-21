@@ -16,6 +16,7 @@ limitations under the License.
 
 */
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -25,6 +26,8 @@ limitations under the License.
 #include <sys/socket.h>
 #include <netinet/in.h>
 #endif  // _WIN32
+
+#include <libscap/strerror.h>
 
 #include <libscap/scap.h>
 #include <libscap/scap-int.h>
@@ -56,8 +59,20 @@ uint64_t scap_event_get_num(scap_t *handle) {
 	return handle->m_evtcnt;
 }
 
+uint16_t scap_event_get_type(scap_evt *e) {
+	return e->type;
+}
+
 uint64_t scap_event_get_ts(scap_evt *e) {
 	return e->ts;
+}
+
+uint64_t scap_event_get_tid(scap_evt *e) {
+	return e->tid;
+}
+
+uint32_t scap_event_get_nparams(scap_evt *e) {
+	return e->nparams;
 }
 
 #ifdef PPM_ENABLE_SENTINEL
@@ -137,7 +152,29 @@ int32_t scap_event_encode_params(struct scap_sized_buffer event_buf,
                                  ...) {
 	va_list args;
 	va_start(args, n);
-	int32_t ret = scap_event_encode_params_v(event_buf, event_size, error, event_type, n, args);
+	int32_t ret =
+	        scap_event_encode_params_v(event_buf, event_size, error, event_type, NULL, n, args);
+	va_end(args);
+
+	return ret;
+}
+
+int32_t scap_event_encode_params_with_empty_params(struct scap_sized_buffer event_buf,
+                                                   size_t *event_size,
+                                                   char *error,
+                                                   ppm_event_code event_type,
+                                                   const scap_empty_params_set *empty_params_set,
+                                                   uint32_t n,
+                                                   ...) {
+	va_list args;
+	va_start(args, n);
+	int32_t ret = scap_event_encode_params_v(event_buf,
+	                                         event_size,
+	                                         error,
+	                                         event_type,
+	                                         empty_params_set,
+	                                         n,
+	                                         args);
 	va_end(args);
 
 	return ret;
@@ -147,6 +184,7 @@ int32_t scap_event_encode_params_v(const struct scap_sized_buffer event_buf,
                                    size_t *event_size,
                                    char *error,
                                    ppm_event_code event_type,
+                                   const scap_empty_params_set *empty_params_set,
                                    uint32_t n,
                                    va_list args) {
 	scap_evt *event = NULL;
@@ -266,67 +304,70 @@ int32_t scap_event_encode_params_v(const struct scap_sized_buffer event_buf,
 		case PT_MAX:
 			break;  // Nothing to do
 		default:    // Unsupported event
-			snprintf(error,
-			         SCAP_LASTERR_SIZE,
-			         "event param %d (param type %d) is unsupported",
-			         i,
-			         pi->type);
-			return SCAP_FAILURE;
+			return scap_errprintf(error,
+			                      0,
+			                      "event param %d (param type %d) is unsupported",
+			                      i,
+			                      pi->type);
 		}
 
-		uint16_t param_size_16;
-		uint32_t param_size_32;
+		// if the caller specified to set the parameter as empty, update the param buffer and size
+		// accordingly.
+		if(scap_empty_params_set_is_set(empty_params_set, i)) {
+			param.buf = NULL;
+			param.size = 0;
+		}
 
 		switch(len_size) {
-		case sizeof(uint16_t):
-			param_size_16 = (uint16_t)(param.size & 0xffff);
+		case sizeof(uint16_t): {
+			const uint16_t param_size_16 = param.size & 0xffff;
 			if(param_size_16 != param.size) {
-				snprintf(
+				return scap_errprintf(
 				        error,
-				        SCAP_LASTERR_SIZE,
+				        0,
 				        "could not fit event param %d size %zu for event with type %d in %zu bytes",
 				        i,
 				        param.size,
-				        event->type,
+				        event_type,
 				        len_size);
-				return SCAP_FAILURE;
 			}
 			if(scap_buffer_can_fit(event_buf, len)) {
 				scap_event_set_param_length_regular(event, i, param_size_16);
 			}
 			break;
-		case sizeof(uint32_t):
-			param_size_32 = (uint32_t)(param.size & 0xffffffff);
+		}
+		case sizeof(uint32_t): {
+			const uint32_t param_size_32 = param.size & 0xffffffff;
 			if(param_size_32 != param.size) {
-				snprintf(
+				return scap_errprintf(
 				        error,
-				        SCAP_LASTERR_SIZE,
+				        0,
 				        "could not fit event param %d size %zu for event with type %d in %zu bytes",
 				        i,
 				        param.size,
-				        event->type,
+				        event_type,
 				        len_size);
-				return SCAP_FAILURE;
 			}
 			if(scap_buffer_can_fit(event_buf, len)) {
 				scap_event_set_param_length_large(event, i, param_size_32);
 			}
 			break;
-		default:
+		}
+		default: {
 			ASSERT(false);
-			snprintf(error,
-			         SCAP_LASTERR_SIZE,
-			         "unexpected param %d length %zu for event with type %d",
-			         i,
-			         len_size,
-			         event->type);
-			return SCAP_FAILURE;
+			return scap_errprintf(error,
+			                      0,
+			                      "unexpected param %d length %zu for event with type %d",
+			                      i,
+			                      len_size,
+			                      event_type);
+		}
 		}
 
 		if(scap_buffer_can_fit(event_buf, len + param.size) && param.size != 0) {
 			memcpy(((char *)event_buf.buf + len), param.buf, param.size);
 		}
-		len = len + param.size;
+		len += param.size;
 	}
 
 #ifdef PPM_ENABLE_SENTINEL
@@ -343,17 +384,49 @@ int32_t scap_event_encode_params_v(const struct scap_sized_buffer event_buf,
 
 	// we were not able to write the event to the buffer
 	if(!scap_buffer_can_fit(event_buf, len)) {
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "Could not encode event of size %zu into supplied buffer sized %zu.",
-		         len,
-		         event_buf.size);
+		scap_errprintf(error,
+		               0,
+		               "Could not encode event of size %zu into supplied buffer sized %zu.",
+		               len,
+		               event_buf.size);
 		return SCAP_INPUT_TOO_SMALL;
 	}
 
 	event->len = len;
 
 	return SCAP_SUCCESS;
+}
+
+// Return the number of bytes used to encode parameter lengths in the lengths array of the provided
+// event. Currently, it returns 4 or 2, depending on the fact that the provided event has large
+// payload or not.
+static size_t get_param_len_size(const scap_evt *evt) {
+	return scap_get_event_info_table()[evt->type].flags & EF_LARGE_PAYLOAD ? sizeof(uint32_t)
+	                                                                       : sizeof(uint16_t);
+}
+
+// Notice: user must always check that `len_size` is one among the known size: currently,
+// sizeof(uint16_t) and sizeof(uint32_t).
+static size_t get_param_len_unchecked(const scap_evt *evt,
+                                      const uint8_t param_num,
+                                      const size_t len_size) {
+	const uint16_t len_offset = sizeof(scap_evt) + param_num * len_size;
+	const char *len_ptr = (const char *)evt + len_offset;
+	switch(len_size) {
+	case sizeof(uint16_t): {
+		uint16_t len;
+		memcpy(&len, len_ptr, sizeof(uint16_t));
+		return len;
+	}
+	case sizeof(uint32_t): {
+		uint32_t len;
+		memcpy(&len, len_ptr, sizeof(uint32_t));
+		return len;
+	}
+	default:
+		ASSERT(false);
+		return 0;
+	}
 }
 
 // This should be only used for testing purposes in production we should use directly `memcmp` for
@@ -364,81 +437,79 @@ bool scap_compare_events(scap_evt *curr, scap_evt *expected, char *error) {
 	//////////////////////////////
 	// `UINT64_MAX - 1` can be used to skip the comparison
 	if(expected->ts != (UINT64_MAX - 1) && curr->ts != expected->ts) {
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "Event timestamp mismatch. Current (%ld) != expected (%ld)",
-		         curr->ts,
-		         expected->ts);
+		scap_errprintf(error,
+		               0,
+		               "Event timestamp mismatch. Current (%" PRIu64 ") != expected (%" PRIu64 ")",
+		               curr->ts,
+		               expected->ts);
 		return false;
 	}
 	if(curr->tid != expected->tid) {
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "Event tid mismatch. Current (%ld) != expected (%ld)",
-		         curr->tid,
-		         expected->tid);
+		scap_errprintf(error,
+		               0,
+		               "Event tid mismatch. Current (%" PRIu64 ") != expected (%" PRIu64 ")",
+		               curr->tid,
+		               expected->tid);
 		return false;
 	}
 	if(curr->type != expected->type) {
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "Event type mismatch. Current (%d) != expected (%d)",
-		         curr->type,
-		         expected->type);
+		scap_errprintf(error,
+		               0,
+		               "Event type mismatch. Current (%d) != expected (%d)",
+		               curr->type,
+		               expected->type);
 		return false;
 	}
 	if(curr->nparams != expected->nparams) {
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "Event nparams mismatch. Current (%d) != expected (%d)",
-		         curr->nparams,
-		         expected->nparams);
+		scap_errprintf(error,
+		               0,
+		               "Event nparams mismatch. Current (%d) != expected (%d)",
+		               curr->nparams,
+		               expected->nparams);
 		return false;
 	}
 	if(curr->len != expected->len) {
-		snprintf(error,
-		         SCAP_LASTERR_SIZE,
-		         "Event len mismatch. Current (%d) != expected (%d)",
-		         curr->len,
-		         expected->len);
+		scap_errprintf(error,
+		               0,
+		               "Event len mismatch. Current (%d) != expected (%d)",
+		               curr->len,
+		               expected->len);
 		return false;
 	}
 	//////////////////////////////
 	// Comparing the length of the parameters
 	//////////////////////////////
+
+	// curr and expected have the same type, so the same parameter lengths size.
+	const size_t len_size = get_param_len_size(curr);
+	if(len_size != sizeof(uint32_t) && len_size != sizeof(uint16_t)) {
+		scap_errprintf(error, 0, "Bug. Unexpected parameters lengths size %ld", len_size);
+		return false;
+	}
+
 	for(int i = 0; i < curr->nparams; i++) {
-		uint16_t curr_param_len = 0;
-		uint16_t expected_param_len = 0;
-		memcpy(&curr_param_len,
-		       (char *)curr + sizeof(struct ppm_evt_hdr) + sizeof(uint16_t) * i,
-		       sizeof(uint16_t));
-		memcpy(&expected_param_len,
-		       (char *)expected + sizeof(struct ppm_evt_hdr) + sizeof(uint16_t) * i,
-		       sizeof(uint16_t));
+		const size_t curr_param_len = get_param_len_unchecked(curr, i, len_size);
+		const size_t expected_param_len = get_param_len_unchecked(expected, i, len_size);
 		if(curr_param_len != expected_param_len) {
-			snprintf(error,
-			         SCAP_LASTERR_SIZE,
-			         "Param %d length mismatch. Current (%d) != expected (%d)",
-			         i,
-			         curr_param_len,
-			         expected_param_len);
+			scap_errprintf(error,
+			               0,
+			               "Param %d length mismatch. Current (%ld) != expected (%ld)",
+			               i,
+			               curr_param_len,
+			               expected_param_len);
 			return false;
 		}
 	}
 	//////////////////////////////
 	// Comparing each parameter
 	//////////////////////////////
-	char *curr_pos = (char *)curr + sizeof(struct ppm_evt_hdr) + sizeof(uint16_t) * curr->nparams;
-	char *expected_pos =
-	        (char *)expected + sizeof(struct ppm_evt_hdr) + sizeof(uint16_t) * curr->nparams;
+	char *curr_pos = (char *)curr + sizeof(struct ppm_evt_hdr) + len_size * curr->nparams;
+	char *expected_pos = (char *)expected + sizeof(struct ppm_evt_hdr) + len_size * curr->nparams;
 	for(int i = 0; i < curr->nparams; i++) {
-		uint16_t curr_param_len = 0;
-		memcpy(&curr_param_len,
-		       (char *)curr + sizeof(struct ppm_evt_hdr) + sizeof(uint16_t) * i,
-		       sizeof(uint16_t));
+		const size_t curr_param_len = get_param_len_unchecked(curr, i, len_size);
 		// todo!: we can improve this by printing the parameter for the specific type.
 		if(memcmp(curr_pos, expected_pos, curr_param_len) != 0) {
-			snprintf(error, SCAP_LASTERR_SIZE, "Param %d mismatch. Current != expected", i);
+			scap_errprintf(error, 0, "Param %d mismatch. Current != expected", i);
 			return false;
 		}
 		curr_pos += curr_param_len;
@@ -447,27 +518,68 @@ bool scap_compare_events(scap_evt *curr, scap_evt *expected, char *error) {
 	return true;
 }
 
+// If this returns NULL, check the error message.
+scap_evt *scap_create_event(char *error,
+                            uint64_t ts,
+                            uint64_t tid,
+                            ppm_event_code event_type,
+                            uint32_t n,
+                            ...) {
+	va_list args;
+	va_start(args, n);
+	scap_evt *ret = scap_create_event_v(error, ts, tid, event_type, NULL, n, args);
+	va_end(args);
+	return ret;
+}
+
+scap_evt *scap_create_event_with_empty_params(char *error,
+                                              uint64_t ts,
+                                              uint64_t tid,
+                                              ppm_event_code event_type,
+                                              const scap_empty_params_set *empty_params_set,
+                                              uint32_t n,
+                                              ...) {
+	va_list args;
+	va_start(args, n);
+	scap_evt *ret = scap_create_event_v(error, ts, tid, event_type, empty_params_set, n, args);
+	va_end(args);
+	return ret;
+}
+
 scap_evt *scap_create_event_v(char *error,
                               uint64_t ts,
                               uint64_t tid,
                               ppm_event_code event_type,
+                              const scap_empty_params_set *empty_params_set,
                               uint32_t n,
                               va_list args) {
 	struct scap_sized_buffer event_buf = {NULL, 0};
 	size_t event_size = 0;
 	va_list args2;
 	va_copy(args2, args);
-	int32_t ret = scap_event_encode_params_v(event_buf, &event_size, error, event_type, n, args);
+	int32_t ret = scap_event_encode_params_v(event_buf,
+	                                         &event_size,
+	                                         error,
+	                                         event_type,
+	                                         empty_params_set,
+	                                         n,
+	                                         args);
 	if(ret != SCAP_INPUT_TOO_SMALL) {
 		goto error;
 	}
 	event_buf.buf = malloc(event_size);
 	event_buf.size = event_size;
 	if(event_buf.buf == NULL) {
-		snprintf(error, SCAP_LASTERR_SIZE, "cannot alloc %ld bytes.", event_size);
+		scap_errprintf(error, 0, "cannot alloc %ld bytes.", event_size);
 		goto error;
 	}
-	ret = scap_event_encode_params_v(event_buf, &event_size, error, event_type, n, args2);
+	ret = scap_event_encode_params_v(event_buf,
+	                                 &event_size,
+	                                 error,
+	                                 event_type,
+	                                 empty_params_set,
+	                                 n,
+	                                 args2);
 	if(ret != SCAP_SUCCESS) {
 		event_buf.size = 0;
 		free(event_buf.buf);
@@ -481,20 +593,6 @@ scap_evt *scap_create_event_v(char *error,
 error:
 	va_end(args2);
 	return NULL;
-}
-
-// If this returns NULL, check the error message.
-scap_evt *scap_create_event(char *error,
-                            uint64_t ts,
-                            uint64_t tid,
-                            ppm_event_code event_type,
-                            uint32_t n,
-                            ...) {
-	va_list args;
-	va_start(args, n);
-	scap_evt *ret = scap_create_event_v(error, ts, tid, event_type, n, args);
-	va_end(args);
-	return ret;
 }
 
 // Only enter events have a convention on the fd parameter position.
@@ -529,13 +627,69 @@ int get_exit_event_fd_location(ppm_event_code etype) {
 	// we want to return -1 as location if we forgot to handle something
 	int location = -1;
 	switch(etype) {
+	case PPME_SYSCALL_SETNS_X:
 	case PPME_SOCKET_LISTEN_X:
+	case PPME_SOCKET_SHUTDOWN_X:
+	case PPME_SYSCALL_FCHDIR_X:
+	case PPME_SYSCALL_LSEEK_X:
+	case PPME_SYSCALL_LLSEEK_X:
+	case PPME_SYSCALL_IOCTL_3_X:
+	case PPME_SYSCALL_FSTAT_X:
+	case PPME_SYSCALL_CLOSE_X:
+	case PPME_SYSCALL_GETDENTS_X:
+	case PPME_SYSCALL_GETDENTS64_X:
+	case PPME_SYSCALL_FLOCK_X:
+	case PPME_SYSCALL_COPY_FILE_RANGE_X:
+	case PPME_SYSCALL_FCNTL_X:
+	case PPME_SYSCALL_DUP_1_X:
+	case PPME_SYSCALL_DUP2_X:
+	case PPME_SYSCALL_DUP3_X:
+	case PPME_SYSCALL_NEWFSTATAT_X:
+	case PPME_SYSCALL_FCHOWNAT_X:
+	case PPME_SYSCALL_FCHMODAT_X:
+	case PPME_SYSCALL_MKDIRAT_X:
+	case PPME_SYSCALL_UNLINKAT_2_X:
+	case PPME_SYSCALL_MKNODAT_X:
+	case PPME_SOCKET_SENDMMSG_X:
+	case PPME_SOCKET_RECVMMSG_X:
+	case PPME_SYSCALL_IO_URING_REGISTER_X:
+	case PPME_SYSCALL_IO_URING_ENTER_X:
+	case PPME_SOCKET_SETSOCKOPT_X:
+	case PPME_SOCKET_GETSOCKOPT_X:
+	case PPME_SYSCALL_FSCONFIG_X:
+	case PPME_SYSCALL_FINIT_MODULE_X:
+	case PPME_SYSCALL_FCHMOD_X:
+	case PPME_SYSCALL_FCHOWN_X:
 		location = 1;
 		break;
 	case PPME_SYSCALL_READ_X:
 	case PPME_SYSCALL_PREAD_X:
 	case PPME_SOCKET_BIND_X:
+	case PPME_SYSCALL_WRITE_X:
+	case PPME_SYSCALL_PWRITE_X:
+	case PPME_SOCKET_RECV_X:
+	case PPME_SOCKET_SEND_X:
+	case PPME_SOCKET_SENDTO_X:
+	case PPME_SOCKET_SENDMSG_X:
+	case PPME_SYSCALL_SENDFILE_X:
+	case PPME_SYSCALL_SPLICE_X:
+	case PPME_SYSCALL_WRITEV_X:
+	case PPME_SYSCALL_PWRITEV_X:
+	case PPME_SOCKET_CONNECT_X:
+	case PPME_SYSCALL_SYMLINKAT_X:
 		location = 2;
+		break;
+	case PPME_SOCKET_RECVFROM_X:
+	case PPME_SYSCALL_READV_X:
+	case PPME_SYSCALL_PREADV_X:
+		location = 3;
+		break;
+	case PPME_SOCKET_RECVMSG_X:
+		location = 5;
+		break;
+	case PPME_SYSCALL_MMAP_X:
+	case PPME_SYSCALL_MMAP2_X:
+		location = 8;
 		break;
 	default:
 		break;

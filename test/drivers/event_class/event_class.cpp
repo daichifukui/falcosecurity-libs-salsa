@@ -136,10 +136,10 @@ event_test::event_test(int syscall_id, int event_direction): m_sc_set(PPM_SC_MAX
 		m_event_type = g_syscall_table[syscall_id].enter_event_type;
 	} else {
 		m_event_type = g_syscall_table[syscall_id].exit_event_type;
-		/* We need this patch to set the right event, the syscall table will
-		 * always return `PPME_GENERIC_E`.
+		/* If the syscall is generic, the exit event type would be `0`, but we want to associate the
+		 * syscall to `PPME_GENERIC_X`, so we patch it on the fly.
 		 */
-		if(m_event_type == PPME_GENERIC_E) {
+		if(m_event_type == 0) {
 			m_event_type = PPME_GENERIC_X;
 		}
 	}
@@ -287,16 +287,17 @@ void event_test::client_reuse_address_port(int32_t socketfd) {
 	                             sizeof(option_value)),
 	                     NOT_EQUAL,
 	                     -1);
-	assert_syscall_state(SYSCALL_SUCCESS,
-	                     "setsockopt (client port)",
-	                     syscall(__NR_setsockopt,
-	                             socketfd,
-	                             SOL_SOCKET,
-	                             SO_REUSEPORT,
-	                             &option_value,
-	                             sizeof(option_value)),
-	                     NOT_EQUAL,
-	                     -1);
+
+	// Commit https://git.kernel.org/pub/scm/linux/kernel/git/netdev/net.git/commit/?id=5b0af621c3f6
+	// restricts SO_REUSEPORT socket option to inet sockets: this means that the following call is
+	// going to fail on unix sockets, and we have no way to prevent it. For this reason, simply
+	// ignore its return value and hope any subsequent call to bind is going to succeed.
+	syscall(__NR_setsockopt,
+	        socketfd,
+	        SOL_SOCKET,
+	        SO_REUSEPORT,
+	        &option_value,
+	        sizeof(option_value));
 }
 
 void event_test::server_reuse_address_port(int32_t socketfd) {
@@ -312,16 +313,17 @@ void event_test::server_reuse_address_port(int32_t socketfd) {
 	                             sizeof(option_value)),
 	                     NOT_EQUAL,
 	                     -1);
-	assert_syscall_state(SYSCALL_SUCCESS,
-	                     "setsockopt (server port)",
-	                     syscall(__NR_setsockopt,
-	                             socketfd,
-	                             SOL_SOCKET,
-	                             SO_REUSEPORT,
-	                             &option_value,
-	                             sizeof(option_value)),
-	                     NOT_EQUAL,
-	                     -1);
+
+	// Commit https://git.kernel.org/pub/scm/linux/kernel/git/netdev/net.git/commit/?id=5b0af621c3f6
+	// restricts SO_REUSEPORT socket option to inet sockets: this means that the following call is
+	// going to fail on unix sockets, and we have no way to prevent it. For this reason, simply
+	// ignore its return value and hope any subsequent call to bind is going to succeed.
+	syscall(__NR_setsockopt,
+	        socketfd,
+	        SOL_SOCKET,
+	        SO_REUSEPORT,
+	        &option_value,
+	        sizeof(option_value));
 }
 
 void event_test::client_fill_sockaddr_in(sockaddr_in* sockaddr,
@@ -447,7 +449,9 @@ void event_test::connect_ipv4_client_to_server(int32_t* client_socket,
 	                     -1);
 }
 
-void event_test::client_to_server(send_data send_d,
+void event_test::client_to_server(int32_t* client_fd,
+                                  int32_t* server_fd,
+                                  send_data send_d,
                                   recv_data receive_d,
                                   network_config net_config) {
 	int32_t client_socket_fd = 0;
@@ -626,6 +630,10 @@ void event_test::client_to_server(send_data send_d,
 		syscall(__NR_shutdown, client_socket_fd, 2);
 		syscall(__NR_close, server_socket_fd);
 		syscall(__NR_close, client_socket_fd);
+
+		// Return file descriptors to the caller.
+		*client_fd = client_socket_fd;
+		*server_fd = server_socket_fd;
 		return;
 	}
 
@@ -758,13 +766,21 @@ void event_test::client_to_server(send_data send_d,
 	syscall(__NR_shutdown, client_socket_fd, 2);
 	syscall(__NR_close, server_socket_fd);
 	syscall(__NR_close, client_socket_fd);
+
+	// Return file descriptors to the caller.
+	*client_fd = client_socket_fd;
+	*server_fd = receive_socket_fd;
 }
 
-void event_test::client_to_server_ipv4_tcp(send_data send_d,
+void event_test::client_to_server_ipv4_tcp(int32_t* client_socket_fd,
+                                           int32_t* server_accepted_conn_socket_fd,
+                                           send_data send_d,
                                            recv_data receive_d,
                                            int32_t client_port,
                                            int32_t server_port) {
-	this->client_to_server(send_d,
+	this->client_to_server(client_socket_fd,
+	                       server_accepted_conn_socket_fd,
+	                       send_d,
 	                       receive_d,
 	                       network_config{.proto_L3 = protocol_L3::IPv4,
 	                                      .proto_L4 = protocol_L4::TCP,
@@ -772,11 +788,15 @@ void event_test::client_to_server_ipv4_tcp(send_data send_d,
 	                                      .server_port = server_port});
 }
 
-void event_test::client_to_server_ipv4_udp(send_data send_d,
+void event_test::client_to_server_ipv4_udp(int32_t* client_socket_fd,
+                                           int32_t* server_socket_fd,
+                                           send_data send_d,
                                            recv_data receive_d,
                                            int32_t client_port,
                                            int32_t server_port) {
-	this->client_to_server(send_d,
+	this->client_to_server(client_socket_fd,
+	                       server_socket_fd,
+	                       send_d,
 	                       receive_d,
 	                       network_config{.proto_L3 = protocol_L3::IPv4,
 	                                      .proto_L4 = protocol_L4::UDP,
@@ -784,11 +804,15 @@ void event_test::client_to_server_ipv4_udp(send_data send_d,
 	                                      .server_port = server_port});
 }
 
-void event_test::client_to_server_ipv6_tcp(send_data send_d,
+void event_test::client_to_server_ipv6_tcp(int32_t* client_socket_fd,
+                                           int32_t* server_accepted_conn_socket_fd,
+                                           send_data send_d,
                                            recv_data receive_d,
                                            int32_t client_port,
                                            int32_t server_port) {
-	this->client_to_server(send_d,
+	this->client_to_server(client_socket_fd,
+	                       server_accepted_conn_socket_fd,
+	                       send_d,
 	                       receive_d,
 	                       network_config{.proto_L3 = protocol_L3::IPv6,
 	                                      .proto_L4 = protocol_L4::TCP,
@@ -796,11 +820,15 @@ void event_test::client_to_server_ipv6_tcp(send_data send_d,
 	                                      .server_port = server_port});
 }
 
-void event_test::client_to_server_ipv6_udp(send_data send_d,
+void event_test::client_to_server_ipv6_udp(int32_t* client_socket_fd,
+                                           int32_t* server_socket_fd,
+                                           send_data send_d,
                                            recv_data receive_d,
                                            int32_t client_port,
                                            int32_t server_port) {
-	this->client_to_server(send_d,
+	this->client_to_server(client_socket_fd,
+	                       server_socket_fd,
+	                       send_d,
 	                       receive_d,
 	                       network_config{.proto_L3 = protocol_L3::IPv6,
 	                                      .proto_L4 = protocol_L4::UDP,
@@ -953,10 +981,10 @@ void event_test::connect_ipv6_udp_client_to_server(int32_t* client_socket,
 	                     -1);
 }
 
-void event_test::connect_unix_client_to_server(int32_t* client_socket,
-                                               sockaddr_un* client_sockaddr,
-                                               int32_t* server_socket,
-                                               sockaddr_un* server_sockaddr) {
+void event_test::connect_unix_tcp_client_to_server(int32_t* client_socket,
+                                                   sockaddr_un* client_sockaddr,
+                                                   int32_t* server_socket,
+                                                   sockaddr_un* server_sockaddr) {
 	/* Create the server socket. */
 	*server_socket = syscall(__NR_socket, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
 	assert_syscall_state(SYSCALL_SUCCESS, "socket (server)", *server_socket, NOT_EQUAL, -1);
@@ -1102,6 +1130,31 @@ void event_test::assert_charbuf_param(int param_num, const char* param) {
 	/* The following assertion compares two C strings, not std::string */
 	ASSERT_STREQ(m_event_params[m_current_param].valptr, param)
 	        << VALUE_NOT_CORRECT << m_current_param << std::endl;
+}
+
+void event_test::assert_charbuf_param_any_of(const int param_num,
+                                             const std::vector<const char*>& candidates) {
+	assert_param_boundaries(param_num);
+	ASSERT_GT(candidates.size(), 0);
+	const auto& [param_value, param_size] = m_event_params[m_current_param];
+	for(const auto& candidate : candidates) {
+		// 'strlen()' does not include the terminating null byte while drivers adds it.
+		if(const auto candidate_size = strlen(candidate) + 1; param_size != candidate_size) {
+			continue;
+		}
+		if(!strncmp(param_value, candidate, param_size)) {
+			return;
+		}
+	}
+
+	// The parameter didn't match any of the provided candidates. Fail with a useful error message.
+	std::ostringstream oss;
+	oss << VALUE_NOT_CORRECT << m_current_param << ", value = \"" << param_value
+	    << "\". It must be equal to any of the provided candidates:\n";
+	for(const auto& value : candidates) {
+		oss << "- \"" << std::string{value} << "\"\n";
+	}
+	FAIL() << oss.str();
 }
 
 void event_test::assert_charbuf_array_param(int param_num, const char** param) {
@@ -1440,7 +1493,8 @@ void event_test::assert_param_len_ge(uint16_t expected_size) {
 
 void event_test::assert_address_family(uint8_t desired_family, int starting_index) {
 	uint8_t family = (uint8_t)(m_event_params[m_current_param].valptr[starting_index]);
-	ASSERT_EQ(family, desired_family) << VALUE_NOT_CORRECT << m_current_param << std::endl;
+	ASSERT_EQ(family, desired_family)
+	        << VALUE_NOT_CORRECT << m_current_param << " (address family)" << std::endl;
 }
 
 void event_test::assert_ipv4_string(const char* desired_ipv4, int starting_index, direction dir) {
@@ -1467,10 +1521,10 @@ void event_test::assert_port_string(const char* desired_port, int starting_index
 
 	if(dir == DEST) {
 		ASSERT_STREQ(port_string.c_str(), desired_port)
-		        << VALUE_NOT_CORRECT << m_current_param << "(dest port)" << std::endl;
+		        << VALUE_NOT_CORRECT << m_current_param << " (dest port)" << std::endl;
 	} else {
 		ASSERT_STREQ(port_string.c_str(), desired_port)
-		        << VALUE_NOT_CORRECT << m_current_param << "(source port)" << std::endl;
+		        << VALUE_NOT_CORRECT << m_current_param << " (source port)" << std::endl;
 	}
 }
 

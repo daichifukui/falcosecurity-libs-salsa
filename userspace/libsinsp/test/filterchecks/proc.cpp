@@ -30,7 +30,7 @@ TEST_F(sinsp_with_test_input, PROC_FILTER_nthreads) {
 	ASSERT_EQ(get_field_as_string(evt, "proc.nthreads"), "2");
 
 	/* we remove the thread group info from the thread so we should obtain a count equal to 0 */
-	auto p2_t2_tinfo = m_inspector.get_thread_ref(p2_t2_tid, false).get();
+	auto p2_t2_tinfo = m_inspector.m_thread_manager->find_thread(p2_t2_tid, true).get();
 	ASSERT_TRUE(p2_t2_tinfo);
 	p2_t2_tinfo->m_tginfo.reset();
 
@@ -55,7 +55,7 @@ TEST_F(sinsp_with_test_input, PROC_FILTER_nchilds) {
 	ASSERT_EQ(get_field_as_string(evt, "proc.nchilds"), "1");
 
 	/* we remove the thread group info from the thread so we should obtain a count equal to 0 */
-	auto p2_t2_tinfo = m_inspector.get_thread_ref(p2_t2_tid, false).get();
+	auto p2_t2_tinfo = m_inspector.m_thread_manager->find_thread(p2_t2_tid, true).get();
 	ASSERT_TRUE(p2_t2_tinfo);
 	p2_t2_tinfo->m_tginfo.reset();
 
@@ -168,10 +168,12 @@ TEST_F(sinsp_with_test_input, PROC_FILTER_aname) {
 TEST_F(sinsp_with_test_input, PROC_FILTER_pgid_family) {
 	DEFAULT_TREE
 
-	auto p3_t1_tinfo = m_inspector.get_thread_ref(p3_t1_tid, false).get();
+	const auto& thread_manager = m_inspector.m_thread_manager;
+
+	auto p3_t1_tinfo = thread_manager->find_thread(p3_t1_tid, true).get();
 	ASSERT_TRUE(p3_t1_tinfo);
 
-	auto p1_t1_tinfo = m_inspector.get_thread_ref(p1_t1_tid, false).get();
+	auto p1_t1_tinfo = thread_manager->find_thread(p1_t1_tid, true).get();
 	ASSERT_TRUE(p1_t1_tinfo);
 
 	//
@@ -213,7 +215,7 @@ TEST_F(sinsp_with_test_input, PROC_FILTER_pgid_family) {
 	// Missing process group find ancestor
 	//
 
-	auto p2_t1_tinfo = m_inspector.get_thread_ref(p2_t1_tid, false).get();
+	auto p2_t1_tinfo = m_inspector.m_thread_manager->find_thread(p2_t1_tid, true).get();
 	ASSERT_TRUE(p2_t1_tinfo);
 
 	int64_t random_pgid = 100000;
@@ -237,41 +239,28 @@ TEST_F(sinsp_with_test_input, PROC_FILTER_stdin_stdout_stderr) {
 	sinsp_evt* evt = NULL;
 	int64_t stdin_fd = 0, stdout_fd = 1, stderr_fd = 2;
 
-	generate_socket_events();
+	generate_socket_exit_event();
 
 	sockaddr_in client =
 	        test_utils::fill_sockaddr_in(DEFAULT_CLIENT_PORT, DEFAULT_IPV4_CLIENT_STRING);
-
 	sockaddr_in server =
 	        test_utils::fill_sockaddr_in(DEFAULT_SERVER_PORT, DEFAULT_IPV4_SERVER_STRING);
-
+	std::vector<uint8_t> socktuple =
+	        test_utils::pack_socktuple(reinterpret_cast<sockaddr*>(&client),
+	                                   reinterpret_cast<sockaddr*>(&server));
 	std::vector<uint8_t> server_sockaddr =
 	        test_utils::pack_sockaddr(reinterpret_cast<sockaddr*>(&server));
 	evt = add_event_advance_ts(
 	        increasing_ts(),
 	        1,
-	        PPME_SOCKET_CONNECT_E,
-	        2,
+	        PPME_SOCKET_CONNECT_X,
+	        4,
+	        (int64_t)0,
+	        scap_const_sized_buffer{socktuple.data(), socktuple.size()},
 	        sinsp_test_input::socket_params::default_fd,
 	        scap_const_sized_buffer{server_sockaddr.data(), server_sockaddr.size()});
 
-	std::vector<uint8_t> socktuple =
-	        test_utils::pack_socktuple(reinterpret_cast<sockaddr*>(&client),
-	                                   reinterpret_cast<sockaddr*>(&server));
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
-	                           PPME_SOCKET_CONNECT_X,
-	                           3,
-	                           (int64_t)0,
-	                           scap_const_sized_buffer{socktuple.data(), socktuple.size()},
-	                           sinsp_test_input::socket_params::default_fd);
-
 	// The socket is duped to stdin, stdout, stderr
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
-	                           PPME_SYSCALL_DUP2_E,
-	                           1,
-	                           sinsp_test_input::socket_params::default_fd);
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
 	                           PPME_SYSCALL_DUP2_X,
@@ -281,21 +270,11 @@ TEST_F(sinsp_with_test_input, PROC_FILTER_stdin_stdout_stderr) {
 	                           stdin_fd);
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
-	                           PPME_SYSCALL_DUP2_E,
-	                           1,
-	                           sinsp_test_input::socket_params::default_fd);
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
 	                           PPME_SYSCALL_DUP2_X,
 	                           3,
 	                           stdout_fd,
 	                           sinsp_test_input::socket_params::default_fd,
 	                           stdout_fd);
-	evt = add_event_advance_ts(increasing_ts(),
-	                           1,
-	                           PPME_SYSCALL_DUP2_E,
-	                           1,
-	                           sinsp_test_input::socket_params::default_fd);
 	evt = add_event_advance_ts(increasing_ts(),
 	                           1,
 	                           PPME_SYSCALL_DUP2_X,

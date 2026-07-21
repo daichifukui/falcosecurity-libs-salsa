@@ -12,7 +12,7 @@
 #define MAX_ITERATIONS 300
 
 /* Number of events we want to assert */
-#define EVENTS_TO_ASSERT 32
+#define EVENTS_TO_ASSERT 18
 
 void check_event_is_not_overwritten(scap_t *h) {
 	/* Start the capture */
@@ -63,11 +63,11 @@ void check_event_is_not_overwritten(scap_t *h) {
 	iterations = 0;
 
 	/* We save some event info to check if they are still valid after some new events */
-	uint64_t prev_ts = evt->ts;
-	uint64_t prev_tid = evt->tid;
-	uint32_t prev_len = evt->len;
-	uint16_t prev_type = evt->type;
-	uint32_t prev_nparams = evt->nparams;
+	uint64_t prev_ts = scap_event_get_ts(evt);
+	uint64_t prev_tid = scap_event_get_tid(evt);
+	uint32_t prev_len = scap_event_getlen(evt);
+	uint16_t prev_type = scap_event_get_type(evt);
+	uint32_t prev_nparams = scap_event_get_nparams(evt);
 
 	/* Start again the capture */
 	ASSERT_EQ(scap_start_capture(h), SCAP_SUCCESS)
@@ -86,11 +86,11 @@ void check_event_is_not_overwritten(scap_t *h) {
 	}
 
 	/* We check if the previously collected event is still valid */
-	ASSERT_EQ(prev_ts, evt->ts) << "different timestamp" << std::endl;
-	ASSERT_EQ(prev_tid, evt->tid) << "different thread id" << std::endl;
-	ASSERT_EQ(prev_len, evt->len) << "different event len" << std::endl;
-	ASSERT_EQ(prev_type, evt->type) << "different event type" << std::endl;
-	ASSERT_EQ(prev_nparams, evt->nparams) << "different num params" << std::endl;
+	ASSERT_EQ(prev_ts, scap_event_get_ts(evt)) << "different timestamp" << std::endl;
+	ASSERT_EQ(prev_tid, scap_event_get_tid(evt)) << "different thread id" << std::endl;
+	ASSERT_EQ(prev_len, scap_event_getlen(evt)) << "different event len" << std::endl;
+	ASSERT_EQ(prev_type, scap_event_get_type(evt)) << "different event type" << std::endl;
+	ASSERT_EQ(prev_nparams, scap_event_get_nparams(evt)) << "different num params" << std::endl;
 }
 
 #if defined(__NR_close) && defined(__NR_openat) && defined(__NR_listen) &&           \
@@ -101,69 +101,75 @@ void check_event_is_not_overwritten(scap_t *h) {
         defined(__NR_socketpair)
 
 void check_event_order(scap_t *h) {
-	uint32_t events_to_assert[EVENTS_TO_ASSERT] = {
-	        PPME_SYSCALL_CLOSE_E,     PPME_SYSCALL_CLOSE_X,     PPME_SYSCALL_OPENAT_2_E,
-	        PPME_SYSCALL_OPENAT_2_X,  PPME_SOCKET_LISTEN_E,     PPME_SOCKET_LISTEN_X,
-	        PPME_SOCKET_ACCEPT4_6_E,  PPME_SOCKET_ACCEPT4_6_X,  PPME_SYSCALL_GETEGID_E,
-	        PPME_SYSCALL_GETEGID_X,   PPME_SYSCALL_GETGID_E,    PPME_SYSCALL_GETGID_X,
-	        PPME_SYSCALL_GETEUID_E,   PPME_SYSCALL_GETEUID_X,   PPME_SYSCALL_GETUID_E,
-	        PPME_SYSCALL_GETUID_X,    PPME_SOCKET_BIND_E,       PPME_SOCKET_BIND_X,
-	        PPME_SOCKET_CONNECT_E,    PPME_SOCKET_CONNECT_X,    PPME_SOCKET_SENDTO_E,
-	        PPME_SOCKET_SENDTO_X,     PPME_SOCKET_GETSOCKOPT_E, PPME_SOCKET_GETSOCKOPT_X,
-	        PPME_SOCKET_RECVMSG_E,    PPME_SOCKET_RECVMSG_X,    PPME_SOCKET_RECVFROM_E,
-	        PPME_SOCKET_RECVFROM_X,   PPME_SOCKET_SOCKET_E,     PPME_SOCKET_SOCKET_X,
-	        PPME_SOCKET_SOCKETPAIR_E, PPME_SOCKET_SOCKETPAIR_X};
+	uint32_t events_to_assert[EVENTS_TO_ASSERT] = {PPME_SYSCALL_CLOSE_X,
+	                                               PPME_SYSCALL_OPENAT_2_E,
+	                                               PPME_SYSCALL_OPENAT_2_X,
+	                                               PPME_SOCKET_LISTEN_X,
+	                                               PPME_SOCKET_ACCEPT4_6_X,
+	                                               PPME_SYSCALL_GETEGID_X,
+	                                               PPME_SYSCALL_GETGID_X,
+	                                               PPME_SYSCALL_GETEUID_X,
+	                                               PPME_SYSCALL_GETUID_X,
+	                                               PPME_SOCKET_BIND_X,
+	                                               PPME_SOCKET_CONNECT_E,
+	                                               PPME_SOCKET_CONNECT_X,
+	                                               PPME_SOCKET_SENDTO_X,
+	                                               PPME_SOCKET_GETSOCKOPT_X,
+	                                               PPME_SOCKET_RECVMSG_X,
+	                                               PPME_SOCKET_RECVFROM_X,
+	                                               PPME_SOCKET_SOCKET_X,
+	                                               PPME_SOCKET_SOCKETPAIR_X};
 
 	/* Start the capture */
 	ASSERT_EQ(scap_start_capture(h), SCAP_SUCCESS)
 	        << "unable to start the capture: " << scap_getlasterr(h) << std::endl;
 
-	/* 1. Generate a `close` event pair */
+	/* 1. Generate a `close` exit event. */
 	syscall(__NR_close, -1);
 
 	/* 2. Generate an `openat` event pair */
 	syscall(__NR_openat, 0, "/**mock_path**/", 0, 0);
 
-	/* 3. Generate a `listen` event pair */
+	/* 3. Generate a `listen` exit event. */
 	syscall(__NR_listen, -1, -1);
 
-	/* 4. Generate an `accept4` event pair */
+	/* 4. Generate an `accept4` exit event. */
 	syscall(__NR_accept4, -1, NULL, NULL, 0);
 
-	/* 5. Generate a `getegid` event pair */
+	/* 5. Generate a `getegid` exit event. */
 	syscall(__NR_getegid);
 
-	/* 6. Generate a `getgid` event pair */
+	/* 6. Generate a `getgid` exit event. */
 	syscall(__NR_getgid);
 
-	/* 7. Generate a `geteuid` event pair */
+	/* 7. Generate a `geteuid` exit event. */
 	syscall(__NR_geteuid);
 
-	/* 8. Generate a `getuid` event pair */
+	/* 8. Generate a `getuid` exit event. */
 	syscall(__NR_getuid);
 
-	/* 9. Generate a `bind` event pair */
+	/* 9. Generate a `bind` exit event. */
 	syscall(__NR_bind, -1, NULL, 0);
 
 	/* 10. Generate a `connect` event pair */
 	syscall(__NR_connect, -1, NULL, 0);
 
-	/* 11. Generate a `sendto` event pair */
+	/* 11. Generate a `sendto` exit event. */
 	syscall(__NR_sendto, -1, NULL, 0, 0, NULL, 0);
 
-	/* 12. Generate a `getsockopt` event pair */
+	/* 12. Generate a `getsockopt` exit event. */
 	syscall(__NR_getsockopt, -1, 0, 0, NULL, NULL);
 
-	/* 13. Generate a `recvmsg` event pair */
+	/* 13. Generate a `recvmsg` exit event. */
 	syscall(__NR_recvmsg, -1, NULL, 0);
 
-	/* 14. Generate a `recvmsg` event pair */
+	/* 14. Generate a `recvmsg` exit event. */
 	syscall(__NR_recvfrom, -1, NULL, 0, 0, NULL, 0);
 
-	/* 15. Generate a `socket` event pair */
+	/* 15. Generate a `socket` exit event. */
 	syscall(__NR_socket, 0, 0, 0);
 
-	/* 16. Generate a `socketpair` event pair */
+	/* 16. Generate a `socketpair` exit event. */
 	syscall(__NR_socketpair, 0, 0, 0, 0);
 
 	/* Stop the capture */
@@ -183,7 +189,8 @@ void check_event_order(scap_t *h) {
 			ret = scap_next(h, &evt, &buffer_id, &flags);
 			if(ret == SCAP_SUCCESS) {
 				timeouts = 0;
-				if(evt->tid == actual_pid && evt->type == events_to_assert[i]) {
+				if(scap_event_get_tid(evt) == actual_pid &&
+				   scap_event_get_type(evt) == events_to_assert[i]) {
 					/* We found our event */
 					break;
 				}

@@ -1,7 +1,9 @@
 
+
 #include <libsinsp/sinsp.h>
 #include <iostream>
 #include <csignal>
+#include <cinttypes>
 
 static bool g_interrupted = false;
 
@@ -37,8 +39,8 @@ std::string thread_info_to_string(sinsp_threadinfo* tinfo) {
 	return out.str();
 }
 
-void display_thread_lineage(sinsp_threadinfo* tinfo) {
-	sinsp_threadinfo::visitor_func_t scap_file_visitor = [](sinsp_threadinfo* pt) {
+void display_thread_lineage(sinsp_thread_manager& thread_manager, sinsp_threadinfo* tinfo) {
+	sinsp_thread_manager::visitor_func_t scap_file_visitor = [](sinsp_threadinfo* pt) {
 		if(pt == nullptr) {
 			printf("X - Null thread info detected\n");
 		}
@@ -53,7 +55,7 @@ void display_thread_lineage(sinsp_threadinfo* tinfo) {
 		return true;
 	};
 
-	printf("📜 Task Lineage for tid: %ld\n", tinfo->m_tid);
+	printf("📜 Task Lineage for tid: %" PRId64 "\n", tinfo->m_tid);
 	printf("⬇️ %s\n", thread_info_to_string(tinfo).c_str());
 
 	/* If the thread is invalid it has no parent */
@@ -62,7 +64,7 @@ void display_thread_lineage(sinsp_threadinfo* tinfo) {
 		return;
 	}
 
-	tinfo->traverse_parent_state(scap_file_visitor);
+	thread_manager.traverse_parent_state(*tinfo, scap_file_visitor);
 }
 
 int main(int argc, char** argv) {
@@ -117,53 +119,39 @@ int main(int argc, char** argv) {
 		// Print all interesting events
 		uint16_t evt_type = ev->get_type();
 		switch(evt_type) {
-		case PPME_SYSCALL_CLONE_11_X:
-		case PPME_SYSCALL_CLONE_16_X:
-		case PPME_SYSCALL_CLONE_17_X:
 		case PPME_SYSCALL_CLONE_20_X:
-		case PPME_SYSCALL_FORK_X:
-		case PPME_SYSCALL_FORK_17_X:
 		case PPME_SYSCALL_FORK_20_X:
-		case PPME_SYSCALL_VFORK_X:
-		case PPME_SYSCALL_VFORK_17_X:
 		case PPME_SYSCALL_VFORK_20_X:
 		case PPME_SYSCALL_CLONE3_X: {
 			int64_t child_tid = ev->get_syscall_return_value();
 			if(child_tid == 0) {
-				printf("🧵 CLONE CHILD EXIT: evt_num(%ld)\n", ev->get_num());
+				printf("🧵 CLONE CHILD EXIT: evt_num(%" PRIu64 ")\n", ev->get_num());
 			} else {
-				printf("🧵 CLONE CALLER EXIT for child (%ld): evt_num(%ld)\n",
+				printf("🧵 CLONE CALLER EXIT for child (%" PRId64 "): evt_num(%" PRIu64 ")\n",
 				       child_tid,
 				       ev->get_num());
 			}
-			display_thread_lineage(tinfo);
+			display_thread_lineage(*inspector.m_thread_manager, tinfo);
 		} break;
 
-		case PPME_SYSCALL_EXECVE_8_X:
-		case PPME_SYSCALL_EXECVE_13_X:
-		case PPME_SYSCALL_EXECVE_14_X:
-		case PPME_SYSCALL_EXECVE_15_X:
-		case PPME_SYSCALL_EXECVE_16_X:
-		case PPME_SYSCALL_EXECVE_17_X:
-		case PPME_SYSCALL_EXECVE_18_X:
 		case PPME_SYSCALL_EXECVE_19_X:
 		case PPME_SYSCALL_EXECVEAT_X:
-			printf("🟢 EXECVE EXIT: evt_num(%ld)\n", ev->get_num());
-			display_thread_lineage(tinfo);
+			printf("🟢 EXECVE EXIT: evt_num(%" PRIu64 ")\n", ev->get_num());
+			display_thread_lineage(*inspector.m_thread_manager, tinfo);
 			break;
 
-		case PPME_PROCEXIT_E:
 		case PPME_PROCEXIT_1_E:
-			printf("💥 THREAD EXIT: evt_num(%ld)\n", ev->get_num());
+			printf("💥 THREAD EXIT: evt_num(%" PRIu64 ")\n", ev->get_num());
 			for(const auto& child : tinfo->m_children) {
 				if(!child.expired()) {
 					auto child_shr = child.lock().get();
-					printf("- move child, tid: %ld, ptid: %ld (dead) to a new reaper.\n",
+					printf("- move child, tid: %" PRId64 ", ptid: %" PRId64
+					       " (dead) to a new reaper.\n",
 					       child_shr->m_tid,
 					       child_shr->m_ptid);
 				}
 			}
-			display_thread_lineage(tinfo);
+			display_thread_lineage(*inspector.m_thread_manager, tinfo);
 			break;
 
 		default:
@@ -183,7 +171,7 @@ int main(int argc, char** argv) {
 
 	// Print lineage for all threads in the table
 	inspector.m_thread_manager->get_threads()->loop([&](sinsp_threadinfo& tinfo) {
-		display_thread_lineage(&tinfo);
+		display_thread_lineage(*inspector.m_thread_manager, &tinfo);
 		return true;
 	});
 

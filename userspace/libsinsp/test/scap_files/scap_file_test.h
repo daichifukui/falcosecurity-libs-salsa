@@ -35,24 +35,39 @@ protected:
 		m_inspector->open_savefile(path);
 	}
 
-	void assert_num_event_type(ppm_event_code event_type, uint64_t expected_count) {
+	void assert_num_event_types(
+	        const std::vector<std::pair<ppm_event_code, uint64_t>>& events_expected_counts) const {
+		// Initialize the actual counters for all the expected event types to 0.
+		std::unordered_map<uint16_t, uint64_t> events_actual_counts;
+		events_actual_counts.reserve(events_expected_counts.size());
+		for(auto& [event_type, _] : events_expected_counts) {
+			events_actual_counts[event_type] = 0;
+		}
+
 		sinsp_evt* evt = nullptr;
 		int ret = SCAP_SUCCESS;
-		uint64_t count = 0;
-		while(1) {
+		while(true) {
 			ret = m_inspector->next(&evt);
 			if(ret == SCAP_EOF) {
 				break;
+			}
+			if(ret == SCAP_FILTERED_EVENT) {
+				continue;
 			}
 			if(ret != SCAP_SUCCESS) {
 				throw std::runtime_error("Error reading event. scap_code: " + std::to_string(ret) +
 				                         ", " + m_inspector->getlasterr());
 			}
-			if(evt->get_type() == event_type) {
-				count++;
+			auto event_type = evt->get_type();
+			if(auto it = events_actual_counts.find(event_type); it != events_actual_counts.end()) {
+				it->second++;
 			}
 		}
-		ASSERT_EQ(count, expected_count);
+
+		for(auto& [event_type, expected_count] : events_expected_counts) {
+			ASSERT_EQ(events_actual_counts[event_type], expected_count)
+			        << "Mismatching number of events for event type " << event_type;
+		}
 	}
 
 	void assert_no_event_type(ppm_event_code event_type) {
@@ -62,6 +77,9 @@ protected:
 			ret = m_inspector->next(&evt);
 			if(ret == SCAP_EOF) {
 				break;
+			}
+			if(ret == SCAP_FILTERED_EVENT) {
+				continue;
 			}
 			if(ret != SCAP_SUCCESS) {
 				throw std::runtime_error("Error reading event. scap_code: " + std::to_string(ret) +
@@ -81,7 +99,25 @@ protected:
 		char error[SCAP_LASTERR_SIZE] = {'\0'};
 		va_list args;
 		va_start(args, n);
-		scap_evt* evt = scap_create_event_v(error, ts, tid, event_type, n, args);
+		scap_evt* evt = scap_create_event_v(error, ts, tid, event_type, nullptr, n, args);
+		va_end(args);
+		if(evt == NULL) {
+			throw std::runtime_error("Error creating event: " + std::string(error));
+		}
+		return create_safe_scap_evt(evt);
+	}
+
+	safe_scap_evt_t create_safe_scap_event_with_empty_params(
+	        uint64_t ts,
+	        uint64_t tid,
+	        ppm_event_code event_type,
+	        scap_empty_params_set* empty_params_set,
+	        uint32_t n,
+	        ...) {
+		char error[SCAP_LASTERR_SIZE] = {'\0'};
+		va_list args;
+		va_start(args, n);
+		scap_evt* evt = scap_create_event_v(error, ts, tid, event_type, empty_params_set, n, args);
 		va_end(args);
 		if(evt == NULL) {
 			throw std::runtime_error("Error creating event: " + std::string(error));
@@ -97,6 +133,9 @@ protected:
 			ret = m_inspector->next(&evt);
 			if(ret == SCAP_EOF) {
 				break;
+			}
+			if(ret == SCAP_FILTERED_EVENT) {
+				continue;
 			}
 			if(ret != SCAP_SUCCESS) {
 				throw std::runtime_error("Error reading event. scap_code: " + std::to_string(ret) +
@@ -138,5 +177,20 @@ protected:
 		}
 	}
 
+	// Return an empty value for the type T.
+	template<typename T>
+	constexpr static T empty_value() {
+		return static_cast<T>(0);
+	}
+
 	std::unique_ptr<sinsp> m_inspector;
 };
+
+template<>
+constexpr scap_const_sized_buffer scap_file_test::empty_value() {
+	return {nullptr, 0};
+}
+template<>
+constexpr char* scap_file_test::empty_value() {
+	return nullptr;
+}

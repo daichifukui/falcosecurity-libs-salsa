@@ -61,6 +61,8 @@ limitations under the License.
 #include "pkg/sentry/seccheck/points/sentry.pb.h"
 #include "pkg/sentry/seccheck/points/container.pb.h"
 
+#include <libscap/strerror.h>
+
 namespace scap_gvisor {
 namespace parsers {
 
@@ -87,7 +89,7 @@ static void fill_context_data(scap_evt *evt, T &gvisor_evt, uint32_t id) {
 }
 
 static int32_t process_unhandled_syscall(uint64_t sysno, char *error_buf) {
-	snprintf(error_buf, SCAP_LASTERR_SIZE, "Unhandled syscall: %s", std::to_string(sysno).c_str());
+	scap_errprintf(error_buf, 0, "Unhandled syscall: %s", std::to_string(sysno).c_str());
 	return SCAP_NOT_SUPPORTED;
 }
 
@@ -145,27 +147,6 @@ static parse_result parse_container_start(uint32_t id,
 	uint64_t tid_field = generate_tid_field(1, id);
 	uint64_t tgid_field = generate_tid_field(1, id);
 
-	// encode clone entry
-	ret.status = scap_gvisor::fillers::fill_event_clone_20_e(event_buf, &event_size, scap_err);
-	if(ret.status == SCAP_FAILURE) {
-		ret.error = scap_err;
-		return ret;
-	}
-
-	ret.size += event_size;
-
-	if(ret.size <= scap_buf.size) {
-		scap_evt *evt = static_cast<scap_evt *>(event_buf.buf);
-		evt->ts = context_data.time_ns();
-		evt->tid = tid_field;
-		ret.scap_events.push_back(evt);
-		event_buf.buf = (char *)scap_buf.buf + ret.size;
-		event_buf.size = scap_buf.size - ret.size;
-	} else {
-		event_buf.buf = nullptr;
-		event_buf.size = 0;
-	}
-
 	// encode clone exit
 	ret.status = scap_gvisor::fillers::fill_event_clone_20_x(
 	        event_buf,
@@ -206,32 +187,6 @@ static parse_result parse_container_start(uint32_t id,
 		event_buf.size = 0;
 	}
 
-	// encode execve entry
-	ret.status = scap_gvisor::fillers::fill_event_execve_19_e(
-	        event_buf,
-	        &event_size,
-	        scap_err,
-	        gvisor_evt.args(0).c_str());  // TODO actual exe missing
-
-	if(ret.status == SCAP_FAILURE) {
-		ret.error = scap_err;
-		return ret;
-	}
-
-	ret.size += event_size;
-
-	if(ret.size <= scap_buf.size) {
-		scap_evt *evt = static_cast<scap_evt *>(event_buf.buf);
-		evt->ts = context_data.time_ns();
-		evt->tid = tid_field;
-		ret.scap_events.push_back(evt);
-		event_buf.buf = (char *)scap_buf.buf + ret.size;
-		event_buf.size = scap_buf.size - ret.size;
-	} else {
-		event_buf.buf = nullptr;
-		event_buf.size = 0;
-	}
-
 	// encode execve exit
 	ret.status = scap_gvisor::fillers::fill_event_execve_19_x(
 	        event_buf,
@@ -246,7 +201,9 @@ static parse_result parse_container_start(uint32_t id,
 	        comm.c_str(),
 	        scap_const_sized_buffer{cgroups.c_str(), cgroups.length() + 1},
 	        scap_const_sized_buffer{env.data(), env.size()},
-	        context_data.credentials().effective_uid());  // uid
+	        context_data.credentials().effective_uid(),  // uid
+	        context_data.credentials().effective_gid()   // gid
+	);
 
 	if(ret.status == SCAP_FAILURE) {
 		ret.error = scap_err;
@@ -334,7 +291,9 @@ static parse_result parse_execve(uint32_t id,
 			        comm.c_str(),                                            // comm
 			        scap_const_sized_buffer{cgroups.c_str(), cgroups.length() + 1},
 			        scap_const_sized_buffer{env.data(), env.size()},
-			        0);  // uid -- INVALID/not available in gVisor evt
+			        0,  // uid -- INVALID/not available in gVisor evt
+			        0   // gid -- INVALID/not available in gVisor evt
+			);
 			break;
 
 		case __NR_execveat:
@@ -351,7 +310,9 @@ static parse_result parse_execve(uint32_t id,
 			        comm.c_str(),                                            // comm
 			        scap_const_sized_buffer{cgroups.c_str(), cgroups.length() + 1},
 			        scap_const_sized_buffer{env.data(), env.size()},
-			        0);  // uid -- INVALID/not available in gVisor evt
+			        0,  // uid -- INVALID/not available in gVisor evt
+			        0   // gid -- INVALID/not available in gVisor evt
+			);
 			break;
 
 		default:
@@ -360,28 +321,7 @@ static parse_result parse_execve(uint32_t id,
 		}
 
 	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_execve:
-			ret.status = scap_gvisor::fillers::fill_event_execve_19_e(scap_buf,
-			                                                          &ret.size,
-			                                                          scap_err,
-			                                                          pathname.c_str());
-			break;
-
-		case __NR_execveat:
-			ret.status = scap_gvisor::fillers::fill_event_execveat_e(
-			        scap_buf,
-			        &ret.size,
-			        scap_err,
-			        gvisor_evt.fd(),
-			        pathname.c_str(),
-			        execveat_flags_to_scap(gvisor_evt.flags()));
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {
@@ -491,7 +431,8 @@ static parse_result parse_read(uint32_t id,
 			                                                      &ret.size,
 			                                                      scap_err,
 			                                                      gvisor_evt.exit().result(),
-			                                                      gvisor_evt.count());
+			                                                      gvisor_evt.count(),
+			                                                      gvisor_evt.fd());
 			break;
 
 		case __NR_preadv:
@@ -499,43 +440,7 @@ static parse_result parse_read(uint32_t id,
 			                                                       &ret.size,
 			                                                       scap_err,
 			                                                       gvisor_evt.exit().result(),
-			                                                       gvisor_evt.count());
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
-	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_read:
-			ret.status = scap_gvisor::fillers::fill_event_read_e(scap_buf,
-			                                                     &ret.size,
-			                                                     scap_err,
-			                                                     gvisor_evt.fd(),
-			                                                     gvisor_evt.count());
-			break;
-
-		case __NR_pread64:
-			ret.status = scap_gvisor::fillers::fill_event_pread_e(scap_buf,
-			                                                      &ret.size,
-			                                                      scap_err,
-			                                                      gvisor_evt.fd(),
-			                                                      gvisor_evt.count(),
-			                                                      gvisor_evt.offset());
-			break;
-
-		case __NR_readv:
-			ret.status = scap_gvisor::fillers::fill_event_readv_e(scap_buf,
-			                                                      &ret.size,
-			                                                      scap_err,
-			                                                      gvisor_evt.fd());
-			break;
-
-		case __NR_preadv:
-			ret.status = scap_gvisor::fillers::fill_event_preadv_e(scap_buf,
-			                                                       &ret.size,
-			                                                       scap_err,
+			                                                       gvisor_evt.count(),
 			                                                       gvisor_evt.fd(),
 			                                                       gvisor_evt.offset());
 			break;
@@ -544,6 +449,8 @@ static parse_result parse_read(uint32_t id,
 			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 			break;
 		}
+	} else {
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {
@@ -692,13 +599,14 @@ static parse_result parse_connect(uint32_t id,
 			return ret;
 		}
 
-		ret.status =
-		        scap_gvisor::fillers::fill_event_connect_x(scap_buf,
-		                                                   &ret.size,
-		                                                   scap_err,
-		                                                   gvisor_evt.exit().result(),
-		                                                   scap_const_sized_buffer{targetbuf, size},
-		                                                   gvisor_evt.fd());
+		ret.status = scap_gvisor::fillers::fill_event_connect_x(
+		        scap_buf,
+		        &ret.size,
+		        scap_err,
+		        gvisor_evt.exit().result(),
+		        scap_const_sized_buffer{targetbuf, size},
+		        gvisor_evt.fd(),
+		        scap_const_sized_buffer{targetbuf, size});
 	} else {
 		char targetbuf[socktuple_buffer_size];
 
@@ -742,25 +650,19 @@ static parse_result parse_socket(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_socket_x(
-		        scap_buf,
-		        &ret.size,
-		        scap_err,
-		        gvisor_evt.exit().result(),
-		        socket_family_to_scap(gvisor_evt.domain()),
-		        gvisor_evt.type(),
-		        gvisor_evt.protocol());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_socket_e(
-		        scap_buf,
-		        &ret.size,
-		        scap_err,
-		        socket_family_to_scap(gvisor_evt.domain()),
-		        gvisor_evt.type(),
-		        gvisor_evt.protocol());
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	ret.status =
+	        scap_gvisor::fillers::fill_event_socket_x(scap_buf,
+	                                                  &ret.size,
+	                                                  scap_err,
+	                                                  gvisor_evt.exit().result(),
+	                                                  socket_family_to_scap(gvisor_evt.domain()),
+	                                                  gvisor_evt.type(),
+	                                                  gvisor_evt.protocol());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -791,26 +693,7 @@ static parse_result parse_generic_syscall(uint32_t id,
 			ret.status = scap_gvisor::fillers::fill_event_mmap_x(scap_buf,
 			                                                     &ret.size,
 			                                                     scap_err,
-			                                                     gvisor_evt.exit().result());
-			break;
-
-		case __NR_munmap:
-			ret.status = scap_gvisor::fillers::fill_event_munmap_x(scap_buf,
-			                                                       &ret.size,
-			                                                       scap_err,
-			                                                       gvisor_evt.exit().result());
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
-	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_mmap:
-			ret.status = scap_gvisor::fillers::fill_event_mmap_e(scap_buf,
-			                                                     &ret.size,
-			                                                     scap_err,
+			                                                     gvisor_evt.exit().result(),
 			                                                     gvisor_evt.arg1(),
 			                                                     gvisor_evt.arg2(),
 			                                                     gvisor_evt.arg3(),
@@ -820,9 +703,10 @@ static parse_result parse_generic_syscall(uint32_t id,
 			break;
 
 		case __NR_munmap:
-			ret.status = scap_gvisor::fillers::fill_event_munmap_e(scap_buf,
+			ret.status = scap_gvisor::fillers::fill_event_munmap_x(scap_buf,
 			                                                       &ret.size,
 			                                                       scap_err,
+			                                                       gvisor_evt.exit().result(),
 			                                                       gvisor_evt.arg1(),
 			                                                       gvisor_evt.arg2());
 			break;
@@ -831,6 +715,8 @@ static parse_result parse_generic_syscall(uint32_t id,
 			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 			break;
 		}
+	} else {
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {
@@ -880,7 +766,8 @@ static parse_result parse_accept(uint32_t id,
 			        &ret.size,
 			        scap_err,
 			        gvisor_evt.fd(),
-			        scap_const_sized_buffer{targetbuf, size});
+			        scap_const_sized_buffer{targetbuf, size},
+			        gvisor_evt.flags());
 			break;
 
 		case __NR_accept:
@@ -897,22 +784,7 @@ static parse_result parse_accept(uint32_t id,
 			break;
 		}
 	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_accept4:
-			ret.status = scap_gvisor::fillers::fill_event_accept4_6_e(scap_buf,
-			                                                          &ret.size,
-			                                                          scap_err,
-			                                                          gvisor_evt.flags());
-			break;
-
-		case __NR_accept:
-			ret.status = scap_gvisor::fillers::fill_event_accept_5_e(scap_buf, &ret.size, scap_err);
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {
@@ -939,19 +811,15 @@ static parse_result parse_fcntl(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_fcntl_x(scap_buf,
-		                                                      &ret.size,
-		                                                      scap_err,
-		                                                      gvisor_evt.exit().result());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_fcntl_e(scap_buf,
-		                                                      &ret.size,
-		                                                      scap_err,
-		                                                      gvisor_evt.fd(),
-		                                                      fcntl_cmd_to_scap(gvisor_evt.cmd()));
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	ret.status = scap_gvisor::fillers::fill_event_fcntl_x(scap_buf,
+	                                                      &ret.size,
+	                                                      scap_err,
+	                                                      gvisor_evt.exit().result());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -978,35 +846,30 @@ static parse_result parse_bind(uint32_t id,
 
 	char targetbuf[socktuple_buffer_size];  // XXX maybe a smaller version for addr
 
-	if(gvisor_evt.has_exit()) {
-		if(gvisor_evt.address().size() == 0) {
-			ret.status = SCAP_FAILURE;
-			ret.error = "No address data received";
-			return ret;
-		}
-
-		sockaddr *addr = (sockaddr *)gvisor_evt.address().data();
-		size_t size = pack_sockaddr(addr, targetbuf);
-		if(size == 0) {
-			ret.status = SCAP_FAILURE;
-			ret.error = "Could not parse received address";
-			return ret;
-		}
-
-		ret.status =
-		        scap_gvisor::fillers::fill_event_bind_x(scap_buf,
-		                                                &ret.size,
-		                                                scap_err,
-		                                                gvisor_evt.exit().result(),
-		                                                scap_const_sized_buffer{targetbuf, size},
-		                                                gvisor_evt.fd());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_bind_e(scap_buf,
-		                                                     &ret.size,
-		                                                     scap_err,
-		                                                     gvisor_evt.fd());
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
+	}
+	if(gvisor_evt.address().size() == 0) {
+		ret.status = SCAP_FAILURE;
+		ret.error = "No address data received";
+		return ret;
 	}
 
+	sockaddr *addr = (sockaddr *)gvisor_evt.address().data();
+	size_t size = pack_sockaddr(addr, targetbuf);
+	if(size == 0) {
+		ret.status = SCAP_FAILURE;
+		ret.error = "Could not parse received address";
+		return ret;
+	}
+
+	ret.status = scap_gvisor::fillers::fill_event_bind_x(scap_buf,
+	                                                     &ret.size,
+	                                                     scap_err,
+	                                                     gvisor_evt.exit().result(),
+	                                                     scap_const_sized_buffer{targetbuf, size},
+	                                                     gvisor_evt.fd());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1031,17 +894,16 @@ static parse_result parse_pipe(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_pipe_x(scap_buf,
-		                                                     &ret.size,
-		                                                     scap_err,
-		                                                     gvisor_evt.exit().result(),
-		                                                     gvisor_evt.reader(),
-		                                                     gvisor_evt.writer());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_pipe_e(scap_buf, &ret.size, scap_err);
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
-
+	ret.status = scap_gvisor::fillers::fill_event_pipe_x(scap_buf,
+	                                                     &ret.size,
+	                                                     scap_err,
+	                                                     gvisor_evt.exit().result(),
+	                                                     gvisor_evt.reader(),
+	                                                     gvisor_evt.writer());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1181,23 +1043,7 @@ static parse_result parse_chdir(uint32_t id,
 			ret.status = scap_gvisor::fillers::fill_event_fchdir_x(scap_buf,
 			                                                       &ret.size,
 			                                                       scap_err,
-			                                                       gvisor_evt.exit().result());
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
-	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_chdir:
-			ret.status = scap_gvisor::fillers::fill_event_chdir_e(scap_buf, &ret.size, scap_err);
-			break;
-
-		case __NR_fchdir:
-			ret.status = scap_gvisor::fillers::fill_event_fchdir_e(scap_buf,
-			                                                       &ret.size,
-			                                                       scap_err,
+			                                                       gvisor_evt.exit().result(),
 			                                                       gvisor_evt.fd());
 			break;
 
@@ -1205,6 +1051,8 @@ static parse_result parse_chdir(uint32_t id,
 			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 			break;
 		}
+	} else {
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {
@@ -1237,14 +1085,20 @@ static parse_result parse_setresid(uint32_t id,
 			ret.status = scap_gvisor::fillers::fill_event_setresuid_x(scap_buf,
 			                                                          &ret.size,
 			                                                          scap_err,
-			                                                          gvisor_evt.exit().result());
+			                                                          gvisor_evt.exit().result(),
+			                                                          gvisor_evt.rid(),
+			                                                          gvisor_evt.eid(),
+			                                                          gvisor_evt.sid());
 			break;
 
 		case __NR_setresgid:
 			ret.status = scap_gvisor::fillers::fill_event_setresgid_x(scap_buf,
 			                                                          &ret.size,
 			                                                          scap_err,
-			                                                          gvisor_evt.exit().result());
+			                                                          gvisor_evt.exit().result(),
+			                                                          gvisor_evt.rid(),
+			                                                          gvisor_evt.eid(),
+			                                                          gvisor_evt.sid());
 			break;
 
 		default:
@@ -1252,29 +1106,7 @@ static parse_result parse_setresid(uint32_t id,
 			break;
 		}
 	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_setresuid:
-			ret.status = scap_gvisor::fillers::fill_event_setresuid_e(scap_buf,
-			                                                          &ret.size,
-			                                                          scap_err,
-			                                                          gvisor_evt.rid(),
-			                                                          gvisor_evt.eid(),
-			                                                          gvisor_evt.sid());
-			break;
-
-		case __NR_setresgid:
-			ret.status = scap_gvisor::fillers::fill_event_setresgid_e(scap_buf,
-			                                                          &ret.size,
-			                                                          scap_err,
-			                                                          gvisor_evt.rid(),
-			                                                          gvisor_evt.eid(),
-			                                                          gvisor_evt.sid());
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {
@@ -1307,14 +1139,16 @@ static parse_result parse_setid(uint32_t id,
 			ret.status = scap_gvisor::fillers::fill_event_setuid_x(scap_buf,
 			                                                       &ret.size,
 			                                                       scap_err,
-			                                                       gvisor_evt.exit().result());
+			                                                       gvisor_evt.exit().result(),
+			                                                       gvisor_evt.id());
 			break;
 
 		case __NR_setgid:
 			ret.status = scap_gvisor::fillers::fill_event_setgid_x(scap_buf,
 			                                                       &ret.size,
 			                                                       scap_err,
-			                                                       gvisor_evt.exit().result());
+			                                                       gvisor_evt.exit().result(),
+			                                                       gvisor_evt.id());
 			break;
 
 		case __NR_setsid:
@@ -1329,29 +1163,7 @@ static parse_result parse_setid(uint32_t id,
 			break;
 		}
 	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_setuid:
-			ret.status = scap_gvisor::fillers::fill_event_setuid_e(scap_buf,
-			                                                       &ret.size,
-			                                                       scap_err,
-			                                                       gvisor_evt.id());
-			break;
-
-		case __NR_setgid:
-			ret.status = scap_gvisor::fillers::fill_event_setgid_e(scap_buf,
-			                                                       &ret.size,
-			                                                       scap_err,
-			                                                       gvisor_evt.id());
-			break;
-
-		case __NR_setsid:
-			ret.status = scap_gvisor::fillers::fill_event_setsid_e(scap_buf, &ret.size, scap_err);
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {
@@ -1378,16 +1190,16 @@ static parse_result parse_chroot(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_chroot_x(scap_buf,
-		                                                       &ret.size,
-		                                                       scap_err,
-		                                                       gvisor_evt.exit().result(),
-		                                                       gvisor_evt.pathname().c_str());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_chroot_e(scap_buf, &ret.size, scap_err);
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	ret.status = scap_gvisor::fillers::fill_event_chroot_x(scap_buf,
+	                                                       &ret.size,
+	                                                       scap_err,
+	                                                       gvisor_evt.exit().result(),
+	                                                       gvisor_evt.pathname().c_str());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1447,32 +1259,7 @@ static parse_result parse_dup(uint32_t id,
 			break;
 		}
 	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_dup:
-			ret.status = scap_gvisor::fillers::fill_event_dup_1_e(scap_buf,
-			                                                      &ret.size,
-			                                                      scap_err,
-			                                                      gvisor_evt.old_fd());
-			break;
-
-		case __NR_dup2:
-			ret.status = scap_gvisor::fillers::fill_event_dup2_e(scap_buf,
-			                                                     &ret.size,
-			                                                     scap_err,
-			                                                     gvisor_evt.old_fd());
-			break;
-
-		case __NR_dup3:
-			ret.status = scap_gvisor::fillers::fill_event_dup3_e(scap_buf,
-			                                                     &ret.size,
-			                                                     scap_err,
-			                                                     gvisor_evt.old_fd());
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {
@@ -1534,24 +1321,19 @@ static parse_result parse_prlimit64(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_prlimit_x(scap_buf,
-		                                                        &ret.size,
-		                                                        scap_err,
-		                                                        gvisor_evt.exit().result(),
-		                                                        gvisor_evt.new_limit().cur(),
-		                                                        gvisor_evt.new_limit().max(),
-		                                                        gvisor_evt.old_limit().cur(),
-		                                                        gvisor_evt.old_limit().max());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_prlimit_e(
-		        scap_buf,
-		        &ret.size,
-		        scap_err,
-		        gvisor_evt.pid(),
-		        rlimit_resource_to_scap(gvisor_evt.resource()));
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	ret.status = scap_gvisor::fillers::fill_event_prlimit_x(scap_buf,
+	                                                        &ret.size,
+	                                                        scap_err,
+	                                                        gvisor_evt.exit().result(),
+	                                                        gvisor_evt.new_limit().cur(),
+	                                                        gvisor_evt.new_limit().max(),
+	                                                        gvisor_evt.old_limit().cur(),
+	                                                        gvisor_evt.old_limit().max());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1576,20 +1358,18 @@ static parse_result parse_signalfd(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_signalfd_x(scap_buf,
-		                                                         &ret.size,
-		                                                         scap_err,
-		                                                         gvisor_evt.exit().result());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_signalfd_e(scap_buf,
-		                                                         &ret.size,
-		                                                         scap_err,
-		                                                         gvisor_evt.fd(),
-		                                                         gvisor_evt.sigset(),
-		                                                         gvisor_evt.flags());
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	ret.status = scap_gvisor::fillers::fill_event_signalfd_x(scap_buf,
+	                                                         &ret.size,
+	                                                         scap_err,
+	                                                         gvisor_evt.exit().result(),
+	                                                         gvisor_evt.fd(),
+	                                                         gvisor_evt.sigset(),
+	                                                         gvisor_evt.flags());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1614,19 +1394,14 @@ static parse_result parse_eventfd(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_eventfd_x(scap_buf,
-		                                                        &ret.size,
-		                                                        scap_err,
-		                                                        gvisor_evt.exit().result());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_eventfd_e(
-		        scap_buf,
-		        &ret.size,
-		        scap_err,
-		        gvisor_evt.val(),
-		        0);  // hardcoded flags=0, matches driver behavior
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
+	ret.status = scap_gvisor::fillers::fill_event_eventfd_x(scap_buf,
+	                                                        &ret.size,
+	                                                        scap_err,
+	                                                        gvisor_evt.exit().result());
 
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
@@ -1652,18 +1427,16 @@ static parse_result parse_close(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_close_x(scap_buf,
-		                                                      &ret.size,
-		                                                      scap_err,
-		                                                      gvisor_evt.exit().result());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_close_e(scap_buf,
-		                                                      &ret.size,
-		                                                      scap_err,
-		                                                      gvisor_evt.fd());
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	ret.status = scap_gvisor::fillers::fill_event_close_x(scap_buf,
+	                                                      &ret.size,
+	                                                      scap_err,
+	                                                      gvisor_evt.exit().result(),
+	                                                      gvisor_evt.fd());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1688,35 +1461,35 @@ static parse_result parse_clone(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		auto &context_data = gvisor_evt.context_data();
-
-		std::string cgroups = "gvisor_container_id=/";
-		cgroups += context_data.container_id();
-
-		ret.status = scap_gvisor::fillers::fill_event_clone_20_x(
-		        scap_buf,
-		        &ret.size,
-		        scap_err,
-		        gvisor_evt.exit().result(),
-		        context_data.process_name().c_str(),               // exe
-		        scap_const_sized_buffer{"", 0},                    // args -- INV/not available
-		        generate_tid_field(context_data.thread_id(), id),  // tid
-		        generate_tid_field(context_data.thread_group_id(), id),  // pid
-		        0,  // ptid -- INV/not available
-		        context_data.cwd().c_str(),
-		        context_data.process_name().c_str(),  // comm
-		        scap_const_sized_buffer{cgroups.c_str(), cgroups.length() + 1},
-		        clone_flags_to_scap((int)gvisor_evt.flags()),
-		        context_data.credentials().effective_uid(),  // uid
-		        context_data.credentials().effective_gid(),  // gid
-		        context_data.thread_id(),                    // vtid
-		        context_data.thread_group_id(),              // vpid
-		        context_data.thread_start_time_ns());        // pidns_init_start_ts
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_clone_20_e(scap_buf, &ret.size, scap_err);
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	auto &context_data = gvisor_evt.context_data();
+
+	std::string cgroups = "gvisor_container_id=/";
+	cgroups += context_data.container_id();
+
+	ret.status = scap_gvisor::fillers::fill_event_clone_20_x(
+	        scap_buf,
+	        &ret.size,
+	        scap_err,
+	        gvisor_evt.exit().result(),
+	        context_data.process_name().c_str(),                     // exe
+	        scap_const_sized_buffer{"", 0},                          // args -- INV/not available
+	        generate_tid_field(context_data.thread_id(), id),        // tid
+	        generate_tid_field(context_data.thread_group_id(), id),  // pid
+	        0,                                                       // ptid -- INV/not available
+	        context_data.cwd().c_str(),
+	        context_data.process_name().c_str(),  // comm
+	        scap_const_sized_buffer{cgroups.c_str(), cgroups.length() + 1},
+	        clone_flags_to_scap((int)gvisor_evt.flags()),
+	        context_data.credentials().effective_uid(),  // uid
+	        context_data.credentials().effective_gid(),  // gid
+	        context_data.thread_id(),                    // vtid
+	        context_data.thread_group_id(),              // vpid
+	        context_data.thread_start_time_ns());        // pidns_init_start_ts
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1741,19 +1514,17 @@ static parse_result parse_timerfd_create(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_timerfd_create_x(scap_buf,
-		                                                               &ret.size,
-		                                                               scap_err,
-		                                                               gvisor_evt.exit().result());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_timerfd_create_e(scap_buf,
-		                                                               &ret.size,
-		                                                               scap_err,
-		                                                               gvisor_evt.clock_id(),
-		                                                               gvisor_evt.flags());
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	ret.status = scap_gvisor::fillers::fill_event_timerfd_create_x(scap_buf,
+	                                                               &ret.size,
+	                                                               scap_err,
+	                                                               gvisor_evt.exit().result(),
+	                                                               gvisor_evt.clock_id(),
+	                                                               gvisor_evt.flags());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1827,19 +1598,7 @@ static parse_result parse_fork(uint32_t id,
 			break;
 		}
 	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_fork:
-			ret.status = scap_gvisor::fillers::fill_event_fork_20_e(scap_buf, &ret.size, scap_err);
-			break;
-
-		case __NR_vfork:
-			ret.status = scap_gvisor::fillers::fill_event_vfork_20_e(scap_buf, &ret.size, scap_err);
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {
@@ -1866,18 +1625,16 @@ static parse_result parse_inotify_init(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_inotify_init_x(scap_buf,
-		                                                             &ret.size,
-		                                                             scap_err,
-		                                                             gvisor_evt.exit().result());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_inotify_init_e(scap_buf,
-		                                                             &ret.size,
-		                                                             scap_err,
-		                                                             gvisor_evt.flags());
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	ret.status = scap_gvisor::fillers::fill_event_inotify_init_x(scap_buf,
+	                                                             &ret.size,
+	                                                             scap_err,
+	                                                             gvisor_evt.exit().result(),
+	                                                             gvisor_evt.flags());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1902,22 +1659,17 @@ static parse_result parse_socketpair(uint32_t id,
 		return ret;
 	}
 
-	if(gvisor_evt.has_exit()) {
-		ret.status = scap_gvisor::fillers::fill_event_socketpair_x(scap_buf,
-		                                                           &ret.size,
-		                                                           scap_err,
-		                                                           gvisor_evt.exit().result(),
-		                                                           gvisor_evt.socket1(),
-		                                                           gvisor_evt.socket2());
-	} else {
-		ret.status = scap_gvisor::fillers::fill_event_socketpair_e(scap_buf,
-		                                                           &ret.size,
-		                                                           scap_err,
-		                                                           gvisor_evt.domain(),
-		                                                           gvisor_evt.type(),
-		                                                           gvisor_evt.protocol());
+	if(!gvisor_evt.has_exit()) {
+		ret.status = SCAP_SUCCESS;
+		return ret;
 	}
 
+	ret.status = scap_gvisor::fillers::fill_event_socketpair_x(scap_buf,
+	                                                           &ret.size,
+	                                                           scap_err,
+	                                                           gvisor_evt.exit().result(),
+	                                                           gvisor_evt.socket1(),
+	                                                           gvisor_evt.socket2());
 	if(ret.status != SCAP_SUCCESS) {
 		ret.error = scap_err;
 		return ret;
@@ -1948,65 +1700,35 @@ static parse_result parse_write(uint32_t id,
 			ret.status = scap_gvisor::fillers::fill_event_write_x(scap_buf,
 			                                                      &ret.size,
 			                                                      scap_err,
-			                                                      gvisor_evt.exit().result());
+			                                                      gvisor_evt.exit().result(),
+			                                                      gvisor_evt.fd(),
+			                                                      gvisor_evt.count());
 			break;
 
 		case __NR_pwrite64:
 			ret.status = scap_gvisor::fillers::fill_event_pwrite_x(scap_buf,
 			                                                       &ret.size,
 			                                                       scap_err,
-			                                                       gvisor_evt.exit().result());
-			break;
-
-		case __NR_writev:
-			ret.status = scap_gvisor::fillers::fill_event_writev_x(scap_buf,
-			                                                       &ret.size,
-			                                                       scap_err,
-			                                                       gvisor_evt.exit().result());
-			break;
-
-		case __NR_pwritev:
-			ret.status = scap_gvisor::fillers::fill_event_pwritev_x(scap_buf,
-			                                                        &ret.size,
-			                                                        scap_err,
-			                                                        gvisor_evt.exit().result());
-			break;
-
-		default:
-			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
-			break;
-		}
-	} else {
-		switch(gvisor_evt.sysno()) {
-		case __NR_write:
-			ret.status = scap_gvisor::fillers::fill_event_write_e(scap_buf,
-			                                                      &ret.size,
-			                                                      scap_err,
-			                                                      gvisor_evt.fd(),
-			                                                      gvisor_evt.count());
-			break;
-
-		case __NR_pwrite64:
-			ret.status = scap_gvisor::fillers::fill_event_pwrite_e(scap_buf,
-			                                                       &ret.size,
-			                                                       scap_err,
+			                                                       gvisor_evt.exit().result(),
 			                                                       gvisor_evt.fd(),
 			                                                       gvisor_evt.count(),
 			                                                       gvisor_evt.offset());
 			break;
 
 		case __NR_writev:
-			ret.status = scap_gvisor::fillers::fill_event_writev_e(scap_buf,
+			ret.status = scap_gvisor::fillers::fill_event_writev_x(scap_buf,
 			                                                       &ret.size,
 			                                                       scap_err,
+			                                                       gvisor_evt.exit().result(),
 			                                                       gvisor_evt.fd(),
 			                                                       gvisor_evt.count());
 			break;
 
 		case __NR_pwritev:
-			ret.status = scap_gvisor::fillers::fill_event_pwritev_e(scap_buf,
+			ret.status = scap_gvisor::fillers::fill_event_pwritev_x(scap_buf,
 			                                                        &ret.size,
 			                                                        scap_err,
+			                                                        gvisor_evt.exit().result(),
 			                                                        gvisor_evt.fd(),
 			                                                        gvisor_evt.count(),
 			                                                        gvisor_evt.offset());
@@ -2016,6 +1738,8 @@ static parse_result parse_write(uint32_t id,
 			ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 			break;
 		}
+	} else {
+		ret.status = process_unhandled_syscall(gvisor_evt.sysno(), scap_err);
 	}
 
 	if(ret.status != SCAP_SUCCESS) {

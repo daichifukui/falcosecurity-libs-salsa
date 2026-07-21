@@ -140,30 +140,27 @@ struct sys_stash_args {
 };
 #endif
 
-#ifdef CAPTURE_SCHED_PROC_EXEC
-
 #ifndef BPF_SUPPORTS_RAW_TRACEPOINTS
-/* TP_PROTO(struct task_struct *p, pid_t old_pid, struct linux_binprm *bprm)
- * Taken from `/include/trace/events/sched.h`
- */
-struct sched_process_exec_args {
-	struct task_struct *p;
-	pid_t old_pid;
-	struct linux_binprm *bprm;
-};
-#else
 struct sched_process_exec_args {
 	unsigned short common_type;
 	unsigned char common_flags;
 	unsigned char common_preempt_count;
 	int common_pid;
-	int filename;
+	__u32 filename;  // This is actually defined as "__data_loc char[] filename;".
 	pid_t pid;
 	pid_t old_pid;
 };
-#endif /* BPF_SUPPORTS_RAW_TRACEPOINTS */
-
-#endif /* CAPTURE_SCHED_PROC_EXEC */
+#else
+/* TP_PROTO(struct task_struct *p, pid_t old_pid, struct linux_binprm *bprm)
+ * Taken from `/include/trace/events/sched.h`
+ */
+#include <linux/binfmts.h>  // `struct linux_binprm` definition.
+struct sched_process_exec_args {
+	struct task_struct *p;
+	pid_t old_pid;
+	struct linux_binprm *bprm;
+};
+#endif                      /* BPF_SUPPORTS_RAW_TRACEPOINTS */
 
 #ifdef CAPTURE_SCHED_PROC_FORK
 /* TP_PROTO(struct task_struct *parent, struct task_struct *child)
@@ -270,20 +267,13 @@ struct scap_bpf_per_cpu_state {
 	                           categories below, likely higher than sum of syscall categories. */
 	/* Kernel side drops due to full buffer for categories of system calls. Not all system calls of
 	 * interest are mapped into one of the categories. */
-	unsigned long long n_drops_buffer_clone_fork_enter;
 	unsigned long long n_drops_buffer_clone_fork_exit;
-	unsigned long long n_drops_buffer_execve_enter;
 	unsigned long long n_drops_buffer_execve_exit;
 	unsigned long long n_drops_buffer_connect_enter;
 	unsigned long long n_drops_buffer_connect_exit;
 	unsigned long long n_drops_buffer_open_enter;
 	unsigned long long n_drops_buffer_open_exit;
-	unsigned long long n_drops_buffer_dir_file_enter;
 	unsigned long long n_drops_buffer_dir_file_exit;
-	unsigned long long
-	        n_drops_buffer_other_interest_enter; /* Category of other system calls of interest, not
-	                                                all other system calls that did not match a
-	                                                category from above. */
 	unsigned long long n_drops_buffer_other_interest_exit;
 	unsigned long long n_drops_buffer_close_exit;
 	unsigned long long n_drops_buffer_proc_exit;

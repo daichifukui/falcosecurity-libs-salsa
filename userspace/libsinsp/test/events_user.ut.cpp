@@ -29,36 +29,20 @@ TEST_F(sinsp_with_test_input, setuid_setgid) {
 
 	int64_t errno_success = 0, errno_failure = -1;
 
-	// set a new user ID
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETUID_E, 1, 500);
-	// check that upon entry we have the default user ID
-	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "0");
-
 	// check that the user ID is updated if the call is successful
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETUID_X, 1, errno_success);
+	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETUID_X, 2, errno_success, 500);
 	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "500");
-
-	// set a new group ID
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETGID_E, 1, 600);
-	// check that upon entry we have the default group ID
-	ASSERT_EQ(get_field_as_string(evt, "group.gid"), "0");
 
 	// check that the group ID is updated if the call is successful
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETGID_X, 1, errno_success);
-	ASSERT_EQ(get_field_as_string(evt, "group.gid"), "600");
-
-	// check that the new user ID and group ID are retained
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETUID_E, 1, 0);
-	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "500");
+	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETGID_X, 2, errno_success, 600);
 	ASSERT_EQ(get_field_as_string(evt, "group.gid"), "600");
 
 	// check that the user ID is not updated after an unsuccessful setuid call
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETUID_X, 1, errno_failure);
+	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETUID_X, 2, errno_failure, 0);
 	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "500");
 
 	// same for group ID
-	add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETGID_E, 1, 0);
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETGID_X, 1, errno_failure);
+	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETGID_X, 2, errno_failure, 0);
 	ASSERT_EQ(get_field_as_string(evt, "group.gid"), "600");
 }
 
@@ -70,30 +54,36 @@ TEST_F(sinsp_with_test_input, setresuid_setresgid) {
 
 	int64_t errno_success = 0, errno_failure = -1;
 
-	// set a new user ID
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETRESUID_E, 3, 600, 600, 600);
-	// check that upon entry we have the default user ID
-	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "0");
-	ASSERT_EQ(get_field_as_string(evt, "group.gid"), "0");
-
 	// check that the user ID is updated if the call is successful. The expected user is the EUID
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETRESUID_X, 1, errno_success);
-	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "600");
-
-	// check that the new user ID is retained
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETRESUID_E, 3, 0, 0, 0);
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_SETRESUID_X,
+	                           4,
+	                           errno_success,
+	                           600,
+	                           600,
+	                           600);
 	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "600");
 
 	// check that the user ID is not updated after an unsuccessful setuid call
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETRESUID_X, 1, errno_failure);
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_SETRESUID_X,
+	                           4,
+	                           errno_failure,
+	                           0,
+	                           0,
+	                           0);
 	ASSERT_EQ(get_field_as_string(evt, "user.uid"), "600");
 
-	// set a new group ID
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETRESGID_E, 3, 600, 600, 600);
-	// check that upon entry we have the default user ID
-	ASSERT_EQ(get_field_as_string(evt, "group.gid"), "0");
-
 	// check that the group ID is updated if the call is successful. The expected user is the EGID
-	evt = add_event_advance_ts(increasing_ts(), 1, PPME_SYSCALL_SETRESGID_X, 1, errno_success);
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_SETRESGID_X,
+	                           4,
+	                           errno_success,
+	                           600,
+	                           600,
+	                           600);
 	ASSERT_EQ(get_field_as_string(evt, "group.gid"), "600");
 }

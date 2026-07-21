@@ -164,41 +164,40 @@ TEST_F(sys_call_test, process_signalfd_kill) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_SIGNALFD_E) {
+		if(type == PPME_SYSCALL_SIGNALFD_X) {
+			ssfd = std::stoi(e->get_param_value_str("res", false));
 			EXPECT_EQ(-1, std::stoi(e->get_param_value_str("fd", false)));
 			EXPECT_EQ(0, std::stoll(e->get_param_value_str("mask")));
 			EXPECT_EQ(0, std::stol(e->get_param_value_str("flags")));
 			callnum++;
-		} else if(type == PPME_SYSCALL_SIGNALFD4_E) {
+		}
+		if(type == PPME_SYSCALL_SIGNALFD4_X) {
+			ssfd = std::stoi(e->get_param_value_str("res", false));
 			EXPECT_EQ(-1, stoi(e->get_param_value_str("fd", false)));
 			EXPECT_EQ(0, std::stoll(e->get_param_value_str("mask")));
 			callnum++;
-		} else if(type == PPME_SYSCALL_SIGNALFD_X || type == PPME_SYSCALL_SIGNALFD4_X) {
-			ssfd = std::stoi(e->get_param_value_str("res", false));
-			callnum++;
-		} else if(type == PPME_SYSCALL_READ_E) {
-			if(callnum == 2) {
+		} else if(type == PPME_SYSCALL_READ_X) {
+			if(callnum == 3) {
 				EXPECT_EQ("<s>", e->get_param_value_str("fd"));
 				EXPECT_EQ(ssfd, std::stoi(e->get_param_value_str("fd", false)));
 				callnum++;
 			}
-		} else if(type == PPME_SYSCALL_KILL_E) {
-			if(callnum == 3) {
+		} else if(type == PPME_SYSCALL_KILL_X) {
+			if(callnum == 1) {
+				EXPECT_EQ(0, std::stoi(e->get_param_value_str("res", false)));
 				EXPECT_EQ("libsinsp_e2e_te", e->get_param_value_str("pid"));
 				EXPECT_EQ(ctid, std::stoi(e->get_param_value_str("pid", false)));
 				EXPECT_EQ("SIGTERM", e->get_param_value_str("sig"));
 				EXPECT_EQ(SIGTERM, std::stoi(e->get_param_value_str("sig", false)));
 				callnum++;
-			} else if(callnum == 5) {
+			} else if(callnum == 2) {
+				EXPECT_EQ(0, std::stoi(e->get_param_value_str("res", false)));
 				EXPECT_EQ("libsinsp_e2e_te", e->get_param_value_str("pid"));
 				EXPECT_EQ(ctid, std::stoi(e->get_param_value_str("pid", false)));
 				EXPECT_EQ("SIGINT", e->get_param_value_str("sig"));
 				EXPECT_EQ(SIGINT, std::stoi(e->get_param_value_str("sig", false)));
 				callnum++;
 			}
-		} else if(type == PPME_SYSCALL_KILL_X) {
-			EXPECT_EQ(0, std::stoi(e->get_param_value_str("res", false)));
-			callnum++;
 		}
 	};
 
@@ -212,7 +211,7 @@ TEST_F(sys_call_test, process_signalfd_kill) {
 		                   libsinsp::events::all_sc_set());
 	});
 
-	EXPECT_EQ(7, callnum);
+	EXPECT_EQ(4, callnum);
 }
 
 // This test is disabled until the new syscall for sleep is implemented.
@@ -222,7 +221,9 @@ TEST_F(sys_call_test, DISABLED_process_usleep) {
 	//
 	// FILTER
 	//
-	event_filter_t filter = [&](sinsp_evt* evt) { return m_tid_filter(evt); };
+	event_filter_t filter = [&](sinsp_evt* evt) {
+		return m_tid_filter(evt) && evt->get_type() == PPME_SYSCALL_NANOSLEEP_X;
+	};
 
 	//
 	// TEST CODE
@@ -242,26 +243,18 @@ TEST_F(sys_call_test, DISABLED_process_usleep) {
 	//
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
-
-		if(type == PPME_SYSCALL_NANOSLEEP_E) {
-			if(callnum == 0) {
-				if(std::stoll(e->get_param_value_str("interval", false)) == 123456000) {
-					callnum++;
-				}
-			} else if(callnum == 2) {
-				EXPECT_EQ(5000000000, std::stoll(e->get_param_value_str("interval", false)));
-				callnum++;
-			}
-		} else if(type == PPME_SYSCALL_NANOSLEEP_X) {
-			EXPECT_EQ(0, stoi(e->get_param_value_str("res", false)));
-			callnum++;
+		EXPECT_EQ(0, stoi(e->get_param_value_str("res", false)));
+		if(callnum == 0) {
+			EXPECT_EQ(123456000, std::stoll(e->get_param_value_str("interval", false)));
+		} else if(callnum == 1) {
+			EXPECT_EQ(5000000000, std::stoll(e->get_param_value_str("interval", false)));
 		}
+		callnum++;
 	};
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
 
-	EXPECT_EQ(4, callnum);
+	EXPECT_EQ(2, callnum);
 }
 
 #define EVENT_SIZE (sizeof(struct inotify_event))
@@ -327,16 +320,15 @@ TEST_F(sys_call_test, process_inotify) {
 		uint16_t type = e->get_type();
 		std::string name(e->get_name());
 
-		if(type == PPME_SYSCALL_INOTIFY_INIT_E) {
+		if(type == PPME_SYSCALL_INOTIFY_INIT_X) {
+			EXPECT_EQ(fd, std::stoi(e->get_param_value_str("res", false)));
 			EXPECT_EQ(0, std::stoi(e->get_param_value_str("flags")));
 			callnum++;
-		} else if(type == PPME_SYSCALL_INOTIFY_INIT1_E) {
-			callnum++;
-		} else if(type == PPME_SYSCALL_INOTIFY_INIT_X || type == PPME_SYSCALL_INOTIFY_INIT1_X) {
+		} else if(type == PPME_SYSCALL_INOTIFY_INIT1_X) {
 			EXPECT_EQ(fd, std::stoi(e->get_param_value_str("res", false)));
 			callnum++;
-		} else if(name.find("read") != std::string::npos && e->get_direction() == SCAP_ED_IN) {
-			if(callnum == 2) {
+		} else if(name.find("read") != std::string::npos && e->get_direction() == SCAP_ED_OUT) {
+			if(callnum == 1) {
 				EXPECT_EQ("<i>", e->get_param_value_str("fd"));
 				EXPECT_EQ(fd, std::stoi(e->get_param_value_str("fd", false)));
 				callnum++;
@@ -354,27 +346,28 @@ TEST_F(sys_call_test, process_inotify) {
 		                   libsinsp::events::all_sc_set());
 	});
 
-	EXPECT_EQ(3, callnum);
+	EXPECT_EQ(2, callnum);
 }
 
 TEST(procinfo, process_not_existent) {
 	sinsp inspector;
 	inspector.open_nodriver(true);
 
+	const auto& thread_manager = inspector.m_thread_manager;
 	//
 	// The first lookup should fail
 	//
-	EXPECT_EQ(NULL, inspector.get_thread_ref(0xffff, false, true).get());
+	EXPECT_EQ(NULL, thread_manager->find_thread(0xffff, true).get());
 
 	//
 	// Even the second, to confirm that nothing was added to the table
 	//
-	EXPECT_EQ(NULL, inspector.get_thread_ref(0xffff, false, true).get());
+	EXPECT_EQ(NULL, thread_manager->find_thread(0xffff, true).get());
 
 	//
 	// Now a new entry should be added to the process list...
 	//
-	sinsp_threadinfo* tinfo = inspector.get_thread_ref(0xffff, true, true).get();
+	sinsp_threadinfo* tinfo = thread_manager->get_thread(0xffff, true).get();
 	EXPECT_NE((sinsp_threadinfo*)NULL, tinfo);
 	if(tinfo) {
 		EXPECT_EQ("<NA>", tinfo->m_comm);
@@ -383,7 +376,7 @@ TEST(procinfo, process_not_existent) {
 	//
 	// ...and confirm
 	//
-	tinfo = inspector.get_thread_ref(0xffff, false, true).get();
+	tinfo = thread_manager->find_thread(0xffff, true).get();
 	EXPECT_NE((sinsp_threadinfo*)NULL, tinfo);
 	if(tinfo) {
 		EXPECT_EQ("<NA>", tinfo->m_comm);
@@ -422,75 +415,26 @@ TEST_F(sys_call_test, process_rlimit) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_GETRLIMIT_E) {
+		if(type == PPME_SYSCALL_GETRLIMIT_X) {
 			EXPECT_EQ((int64_t)PPM_RLIMIT_NOFILE,
 			          std::stoll(e->get_param_value_str("resource", false)));
-			callnum++;
-		}
-		if(type == PPME_SYSCALL_GETRLIMIT_X) {
-			if(callnum == 1) {
+			if(callnum == 0) {
 				EXPECT_GT((int64_t)0, std::stoll(e->get_param_value_str("res", false)));
 			} else {
 				EXPECT_EQ((int64_t)0, std::stoll(e->get_param_value_str("res", false)));
-
-				if(callnum == 7) {
+				if(callnum == 3) {
 					EXPECT_EQ((int64_t)5000, std::stoll(e->get_param_value_str("cur", false)));
 					EXPECT_EQ((int64_t)10000, std::stoll(e->get_param_value_str("max", false)));
 				}
 			}
-
 			callnum++;
 		}
-		if(type == PPME_SYSCALL_SETRLIMIT_E) {
-			EXPECT_EQ((int64_t)PPM_RLIMIT_NOFILE,
-			          std::stoll(e->get_param_value_str("resource", false)));
-			callnum++;
-		}
-		if(type == PPME_SYSCALL_SETRLIMIT_X) {
+		if(type == PPME_SYSCALL_SETRLIMIT_X && callnum == 2) {
 			EXPECT_EQ((int64_t)0, std::stoll(e->get_param_value_str("res", false)));
-
-			if(callnum == 5) {
-				EXPECT_EQ((int64_t)5000, std::stoll(e->get_param_value_str("cur", false)));
-				EXPECT_EQ((int64_t)10000, std::stoll(e->get_param_value_str("max", false)));
-			}
-
-			callnum++;
-		}
-		if(type == PPME_SYSCALL_PRLIMIT_E) {
 			EXPECT_EQ((int64_t)PPM_RLIMIT_NOFILE,
 			          std::stoll(e->get_param_value_str("resource", false)));
-			callnum++;
-		}
-		if(type == PPME_SYSCALL_PRLIMIT_X) {
-			int64_t res = std::stoll(e->get_param_value_str("res", false));
-			int64_t newcur = std::stoll(e->get_param_value_str("newcur", false));
-			int64_t newmax = std::stoll(e->get_param_value_str("newmax", false));
-			int64_t oldcur = std::stoll(e->get_param_value_str("oldcur", false));
-			int64_t oldmax = std::stoll(e->get_param_value_str("oldmax", false));
-			switch(callnum) {
-			case 1:
-				EXPECT_GT(0, res);
-				break;
-			case 3:
-				EXPECT_EQ(0, res);
-				EXPECT_EQ(-1, newcur);
-				EXPECT_EQ(-1, newmax);
-				break;
-			case 5:
-				EXPECT_EQ(0, res);
-				EXPECT_EQ(5000, newcur);
-				EXPECT_EQ(10000, newmax);
-				EXPECT_EQ(-1, oldcur);
-				EXPECT_EQ(-1, oldmax);
-				break;
-			case 7:
-				EXPECT_EQ(0, res);
-				EXPECT_EQ(-1, newcur);
-				EXPECT_EQ(-1, newmax);
-				EXPECT_EQ(5000, oldcur);
-				EXPECT_EQ(10000, oldmax);
-				break;
-			}
+			EXPECT_EQ((int64_t)5000, std::stoll(e->get_param_value_str("cur", false)));
+			EXPECT_EQ((int64_t)10000, std::stoll(e->get_param_value_str("max", false)));
 			callnum++;
 		}
 	};
@@ -501,7 +445,7 @@ TEST_F(sys_call_test, process_rlimit) {
 
 	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
 
-	EXPECT_EQ(8, callnum);
+	EXPECT_EQ(4, callnum);
 }
 
 TEST_F(sys_call_test, process_prlimit) {
@@ -534,34 +478,33 @@ TEST_F(sys_call_test, process_prlimit) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_PRLIMIT_E) {
-			EXPECT_EQ((int64_t)PPM_RLIMIT_NOFILE,
-			          std::stoll(e->get_param_value_str("resource", false)));
-			EXPECT_EQ((int64_t)getpid(), std::stoll(e->get_param_value_str("pid", false)));
-			callnum++;
-		} else if(type == PPME_SYSCALL_PRLIMIT_X) {
+		if(type == PPME_SYSCALL_PRLIMIT_X) {
 			EXPECT_GE((int64_t)0, std::stoll(e->get_param_value_str("res", false)));
 
-			if(callnum == 1) {
+			if(callnum == 0) {
 				EXPECT_EQ((int64_t)0, std::stoll(e->get_param_value_str("newcur", false)));
 				EXPECT_EQ((int64_t)0, std::stoll(e->get_param_value_str("newmax", false)));
 				EXPECT_EQ((int64_t)orirl.rlim_cur,
 				          std::stoll(e->get_param_value_str("oldcur", false)));
 				EXPECT_EQ((int64_t)orirl.rlim_max,
 				          std::stoll(e->get_param_value_str("oldmax", false)));
-			} else if(callnum == 3) {
+			} else if(callnum == 1) {
 				EXPECT_EQ((int64_t)5000, std::stoll(e->get_param_value_str("newcur", false)));
 				EXPECT_EQ((int64_t)10000, std::stoll(e->get_param_value_str("newmax", false)));
 				EXPECT_EQ((int64_t)orirl.rlim_cur,
 				          std::stoll(e->get_param_value_str("oldcur", false)));
 				EXPECT_EQ((int64_t)orirl.rlim_max,
 				          std::stoll(e->get_param_value_str("oldmax", false)));
-			} else if(callnum == 5) {
+			} else if(callnum == 2) {
 				EXPECT_EQ((int64_t)0, std::stoll(e->get_param_value_str("newcur", false)));
 				EXPECT_EQ((int64_t)0, std::stoll(e->get_param_value_str("newmax", false)));
 				EXPECT_EQ((int64_t)5000, std::stoll(e->get_param_value_str("oldcur", false)));
 				EXPECT_EQ((int64_t)10000, std::stoll(e->get_param_value_str("oldmax", false)));
 			}
+
+			EXPECT_EQ((int64_t)PPM_RLIMIT_NOFILE,
+			          std::stoll(e->get_param_value_str("resource", false)));
+			EXPECT_EQ((int64_t)getpid(), std::stoll(e->get_param_value_str("pid", false)));
 
 			callnum++;
 		}
@@ -580,7 +523,7 @@ TEST_F(sys_call_test, process_prlimit) {
 		                   cleanup);
 	});
 
-	EXPECT_EQ(6, callnum);
+	EXPECT_EQ(3, callnum);
 }
 
 class loadthread {
@@ -664,7 +607,7 @@ TEST_F(sys_call_test, process_scap_proc_get) {
 		sinsp_evt* e = param.m_evt;
 		uint16_t type = e->get_type();
 
-		if(type == PPME_SYSCALL_NANOSLEEP_E) {
+		if(type == PPME_SYSCALL_NANOSLEEP_X) {
 			if(callnum == 0) {
 				scap_threadinfo scap_proc;
 
@@ -741,7 +684,7 @@ TEST_F(sys_call_test, procinfo_processchild_cpuload) {
 	// TEST CODE
 	//
 	run_callback_t test = [&](sinsp* inspector) {
-		for(uint32_t j = 0; j < 5; j++) {
+		for(uint32_t j = 0; j < 10; j++) {
 			sleep(1);
 		}
 

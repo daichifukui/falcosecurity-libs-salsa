@@ -36,9 +36,9 @@ int BPF_PROG(t_hotplug) {
 	 * the event collection.
 	 */
 	struct ringbuf_struct ringbuf;
-	ringbuf.reserved_event_size = HOTPLUG_E_SIZE;
+	ringbuf.reserved_event_size = CPU_HOTPLUG_E_SIZE;
 	ringbuf.event_type = PPME_CPU_HOTPLUG_E;
-	ringbuf.data = bpf_ringbuf_reserve(rb, HOTPLUG_E_SIZE, 0);
+	ringbuf.data = bpf_ringbuf_reserve(rb, CPU_HOTPLUG_E_SIZE, 0);
 	if(!ringbuf.data) {
 		counter->n_drops_buffer++;
 		return 0;
@@ -179,6 +179,17 @@ int BPF_PROG(sys_exit, struct pt_regs *regs, long ret) {
 
 	uint32_t syscall_id = extract__syscall_id(regs);
 
+	/* On x86_64, orig_rax == -1 means "no syscall" (e.g. the syscall was
+	 * cancelled by ptrace/seccomp, or this is a signal-interrupted restart).
+	 * We must bail out early, otherwise syscall_id (0xFFFFFFFF) would
+	 * accidentally match the socketcall_syscall_id sentinel value of -1
+	 * and we'd enter the socketcall conversion path with garbage registers,
+	 * misrouting to arbitrary syscall handlers.
+	 */
+	if(syscall_id == (uint32_t)-1) {
+		return 0;
+	}
+
 	if(bpf_in_ia32_syscall()) {
 #if defined(__TARGET_ARCH_x86)
 		if(syscall_id == __NR_ia32_socketcall) {
@@ -207,9 +218,10 @@ int BPF_PROG(sys_exit, struct pt_regs *regs, long ret) {
 #endif
 	}
 
-	/* we convert it here in this way the syscall will be treated exactly as the original one */
+	// We convert it here in this way the syscall will be treated exactly as the original one.
 	if(syscall_id == socketcall_syscall_id) {
-		syscall_id = convert_network_syscalls(regs);
+		int socketcall_call = (int)extract__syscall_argument(regs, 0);
+		syscall_id = syscalls_dispatcher__convert_socketcall_call_to_syscall_id(socketcall_call);
 		if(syscall_id == -1) {
 			// We can't do anything since modern bpf filler jump table is syscall indexed
 			return 0;

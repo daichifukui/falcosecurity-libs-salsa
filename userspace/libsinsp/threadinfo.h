@@ -31,12 +31,14 @@ struct iovec {
 
 #include <functional>
 #include <memory>
-#include <set>
-#include <libsinsp/fdinfo.h>
+#include <libsinsp/sinsp_fdtable_factory.h>
+#include <libsinsp/fdtable.h>
 #include <libsinsp/thread_group_info.h>
 #include <libsinsp/state/table.h>
 #include <libsinsp/state/table_adapters.h>
 #include <libsinsp/event.h>
+#include <libsinsp/filter.h>
+#include <libsinsp/ifinfo.h>
 #include <libscap/scap_savefile_api.h>
 
 struct erase_fd_params {
@@ -44,12 +46,25 @@ struct erase_fd_params {
 	int64_t m_fd;
 	sinsp_threadinfo* m_tinfo;
 	sinsp_fdinfo* m_fdinfo;
-	uint64_t m_ts;
 };
 
 /** @defgroup state State management
  *  @{
  */
+
+/*!
+  \brief Container holding parameters to be provided to sinsp_threadinfo constructor.
+  An instance of this struct is meant to be shared among all sinsp_threadinfo instances.
+*/
+struct sinsp_threadinfo_ctor_params {
+	// The following fields are externally provided and access to them is expected to be
+	// read-only.
+	const sinsp_network_interfaces& network_interfaces;
+	const sinsp_fdinfo_factory& fdinfo_factory;
+	const sinsp_fdtable_factory& fdtable_factory;
+	const std::shared_ptr<libsinsp::state::table_entry::dynamic_struct::field_infos>&
+	        thread_manager_dyn_fields;
+};
 
 /*!
   \brief Thread/process information class.
@@ -64,10 +79,10 @@ struct erase_fd_params {
 */
 class SINSP_PUBLIC sinsp_threadinfo : public libsinsp::state::table_entry {
 public:
-	sinsp_threadinfo(sinsp* inspector = nullptr,
-	                 const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>&
-	                         dyn_fields = nullptr);
-	virtual ~sinsp_threadinfo();
+	using ctor_params = sinsp_threadinfo_ctor_params;
+
+	explicit sinsp_threadinfo(const std::shared_ptr<ctor_params>& params);
+	~sinsp_threadinfo() override;
 
 	libsinsp::state::static_struct::field_infos static_fields() const override;
 
@@ -85,21 +100,6 @@ public:
 	  \brief Return the full executable path of the process containing this thread, e.g. "/bin/top".
 	*/
 	std::string get_exepath() const;
-
-	/*!
-	  \brief Return the full info about thread uid.
-	*/
-	scap_userinfo* get_user() const;
-
-	/*!
-	  \brief Return the full info about thread gid.
-	*/
-	scap_groupinfo* get_group() const;
-
-	/*!
-	  \brief Return the full info about thread loginuid.
-	*/
-	scap_userinfo* get_loginuser() const;
 
 	/*!
 	  \brief Return the working directory of the process containing this thread.
@@ -235,21 +235,6 @@ public:
 	}
 
 	/*!
-	  \brief Get the thread that launched this thread's process.
-	*/
-	sinsp_threadinfo* get_parent_thread();
-
-	/*!
-	  \brief Get the process that launched this thread's process (its parent) or any of its
-	  ancestors.
-
-	  \param n when 1 it will look for the parent process, when 2 the grandparent and so forth.
-
-	  \return Pointer to the threadinfo or NULL if it doesn't exist
-	*/
-	sinsp_threadinfo* get_ancestor_process(uint32_t n = 1);
-
-	/*!
 	  \brief Retrieve information about one of this thread/process FDs.
 
 	  \param fd The file descriptor number, e.g. 0 for stdin.
@@ -326,13 +311,7 @@ public:
 	 */
 	bool get_cgroup(const std::string& subsys, std::string& cgroup) const;
 
-	//
-	// Walk up the parent process hierarchy, calling the provided
-	// function for each node. If the function returns false, the
-	// traversal stops.
-	//
-	typedef std::function<bool(sinsp_threadinfo*)> visitor_func_t;
-	void traverse_parent_state(visitor_func_t& visitor);
+	void report_thread_loop(const sinsp_threadinfo& looping_thread);
 
 	void assign_children_to_reaper(sinsp_threadinfo* reaper);
 
@@ -342,22 +321,6 @@ public:
 		child->m_ptid = m_tid;
 		/* Increment the number of not expired children */
 		m_not_expired_children++;
-	}
-
-	/* We call it immediately before removing the thread from the thread table. */
-	inline void remove_child_from_parent() {
-		auto parent = get_parent_thread();
-		if(parent == nullptr) {
-			return;
-		}
-
-		parent->m_not_expired_children--;
-
-		/* Clean expired children if necessary. */
-		if((parent->m_children.size() - parent->m_not_expired_children) >=
-		   DEFAULT_EXPIRED_CHILDREN_THRESHOLD) {
-			parent->clean_expired_children();
-		}
 	}
 
 	inline void clean_expired_children() {
@@ -376,10 +339,7 @@ public:
 	}
 
 	static void populate_cmdline(std::string& cmdline, const sinsp_threadinfo* tinfo);
-
-	// Return true if this thread is a part of a healthcheck,
-	// readiness probe, or liveness probe.
-	bool is_health_probe() const;
+	static void populate_args(std::string& args, const sinsp_threadinfo* tinfo);
 
 	/*!
 	  \brief Translate a directory's file descriptor into its path
@@ -387,10 +347,6 @@ public:
 	  \return  A path (or "" if failure)
 	 */
 	std::string get_path_for_dir_fd(int64_t dir_fd);
-
-	void set_user(uint32_t uid);
-	void set_group(uint32_t gid);
-	void set_loginuid(uint32_t loginuid);
 
 	using cgroups_t = std::vector<std::pair<std::string, std::string>>;
 	const cgroups_t& cgroups() const;
@@ -415,7 +371,6 @@ public:
 	std::vector<std::string> m_args;  ///< Command line arguments (e.g. "-d1")
 	std::vector<std::string> m_env;   ///< Environment variables
 	cgroups_t m_cgroups;              ///< subsystem-cgroup pairs
-	std::string m_container_id;       ///< heuristic-based container id
 	uint32_t m_flags;   ///< The thread flags. See the PPM_CL_* declarations in ppm_events_public.h.
 	int64_t m_fdlimit;  ///< The maximum number of FDs this thread can open
 	uint32_t m_uid;     ///< uid
@@ -453,24 +408,6 @@ public:
 	bool m_filtered_out;  ///< True if this thread is filtered out by the inspector filter from
 	                      ///< saving to a capture
 
-	// In some cases, a threadinfo has a category that identifies
-	// why it was run. Descriptions:
-	// CAT_NONE: no specific category
-	// CAT_CONTAINER: a process run in a container and *not* any
-	//                of the following more specific categories.
-	// CAT_HEALTHCHECK: part of a container healthcheck
-	// CAT_LIVENESS_PROBE: part of a k8s liveness probe
-	// CAT_READINESS_PROBE: part of a k8s readiness probe
-	enum command_category {
-		CAT_NONE = 0,
-		CAT_CONTAINER,
-		CAT_HEALTHCHECK,
-		CAT_LIVENESS_PROBE,
-		CAT_READINESS_PROBE
-	};
-
-	command_category m_category;
-
 	//
 	// State for multi-event processing
 	//
@@ -494,17 +431,6 @@ public:
 	                      std::string& rem,
 	                      const cgroups_t& cgroups) const;
 
-	//
-	// State for filtering
-	//
-	uint64_t m_last_latency_entertime;
-	uint64_t m_latency;
-
-	//
-	// Global state
-	//
-	sinsp* m_inspector;
-
 	/* Note that `fd_table` should be shared with the main thread only if `PPM_CL_CLONE_FILES`
 	 * is specified. Today we always specify `PPM_CL_CLONE_FILES` for all threads.
 	 */
@@ -522,16 +448,16 @@ public:
 	}
 
 	void init();
-	// return true if, based on the current inspector filter, this thread should be kept
-	void init(scap_threadinfo* pi);
-	void fix_sockets_coming_from_proc();
-	sinsp_fdinfo* add_fd(int64_t fd, std::unique_ptr<sinsp_fdinfo> fdinfo);
-	void add_fd_from_scap(scap_fdinfo* fdinfo);
+	void init(const scap_threadinfo& pinfo, bool can_load_env_from_proc);
+	void fix_sockets_coming_from_proc(const std::set<uint16_t>& ipv4_server_ports,
+	                                  bool resolve_hostname_and_port);
+	sinsp_fdinfo* add_fd(int64_t fd, std::shared_ptr<sinsp_fdinfo>&& fdinfo);
+	sinsp_fdinfo* add_fd_from_scap(const scap_fdinfo& fdi, bool resolve_hostname_and_port);
 	void remove_fd(int64_t fd);
 	void update_cwd(std::string_view cwd);
 	void set_args(const char* args, size_t len);
 	void set_args(const std::vector<std::string>& args);
-	void set_env(const char* env, size_t len);
+	void set_env(const char* env, size_t len, bool can_load_from_proc);
 	void set_cgroups(const char* cgroups, size_t len);
 	void set_cgroups(const std::vector<std::string>& cgroups);
 	void set_cgroups(const cgroups_t& cgroups);
@@ -568,18 +494,28 @@ public:
 
 	inline sinsp_evt::category& get_lastevent_category() { return m_lastevent_category; }
 
-	sinsp_threadinfo* get_oldest_matching_ancestor(
-	        const std::function<int64_t(sinsp_threadinfo*)>& get_thread_id,
-	        bool is_virtual_id = false);
-
-	std::string get_ancestor_field_as_string(
-	        const std::function<int64_t(sinsp_threadinfo*)>& get_thread_id,
-	        const std::function<std::string(sinsp_threadinfo*)>& get_field_str,
-	        bool is_virtual_id = false);
-
-	void update_main_fdtable();
+	inline void update_main_fdtable() {
+		auto fdtable = get_fd_table();
+		m_main_fdtable =
+		        !fdtable ? nullptr
+		                 : static_cast<const libsinsp::state::base_table*>(fdtable->table_ptr());
+	}
 
 	void set_exepath(std::string&& exepath);
+
+	/*!
+	  \brief A static version of static_fields()
+	  \return The group of field infos available.
+	 */
+	static static_struct::field_infos get_static_fields();
+
+protected:
+	// Parameters provided at thread info construction phase.
+	// Notice: the struct instance is shared among all the thread info instances.
+	// Notice 2: this should be a plain const reference, but use a shared_ptr or the compiler will
+	// complain about referencing a member (m_input_plugin) whose lifetime is shorter than the
+	// ctor_params object in sinsp constructor.
+	const std::shared_ptr<ctor_params> m_params;
 
 private:
 	sinsp_threadinfo* get_cwd_root();
@@ -685,189 +621,4 @@ public:
 protected:
 	std::unordered_map<int64_t, ptr_t> m_threads;
 	const ptr_t m_nullptr_ret;  // needed for returning a reference
-};
-
-///////////////////////////////////////////////////////////////////////////////
-// This class manages the thread table
-///////////////////////////////////////////////////////////////////////////////
-class SINSP_PUBLIC sinsp_thread_manager : public libsinsp::state::table<int64_t> {
-public:
-	sinsp_thread_manager(sinsp* inspector);
-	void clear();
-
-	std::unique_ptr<sinsp_threadinfo> new_threadinfo() const;
-
-	std::unique_ptr<sinsp_fdinfo> new_fdinfo() const;
-
-	void set_tinfo_shared_dynamic_fields(sinsp_threadinfo& tinfo) const;
-	void set_fdinfo_shared_dynamic_fields(sinsp_fdinfo& fdinfo) const;
-
-	const threadinfo_map_t::ptr_t& add_thread(std::unique_ptr<sinsp_threadinfo> threadinfo,
-	                                          bool from_scap_proctable);
-	sinsp_threadinfo* find_new_reaper(sinsp_threadinfo*);
-	void remove_thread(int64_t tid);
-	// Returns true if the table is actually scanned
-	// NOTE: this is implemented in sinsp.cpp so we can inline it from there
-	inline bool remove_inactive_threads();
-	void remove_main_thread_fdtable(sinsp_threadinfo* main_thread);
-	void fix_sockets_coming_from_proc();
-	void reset_child_dependencies();
-	void create_thread_dependencies_after_proc_scan();
-	/*!
-	  \brief Look up a thread given its tid and return its information,
-	   and optionally go dig into proc if the thread is not in the thread table.
-
-	  \param tid the ID of the thread. In case of multi-thread processes,
-	   this corresponds to the PID.
-	  \param query_os_if_not_found if true, the library will search for this
-	   thread's information in proc, use the result to create a new thread
-	   entry, and return the new entry.
-
-	  \return the \ref sinsp_threadinfo object containing full thread information
-	   and state.
-
-	  \note if you are interested in a process' information, just give this
-	  function with the PID of the process.
-
-	  @throws a sinsp_exception containing the error string is thrown in case
-	   of failure.
-	*/
-
-	const threadinfo_map_t::ptr_t& get_thread_ref(int64_t tid,
-	                                              bool query_os_if_not_found = false,
-	                                              bool lookup_only = true,
-	                                              bool main_thread = false);
-
-	//
-	// Note: lookup_only should be used when the query for the thread is made
-	//       not as a consequence of an event for that thread arriving, but
-	//       just for lookup reason. In that case, m_lastaccess_ts is not updated
-	//       and m_last_tinfo is not set.
-	//
-	const threadinfo_map_t::ptr_t& find_thread(int64_t tid, bool lookup_only);
-
-	void dump_threads_to_file(scap_dumper_t* dumper);
-
-	uint32_t get_thread_count() { return (uint32_t)m_threadtable.size(); }
-
-	threadinfo_map_t* get_threads() { return &m_threadtable; }
-
-	std::set<uint16_t> m_server_ports;
-
-	void set_max_thread_table_size(uint32_t value);
-
-	int32_t get_m_n_proc_lookups() const { return m_n_proc_lookups; }
-	int32_t get_m_n_main_thread_lookups() const { return m_n_main_thread_lookups; }
-	uint64_t get_m_n_proc_lookups_duration_ns() const { return m_n_proc_lookups_duration_ns; }
-	void reset_thread_counters() {
-		m_n_proc_lookups = 0;
-		m_n_main_thread_lookups = 0;
-		m_n_proc_lookups_duration_ns = 0;
-	}
-
-	void set_m_max_n_proc_lookups(int32_t val) { m_max_n_proc_lookups = val; }
-	void set_m_max_n_proc_socket_lookups(int32_t val) { m_max_n_proc_socket_lookups = val; }
-
-	// ---- libsinsp::state::table implementation ----
-
-	size_t entries_count() const override { return m_threadtable.size(); }
-
-	void clear_entries() override { m_threadtable.clear(); }
-
-	std::unique_ptr<libsinsp::state::table_entry> new_entry() const override;
-
-	bool foreach_entry(std::function<bool(libsinsp::state::table_entry& e)> pred) override {
-		return m_threadtable.loop([&pred](sinsp_threadinfo& e) { return pred(e); });
-	}
-
-	std::shared_ptr<libsinsp::state::table_entry> get_entry(const int64_t& key) override {
-		return find_thread(key, false);
-	}
-
-	std::shared_ptr<libsinsp::state::table_entry> add_entry(
-	        const int64_t& key,
-	        std::unique_ptr<libsinsp::state::table_entry> entry) override {
-		if(!entry) {
-			throw sinsp_exception("null entry added to thread table");
-		}
-		auto tinfo = dynamic_cast<sinsp_threadinfo*>(entry.get());
-		if(!tinfo) {
-			throw sinsp_exception("unknown entry type added to thread table");
-		}
-		entry.release();
-		tinfo->m_tid = key;
-		return add_thread(std::unique_ptr<sinsp_threadinfo>(tinfo), false);
-	}
-
-	bool erase_entry(const int64_t& key) override {
-		// todo(jasondellaluce): should we trigger the whole removal logic,
-		// or should we just erase the table entry?
-		// todo(jasondellaluce): should we make m_tid_to_remove a list, in case
-		// we have more than one thread removed in a given event loop iteration?
-		if(m_threadtable.get(key)) {
-			this->remove_thread(key);
-			return true;
-		}
-		return false;
-	}
-
-	inline const std::shared_ptr<thread_group_info>& get_thread_group_info(int64_t pid) const {
-		auto tgroup = m_thread_groups.find(pid);
-		if(tgroup != m_thread_groups.end()) {
-			return tgroup->second;
-		}
-		return m_nullptr_tginfo_ret;
-	}
-
-	inline void set_thread_group_info(int64_t pid,
-	                                  const std::shared_ptr<thread_group_info>& tginfo) {
-		/* It should be impossible to have a pid conflict...
-		 * Right now we manage it but we could also remove it.
-		 */
-		auto ret = m_thread_groups.insert({pid, tginfo});
-		if(!ret.second) {
-			m_thread_groups.erase(ret.first);
-			m_thread_groups.insert({pid, tginfo});
-		}
-	}
-
-	void create_thread_dependencies(const std::shared_ptr<sinsp_threadinfo>& tinfo);
-
-	void thread_to_scap(sinsp_threadinfo& tinfo, scap_threadinfo* sctinfo);
-
-	inline uint64_t get_last_flush_time_ns() const { return m_last_flush_time_ns; }
-
-	inline void set_last_flush_time_ns(uint64_t v) { m_last_flush_time_ns = v; }
-
-	inline uint32_t get_max_thread_table_size() const { return m_max_thread_table_size; }
-
-private:
-	inline void clear_thread_pointers(sinsp_threadinfo& threadinfo);
-	void free_dump_fdinfos(std::vector<scap_fdinfo*>* fdinfos_to_free);
-
-	sinsp* m_inspector;
-	std::shared_ptr<sinsp_stats_v2> m_sinsp_stats_v2;
-
-	/* the key is the pid of the group, and the value is a shared pointer to the thread_group_info
-	 */
-	std::unordered_map<int64_t, std::shared_ptr<thread_group_info>> m_thread_groups;
-	threadinfo_map_t m_threadtable;
-	int64_t m_last_tid;
-	std::shared_ptr<sinsp_threadinfo> m_last_tinfo;
-	uint64_t m_last_flush_time_ns;
-	// Increased legacy default of 131072 in January 2024 to prevent
-	// possible drops due to full threadtable on more modern servers
-	const uint32_t m_thread_table_default_size = 262144;
-	uint32_t m_max_thread_table_size;
-	int32_t m_n_proc_lookups = 0;
-	uint64_t m_n_proc_lookups_duration_ns = 0;
-	int32_t m_n_main_thread_lookups = 0;
-	int32_t m_max_n_proc_lookups = -1;
-	int32_t m_max_n_proc_socket_lookups = -1;
-
-	std::shared_ptr<libsinsp::state::dynamic_struct::field_infos> m_fdtable_dyn_fields;
-	const std::shared_ptr<sinsp_threadinfo>
-	        m_nullptr_tinfo_ret;  // needed for returning a reference
-	const std::shared_ptr<thread_group_info>
-	        m_nullptr_tginfo_ret;  // needed for returning a reference
 };
