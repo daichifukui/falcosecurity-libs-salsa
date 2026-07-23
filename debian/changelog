@@ -1,4 +1,10 @@
-falcosecurity-libs (0.23.2-2) unstable; urgency=medium
+falcosecurity-libs (0.23.2-3) unstable; urgency=medium
+
+  * Upload to unstable
+
+ -- Dima Kogan <dkogan@debian.org>  Thu, 23 Jul 2026 14:30:55 -0700
+
+falcosecurity-libs (0.23.2-1) experimental; urgency=medium
 
   * New upstream version 0.23.2
 
