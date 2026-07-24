@@ -1,7 +1,8 @@
 Source: falcosecurity-libs
 Section: libdevel
 Priority: optional
-Maintainer: Dima Kogan <dkogan@debian.org>
+Maintainer: Debian Security Tools <team+pkg-security@tracker.debian.org>
+Uploaders: Dima Kogan <dkogan@debian.org>
 Build-Depends: dpkg-dev (>= 1.22.5),
                cmake,
                debhelper-compat (= 13),
