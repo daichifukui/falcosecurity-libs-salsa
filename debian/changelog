@@ -1,6 +1,6 @@
-falcosecurity-libs (0.23.2-4) unstable; urgency=medium
+falcosecurity-libs (0.23.2-2) unstable; urgency=medium
 
-  * Upload to unstable
+  * Package moved to the pkg-security team
 
  -- Dima Kogan <dkogan@debian.org>  Thu, 23 Jul 2026 14:30:55 -0700
 
