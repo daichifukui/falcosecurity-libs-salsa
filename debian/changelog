@@ -1,3 +1,9 @@
+falcosecurity-libs (0.23.2-3) unstable; urgency=medium
+
+  * Added shlibs file to generate versioned Depends
+
+ -- Dima Kogan <dkogan@debian.org>  Tue, 28 Jul 2026 15:34:16 -0700
+
 falcosecurity-libs (0.23.2-2) unstable; urgency=medium
 
   * Package moved to the pkg-security team
