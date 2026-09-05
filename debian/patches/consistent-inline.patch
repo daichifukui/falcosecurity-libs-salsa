@@ -1,3 +1,5 @@
+Forwarded: https://github.com/falcosecurity/libs/pull/3089
+Closes: #1143651
 diff --git a/userspace/libsinsp/fdtable.cpp b/userspace/libsinsp/fdtable.cpp
 index 046eb61..d27dae8 100644
 --- a/userspace/libsinsp/fdtable.cpp
