@@ -1,0 +1,34 @@
+diff --git a/userspace/libsinsp/fdtable.cpp b/userspace/libsinsp/fdtable.cpp
+index 046eb61..d27dae8 100644
+--- a/userspace/libsinsp/fdtable.cpp
++++ b/userspace/libsinsp/fdtable.cpp
+@@ -31,13 +31,13 @@ sinsp_fdtable::sinsp_fdtable(const std::shared_ptr<ctor_params>& params):
+         built_in_table{"file_descriptors", &s_fdtable_static_fields},
+         m_params{params},
+         m_tid{0} {
+ 	reset_cache();
+ }
+ 
+-inline const std::shared_ptr<sinsp_fdinfo>& sinsp_fdtable::find_ref(int64_t fd) {
++const std::shared_ptr<sinsp_fdinfo>& sinsp_fdtable::find_ref(int64_t fd) {
+ 	//
+ 	// Try looking up in our simple cache
+ 	//
+ 	if(m_last_accessed_fd != -1 && fd == m_last_accessed_fd) {
+ 		if(m_params->m_sinsp_stats_v2) {
+ 			m_params->m_sinsp_stats_v2->m_n_cached_fd_lookups++;
+@@ -64,13 +64,13 @@ inline const std::shared_ptr<sinsp_fdinfo>& sinsp_fdtable::find_ref(int64_t fd)
+ 		m_last_accessed_fdinfo = fdit->second;
+ 		lookup_device(*m_last_accessed_fdinfo);
+ 		return m_last_accessed_fdinfo;
+ 	}
+ }
+ 
+-inline const std::shared_ptr<sinsp_fdinfo>& sinsp_fdtable::add_ref(
++const std::shared_ptr<sinsp_fdinfo>& sinsp_fdtable::add_ref(
+         int64_t fd,
+         std::shared_ptr<sinsp_fdinfo>&& fdinfo) {
+ 	if(fdinfo->dynamic_fields() != dynamic_fields()) {
+ 		throw sinsp_exception("adding entry with incompatible dynamic defs to fd table");
+ 	}
+ 
