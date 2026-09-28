@@ -1,0 +1,37 @@
+From: =?utf-8?q?Pierre-Elliott_B=C3=A9cue?=
+ <pierre-elliott.becue@canonical.com>
+Date: Mon, 28 Sep 2026 17:56:38 +0200
+Subject: libsinsp.pc: require tbb32 instead of tbb on 32-bit platforms
+
+oneTBB installs its pkg-config file as tbb32.pc instead of tbb.pc when
+CMAKE_SIZEOF_VOID_P is not 8 (see src/tbb/CMakeLists.txt in oneTBB), but
+libsinsp.pc unconditionally lists "tbb" in Requires.private. As a result,
+"pkg-config libsinsp" fails on 32-bit architectures such as armhf, and
+consumers do not detect libsinsp (e.g. wireshark does not build falcodump
+and FTBFS on armhf, see #1146020).
+
+Use the same condition as oneTBB to pick the right module name.
+
+Forwarded: no
+---
+ userspace/libsinsp/CMakeLists.txt | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/userspace/libsinsp/CMakeLists.txt b/userspace/libsinsp/CMakeLists.txt
+index ce1f171..a26525f 100644
+--- a/userspace/libsinsp/CMakeLists.txt
++++ b/userspace/libsinsp/CMakeLists.txt
+@@ -136,7 +136,12 @@ set(SINSP_PKGCONFIG_REQUIRES_PRIVATE re2)
+ 
+ if(NOT EMSCRIPTEN)
+ 	target_link_libraries(sinsp PRIVATE "${TBB_LIB}")
+-	list(APPEND SINSP_PKGCONFIG_REQUIRES_PRIVATE tbb)
++	# oneTBB names its pkg-config module tbb32 on 32-bit platforms
++	if(CMAKE_SIZEOF_VOID_P EQUAL 8)
++		list(APPEND SINSP_PKGCONFIG_REQUIRES_PRIVATE tbb)
++	else()
++		list(APPEND SINSP_PKGCONFIG_REQUIRES_PRIVATE tbb32)
++	endif()
+ endif()
+ 
+ if(USE_BUNDLED_VALIJSON)

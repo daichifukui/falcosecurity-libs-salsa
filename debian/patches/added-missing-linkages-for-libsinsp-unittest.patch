@@ -1,5 +1,13 @@
+From: Debian Security Tools <team+pkg-security@tracker.debian.org>
+Date: Mon, 28 Sep 2026 17:54:03 +0200
+Subject: added-missing-linkages-for-libsinsp-unittest
+
+---
+ userspace/libsinsp/test/CMakeLists.txt | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
 diff --git a/userspace/libsinsp/test/CMakeLists.txt b/userspace/libsinsp/test/CMakeLists.txt
-index fb8c467..aee33d4 100644
+index bdea9a1..2488836 100644
 --- a/userspace/libsinsp/test/CMakeLists.txt
 +++ b/userspace/libsinsp/test/CMakeLists.txt
 @@ -220,10 +220,10 @@ target_include_directories(

@@ -1,6 +1,13 @@
-Author: Andreas Beckmann <anbe@debian.org>
-Description: dkms.conf: declare BUILD_EXCLUSIVE_KERNEL_MIN="2.6.33"
+From: Andreas Beckmann <anbe@debian.org>
+Date: Mon, 28 Sep 2026 17:54:03 +0200
+Subject: dkms.conf: declare BUILD_EXCLUSIVE_KERNEL_MIN="2.6.33"
 
+---
+ driver/dkms.conf.in | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/driver/dkms.conf.in b/driver/dkms.conf.in
+index 1d97810..c5e08c6 100644
 --- a/driver/dkms.conf.in
 +++ b/driver/dkms.conf.in
 @@ -1,5 +1,9 @@
