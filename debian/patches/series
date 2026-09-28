@@ -6,3 +6,4 @@ added-missing-linkages-for-libsinsp-unittest.patch
 dkms.conf-updates.patch
 make-scap-libs-static.patch
 consistent-inline.patch
+libsinsp-pkgconfig-tbb32-on-32bit.patch
