@@ -12,7 +12,7 @@ and FTBFS on armhf, see #1146020).
 
 Use the same condition as oneTBB to pick the right module name.
 
-Forwarded: no
+Forwarded: https://github.com/falcosecurity/libs/issues/3121
 ---
  userspace/libsinsp/CMakeLists.txt | 7 ++++++-
  1 file changed, 6 insertions(+), 1 deletion(-)
