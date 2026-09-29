@@ -1,9 +1,12 @@
-falcosecurity-libs (0.23.2-6) experimental; urgency=medium
+falcosecurity-libs (0.23.2-6) unstable; urgency=medium
 
   [ Adrian Bunk ]
   * Correct the soversion. (Closes: #1147298)
 
- -- Adrian Bunk <bunk@debian.org>  Thu, 24 Sep 2026 14:57:37 +0300
+  [ Pierre-Elliott Bécue ]
+  * Import two patches from upstream for s390x builds
+
+ -- Pierre-Elliott Bécue <peb@debian.org>  Tue, 29 Sep 2026 10:41:59 +0200
 
 falcosecurity-libs (0.23.2-5) unstable; urgency=medium
 
