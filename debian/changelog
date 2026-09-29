@@ -1,3 +1,10 @@
+falcosecurity-libs (0.23.2-6) experimental; urgency=medium
+
+  [ Adrian Bunk ]
+  * Correct the soversion. (Closes: #1147298)
+
+ -- Adrian Bunk <bunk@debian.org>  Thu, 24 Sep 2026 14:57:37 +0300
+
 falcosecurity-libs (0.23.2-5) unstable; urgency=medium
 
   [ Pierre-Elliott Bécue ]
