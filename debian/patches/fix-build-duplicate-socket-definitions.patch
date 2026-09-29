@@ -1,11 +1,16 @@
+From: Debian Security Tools <team+pkg-security@tracker.debian.org>
+Date: Mon, 28 Sep 2026 17:54:03 +0200
+Subject: fix-build-duplicate-socket-definitions
+
+---
+ driver/ppm_flag_helpers.h | 81 +++++++++++++++++++++++++----------------------
+ 1 file changed, 44 insertions(+), 37 deletions(-)
+
 diff --git a/driver/ppm_flag_helpers.h b/driver/ppm_flag_helpers.h
-index d47ecc2..751a869 100644
+index 1bd2052..fa1a315 100644
 --- a/driver/ppm_flag_helpers.h
 +++ b/driver/ppm_flag_helpers.h
-@@ -976,49 +976,20 @@ static __always_inline uint8_t sockopt_optname_to_scap(int level, int optname) {
- 		return PPM_SOCKOPT_SO_RCVLOWAT;
- #endif
- #ifdef SO_SNDLOWAT
+@@ -979,43 +979,14 @@ static __always_inline uint8_t sockopt_optname_to_scap(int level, int optname) {
  	case SO_SNDLOWAT:
  		return PPM_SOCKOPT_SO_SNDLOWAT;
  #endif
@@ -49,13 +54,7 @@ index d47ecc2..751a869 100644
  #ifdef SO_SECURITY_AUTHENTICATION
  	case SO_SECURITY_AUTHENTICATION:
  		return PPM_SOCKOPT_SO_SECURITY_AUTHENTICATION;
- #endif
- #ifdef SO_SECURITY_ENCRYPTION_TRANSPORT
- 	case SO_SECURITY_ENCRYPTION_TRANSPORT:
-@@ -1142,20 +1113,56 @@ static __always_inline uint8_t sockopt_optname_to_scap(int level, int optname) {
- 		// Basically, when labels values are similar AND the switch has many labels,
- 		// compiler tends to build a jump table as optimization.
- 		// This breaks with eBPF, and in our Makefile we already have the -fno-jump-tables;
+@@ -1145,14 +1116,50 @@ static __always_inline uint8_t sockopt_optname_to_scap(int level, int optname) {
  		// most probably clang5 had some kind of bug that caused -O2 mode to still use jump tables.
  		// Let's add a "very distant" label value to forcefully disable jump table.
  		//
@@ -63,14 +62,15 @@ index d47ecc2..751a869 100644
 -		// otherwise this label will be skipped by compiler.
 -		ASSERT(false);
 -		return PPM_SOCKOPT_UNKNOWN;
+-#endif
+-	default:
+-		ASSERT(false);
+-		return PPM_SOCKOPT_UNKNOWN;
 +			// DO NOT merge with below default case
 +			// otherwise this label will be skipped by compiler.
 +			ASSERT(false);
 +			return PPM_SOCKOPT_UNKNOWN;
- #endif
--	default:
--		ASSERT(false);
--		return PPM_SOCKOPT_UNKNOWN;
++#endif
 +		default:
 +
 +                    /* We use this workaround to avoid 2 switch cases with the same value.
@@ -113,6 +113,3 @@ index d47ecc2..751a869 100644
  	}
  }
  
- /* XXX this is very basic for the moment, we'll need to improve it */
- static __always_inline uint16_t poll_events_to_scap(short revents) {
- 	uint16_t res = 0;

@@ -1,3 +1,10 @@
+falcosecurity-libs (0.23.2-5) UNRELEASED; urgency=medium
+
+  * d/p/libsinsp-pkgconfig-tbb32-on-32bit.patch: fix tbb requirements for
+    pkg-config
+
+ -- Pierre-Elliott Bécue <peb@debian.org>  Mon, 28 Sep 2026 17:57:24 +0200
+
 falcosecurity-libs (0.23.2-4) unstable; urgency=medium
 
   * Fixed FTBFS (Closes: #1143651)

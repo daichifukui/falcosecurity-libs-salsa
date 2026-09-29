@@ -1,10 +1,20 @@
-Description: scap_event_schema, scap_platform are static
- Currently the build doesn't set the proper NEEDED tags in users of these
- libraries, which makes lintian complain. Making these static makes this not
- matter. Thanks to Eugene San <eugenesan@gmail.com>
+From: Debian Security Tools <team+pkg-security@tracker.debian.org>
+Date: Mon, 28 Sep 2026 17:54:03 +0200
+Subject: scap_event_schema, scap_platform are static
+
+Currently the build doesn't set the proper NEEDED tags in users of these
+libraries, which makes lintian complain. Making these static makes this not
+matter. Thanks to Eugene San <eugenesan@gmail.com>
+---
+ userspace/libscap/CMakeLists.txt       | 1 +
+ userspace/libscap/linux/CMakeLists.txt | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/userspace/libscap/CMakeLists.txt b/userspace/libscap/CMakeLists.txt
+index 4e2bd9a..eaac3d1 100644
 --- a/userspace/libscap/CMakeLists.txt
 +++ b/userspace/libscap/CMakeLists.txt
-@@ -94,6 +94,7 @@
+@@ -94,6 +94,7 @@ set(SCAP_PKGCONFIG_REQUIRES_PRIVATE zlib)
  
  add_library(
  	scap_event_schema
@@ -12,6 +22,8 @@ Description: scap_event_schema, scap_platform are static
  	scap_event.c
  	ppm_sc_names.c
  	scap_print_event.c
+diff --git a/userspace/libscap/linux/CMakeLists.txt b/userspace/libscap/linux/CMakeLists.txt
+index 3f47b78..5a43edd 100644
 --- a/userspace/libscap/linux/CMakeLists.txt
 +++ b/userspace/libscap/linux/CMakeLists.txt
 @@ -14,6 +14,7 @@

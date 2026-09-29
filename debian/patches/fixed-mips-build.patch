@@ -1,11 +1,16 @@
+From: Debian Security Tools <team+pkg-security@tracker.debian.org>
+Date: Mon, 28 Sep 2026 17:54:03 +0200
+Subject: fixed-mips-build
+
+---
+ driver/syscall_table.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
 diff --git a/driver/syscall_table.c b/driver/syscall_table.c
-index 8f4e9de..3832655 100644
+index 095fdd9..9f378fc 100644
 --- a/driver/syscall_table.c
 +++ b/driver/syscall_table.c
-@@ -7,13 +7,13 @@ This file is dual licensed under either the MIT or GPL 2. See MIT.txt
- or GPL2.txt for full copies of the license.
- 
- */
+@@ -10,7 +10,7 @@ or GPL2.txt for full copies of the license.
  
  #include "ppm_events_public.h"
  
@@ -14,6 +19,3 @@ index 8f4e9de..3832655 100644
  #define SYSCALL_TABLE_ID0 __NR_Linux
  #else
  #define SYSCALL_TABLE_ID0 0
- #endif
- 
- 

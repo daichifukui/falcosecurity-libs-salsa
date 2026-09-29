@@ -1,13 +1,17 @@
-Author: Gianfranco Costamagna
+From: Debian Security Tools <team+pkg-security@tracker.debian.org>
+Date: Mon, 28 Sep 2026 17:54:03 +0200
+Subject: fix-build-32bit
+
 Origin: https://github.com/falcosecurity/libs/issues/1203#issuecomment-1706496083
+---
+ driver/syscall_compat.h | 2 ++
+ 1 file changed, 2 insertions(+)
+
 diff --git a/driver/syscall_compat.h b/driver/syscall_compat.h
 index 485a875..951aab1 100644
 --- a/driver/syscall_compat.h
 +++ b/driver/syscall_compat.h
-@@ -9,7 +9,9 @@
- #elif defined(__powerpc__)
- #include "syscall_compat_ppc64le.h"
- #elif defined(__riscv)
+@@ -12,4 +12,6 @@
  #include "syscall_compat_riscv64.h"
  #elif defined(__loongarch__)
  #include "syscall_compat_loongarch64.h"
