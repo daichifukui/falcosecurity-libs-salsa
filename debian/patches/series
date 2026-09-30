@@ -7,3 +7,6 @@ dkms.conf-updates.patch
 make-scap-libs-static.patch
 consistent-inline.patch
 libsinsp-pkgconfig-tbb32-on-32bit.patch
+0001-fix-libraries-The-shared-library-soversion-also-has-.patch
+compile-support-for-s390-compat.patch
+replace_usage_of_pgprot_val_as_lvalue.patch
