@@ -1,6 +1,9 @@
+Version: 5
+Template: GitHub
+Owner: falcosecurity
+Project: libs
+# Only 0.x tags are libs releases, X.Y.Z+driver tags are driver releases
+Matching-Pattern: https://api.github.com/repos/[^/]+/[^/]+/git/refs/tags/(0\.\d[-+.:~\da-zA-Z]*)(?:(?=")|$)
 # The uversionmangle string maps any pre-release to an older version than
 # everything else, so we don't consider that version
-
-version=4
-opts=uversionmangle=s/^(.*)(RC|rc|pre|dev|beta|alpha)/~$1$2/ \
-https://github.com/falcosecurity/libs/tags .*/(0\.\d\S+)\.tar\.gz
+Uversion-Mangle: s/^(.*)(RC|rc|pre|dev|beta|alpha)/~$1$2/

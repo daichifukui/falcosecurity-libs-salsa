@@ -26,8 +26,9 @@ falcosecurity-libs (0.23.2-5.1~exp1) experimental; urgency=medium
   * d/libfalcosecurity0.23.shlibs: add the missing shlibs
   * d/copyright: refresh; driver/ is GPL-2 or MIT, document the
     kernel-derived files and Istio's base64.h, drop obsolete stanzas
+  * d/watch: update to v5
 
- -- Pierre-Elliott Bécue <peb@debian.org>  Wed, 30 Sep 2026 23:18:18 +0200
+ -- Pierre-Elliott Bécue <peb@debian.org>  Thu, 01 Oct 2026 00:32:40 +0200
 
 falcosecurity-libs (0.23.2-5) unstable; urgency=medium
 
