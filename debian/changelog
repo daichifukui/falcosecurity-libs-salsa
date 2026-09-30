@@ -1,4 +1,6 @@
-falcosecurity-libs (0.23.2-6~exp1) experimental; urgency=medium
+falcosecurity-libs (0.23.2-5.1~exp1) experimental; urgency=medium
+
+  * Non-maintainer upload (acked by dkogan)
 
   [ Adrian Bunk ]
   * Correct the soversion. (Closes: #1147298)
