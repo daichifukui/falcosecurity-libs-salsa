@@ -4,126 +4,61 @@ Upstream-Contact: https://falco.org
 Source: https://github.com/falcosecurity/libs
 
 Files: *
-Copyright: 2021-2026 The Falco Authors
+Copyright: 2021-2025 The Falco Authors
 License: Apache-2.0
 
 Files: debian/*
-Copyright: 2022-2023 Dima Kogan <dkogan@debian.org>
+Copyright: 2022-2026 Dima Kogan <dkogan@debian.org>
 License: Apache-2.0
 
 Files: driver/*
-Copyright: 2021-2026 The Falco Authors
-License: MIT
+Copyright: 2021-2025 The Falco Authors
+License: GPL-2 or MIT
+Comment: See NOTICES, driver/GPL2.txt and driver/MIT.txt.
 
-Files: driver/ppm_syscall.h
-Copyright: 2008-2009 Red Hat, Inc
+Files: driver/modern_bpf/definitions/*/vmlinux.h
+Copyright: Linux kernel contributors
 License: GPL-2
+Comment: Kernel type definitions generated with bpftool from the BTF data
+ of Linux kernel builds. The files carry no licence header, so the
+ licence of the Linux kernel is assumed.
+
+Files: driver/ppm_cputime.c
+Copyright: 2023 The Falco Authors
+           Linux kernel contributors
+License: GPL-2
+Comment: Tagged "GPL-2.0-only OR MIT" upstream, but it contains functions
+ copied from the Linux kernel (kernel/sched/cputime.c, kernel/time/time.c),
+ which are GPL-2 only.
 
 Files: userspace/libscap/compat/bpf.h
 Copyright: 2011-2014 PLUMgrid
-License: GPL-2
+License: GPL-2 with Linux-syscall-note exception
+
+Files: userspace/libscap/compat/bpf_common.h
+Copyright: Linux kernel contributors
+License: GPL-2 with Linux-syscall-note exception
 
 Files: userspace/libscap/compat/perf_event.h
 Copyright:
  2008-2009 Thomas Gleixner <tglx@linutronix.de>
  2008-2011 Red Hat, Inc., Ingo Molnar, Peter Zijlstra
-License: GPL-2
+License: GPL-2 with Linux-syscall-note exception
 
-Files: userspace/libsinsp/cri-v1alpha2.proto
-Copyright: 2018 The Kubernetes Authors
-License: Apache-2.0
-
-Files: userspace/libsinsp/cri-v1.proto
-Copyright: 2020 The Kubernetes Authors
-License: Apache-2.0
-
-Files:
- userspace/libsinsp/http_parser.c
- userspace/libsinsp/http_parser.h
- userspace/libsinsp/uri_parser.c
- userspace/libsinsp/uri_parser.h
-Copyright: Nginx, Joyent, and other Node contributors
-License: MIT
-
-Files: cmake/modules/GetGitRevisionDescription.cmake
-Copyright: 2009-2010 Iowa State University
-License: Boost-1.0
-
-Files: userspace/libscap/engine/gvisor/proto/pkg/sentry/seccheck/points/common.proto
-       userspace/libscap/engine/gvisor/proto/pkg/sentry/seccheck/points/container.proto
-       userspace/libscap/engine/gvisor/proto/pkg/sentry/seccheck/points/sentry.proto
-       userspace/libscap/engine/gvisor/proto/pkg/sentry/seccheck/points/syscall.proto
+Files: userspace/libscap/engine/gvisor/proto/*
 Copyright: 2022 The gVisor Authors
 License: Apache-2.0
 
-Files: semgrep/*
+Files: userspace/libsinsp/base64.h
+Copyright: 2019 Istio Authors
+           2024 The Falco Authors
+License: Apache-2.0
+
+Files: semgrep/insecure-api/insecure-api-gets.yaml
+       semgrep/insecure-api/insecure-api-sprintf-vsprintf.yaml
+       semgrep/insecure-api/insecure-api-strcpy-stpcpy-strcat.yaml
 Copyright: 2022 Marco Ivaldi <raptor@0xdeadbeef.info>
 License: MIT
-
-License: BSD-1
- Redistribution and use in source and binary forms, with or without
- modification, are permitted provided that the following conditions are met:
- .
-     * Redistributions of source code must retain the above copyright
-       notice, this list of conditions and the following disclaimer.
- .
- THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
- IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
- PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
- OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
- LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
- NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
- SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-License: BSD-2
- Redistribution and use in source and binary forms, with or without
- modification, are permitted provided that the following conditions are met:
- .
- 1. Redistributions of source code must retain the above copyright notice, this
-    list of conditions and the following disclaimer.
- 2. Redistributions in binary form must reproduce the above copyright notice,
-    this list of conditions and the following disclaimer in the documentation
-    and/or other materials provided with the distribution.
- .
- THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
- ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
- (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
- LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
- ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
- SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-License: BSD-3
- Redistribution and use in source and binary forms, with or without
- modification, are permitted provided that the following conditions are met:
- .
-   1. Redistributions of source code must retain the above copyright notice,
-      this list of conditions and the following disclaimer.
- .
-   2. Redistributions in binary form must reproduce the above copyright
-      notice, this list of conditions and the following disclaimer in the
-      documentation and/or other materials provided with the distribution.
- .
-   3. The name of the author may be used to endorse or promote products
-      derived from this software without specific prior written permission.
- .
- THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR IMPLIED
- WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
- MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
- EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
- SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
- OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, 
- WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
- OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
- ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 License: MIT
  Permission is hereby granted, free of charge, to any person obtaining
@@ -169,27 +104,23 @@ License: GPL-2
  On Debian systems, the complete text of version 2 of the GNU General
  Public License can be found in '/usr/share/common-licenses/GPL-2'.
 
-License: Boost-1.0
- Boost Software License - Version 1.0 - August 17th, 2003
+License: GPL-2 with Linux-syscall-note exception
+ This program is free software; you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation; version 2 dated June, 1991.
  .
- Permission is hereby granted, free of charge, to any person or organization
- obtaining a copy of the software and accompanying documentation covered by
- this license (the "Software") to use, reproduce, display, distribute,
- execute, and transmit the Software, and to prepare derivative works of the
- Software, and to permit third-parties to whom the Software is furnished to
- do so, all subject to the following:
+ NOTE! This copyright does *not* cover user programs that use kernel
+ services by normal system calls - this is merely considered normal use
+ of the kernel, and does *not* fall under the heading of "derived work".
+ Also note that the GPL below is copyrighted by the Free Software
+ Foundation, but the instance of code that it refers to (the Linux
+ kernel) is copyrighted by me and others who actually wrote it.
  .
- The copyright notices in the Software and this entire statement, including
- the above license grant, this restriction and the following disclaimer,
- must be included in all copies of the Software, in whole or in part, and
- all derivative works of the Software, unless such copies or derivative
- works are solely in the form of machine-executable object code generated by
- a source language processor.
+ Also note that the only valid version of the GPL as far as the kernel
+ is concerned is _this_ particular version of the license (ie v2, not
+ v2.2 or v3.x or whatever), unless explicitly otherwise stated.
  .
- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
- SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
- FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
- ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
- DEALINGS IN THE SOFTWARE.
+ Linus Torvalds
+ .
+ On Debian systems, the complete text of version 2 of the GNU General
+ Public License can be found in '/usr/share/common-licenses/GPL-2'.
