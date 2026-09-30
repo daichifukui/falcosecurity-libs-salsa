@@ -11,6 +11,16 @@ falcosecurity-libs (0.23.2-5.1~exp1) experimental; urgency=medium
     - libfalcosecurity0.23 Breaks/Replaces libfalcosecurity0t64
       (both ship lib*.so.0.23.2) instead of the pre-t64 libfalcosecurity0
     - Bump Standards-Version to 4.7.4
+    - Drop the build and -dev dependencies no longer used upstream
+      (curl, OpenSSL, gRPC, protobuf, abseil, c-ares, jq, b64) and the
+      duplicate libjsoncpp-dev
+  * d/patches:
+    - Drop libsinsp-added-missing-libraries.patch: libsinsp no longer
+      uses protobuf, gRPC++ nor abseil, and the extra -l flags leaked
+      into libsinsp.pc
+    - Stop linking unit-test-libsinsp against protobuf and gRPC++
+  * d/rules: drop the WITH_CHISEL and CHISEL_TOOL_LIBRARY_NAME flags,
+    unused upstream
   * d/libfalcosecurity0.23.shlibs: add the missing shlibs
   * d/copyright: refresh; driver/ is GPL-2 or MIT, document the
     kernel-derived files and Istio's base64.h, drop obsolete stanzas

@@ -18,10 +18,10 @@ Forwarded: https://github.com/falcosecurity/libs/issues/3121
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/userspace/libsinsp/CMakeLists.txt b/userspace/libsinsp/CMakeLists.txt
-index ce1f171..a26525f 100644
+index 8b8b79b..d7941c5 100644
 --- a/userspace/libsinsp/CMakeLists.txt
 +++ b/userspace/libsinsp/CMakeLists.txt
-@@ -136,7 +136,12 @@ set(SINSP_PKGCONFIG_REQUIRES_PRIVATE re2)
+@@ -133,7 +133,12 @@ set(SINSP_PKGCONFIG_REQUIRES_PRIVATE re2)
  
  if(NOT EMSCRIPTEN)
  	target_link_libraries(sinsp PRIVATE "${TBB_LIB}")

@@ -3,31 +3,18 @@ Section: libdevel
 Priority: optional
 Maintainer: Debian Security Tools <team+pkg-security@tracker.debian.org>
 Uploaders: Dima Kogan <dkogan@debian.org>
-Build-Depends: dpkg-dev (>= 1.22.5),
+Build-Depends: debhelper-compat (= 13),
+               dpkg-dev (>= 1.22.5),
                cmake,
-               debhelper-compat (= 13),
-               libvalijson-dev (>= 0.6),
-               libb64-dev,
-               libc-ares-dev,
-               libcurl4-openssl-dev,
-               libgrpc++-dev,
-               libgrpc-dev,
-               libgtest-dev,
-               libjq-dev,
-               libjsoncpp-dev,
-               libprotobuf-dev,
-               libssl-dev,
-               libtbb-dev,
-               zlib1g-dev,
-               libjsoncpp-dev,
-               protobuf-compiler,
-               protobuf-compiler-grpc,
-               libprotobuf-dev,
-               libelf-dev,
-               libre2-dev,
                libcap-dev,
+               libelf-dev,
+               libgtest-dev,
+               libjsoncpp-dev,
+               libre2-dev,
+               libtbb-dev,
+               libvalijson-dev (>= 0.6),
                uthash-dev,
-               libabsl-dev
+               zlib1g-dev
 Build-Depends-Indep: dh-sequence-dkms
 Testsuite: autopkgtest-pkg-dkms
 Standards-Version: 4.7.4
@@ -43,7 +30,7 @@ Section: libs
 Architecture: amd64 arm64 armel armhf mips64el ppc64el riscv64 s390x
 Multi-Arch: same
 Pre-Depends: ${misc:Pre-Depends}
-Depends: ${shlibs:Depends}, ${misc:Depends}
+Depends: ${misc:Depends}, ${shlibs:Depends}
 Description: Core libraries for Falco and Sysdig
  Sysdig instruments your physical and virtual machines at the OS level
  by installing into the Linux kernel and capturing system calls and
@@ -59,17 +46,14 @@ Section: libdevel
 # Disabling i386 builds for now; broken upstream. See: https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1067619
 Architecture: amd64 arm64 armel armhf mips64el ppc64el riscv64 s390x
 Multi-Arch: same
-Depends: ${misc:Depends}, libfalcosecurity0.23 (= ${binary:Version}),
-  libcurl4-dev,
-  libjsoncpp-dev,
-  libre2-dev,
-  libprotobuf-dev,
-  libgrpc++-dev,
-  libabsl-dev,
-  libtbb-dev,
-  libelf-dev,
-  zlib1g-dev,
-  uthash-dev
+Depends: libelf-dev,
+         libfalcosecurity0.23 (= ${binary:Version}),
+         libjsoncpp-dev,
+         libre2-dev,
+         libtbb-dev,
+         uthash-dev,
+         zlib1g-dev,
+         ${misc:Depends}
 Description: Core libraries for Falco and Sysdig
  Sysdig instruments your physical and virtual machines at the OS level
  by installing into the Linux kernel and capturing system calls and
@@ -94,4 +78,3 @@ Description: Kernel driver for Falco and Sysdig
  .
  This package contains the sources for the kernel driver used by Falco and
  Sysdig to collect data
-

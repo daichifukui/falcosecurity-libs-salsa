@@ -1,7 +1,6 @@
 fix-build-32bit.patch
 fixed-mips-build.patch
 fix-build-duplicate-socket-definitions.patch
-libsinsp-added-missing-libraries.patch
 added-missing-linkages-for-libsinsp-unittest.patch
 dkms.conf-updates.patch
 make-scap-libs-static.patch

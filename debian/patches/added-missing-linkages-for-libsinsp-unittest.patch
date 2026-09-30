@@ -7,7 +7,7 @@ Subject: added-missing-linkages-for-libsinsp-unittest
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/userspace/libsinsp/test/CMakeLists.txt b/userspace/libsinsp/test/CMakeLists.txt
-index bdea9a1..2488836 100644
+index bdea9a1..32966cc 100644
 --- a/userspace/libsinsp/test/CMakeLists.txt
 +++ b/userspace/libsinsp/test/CMakeLists.txt
 @@ -220,10 +220,10 @@ target_include_directories(
@@ -15,11 +15,11 @@ index bdea9a1..2488836 100644
  if(NOT EMSCRIPTEN)
  	target_link_libraries(
 -		unit-test-libsinsp sinsp GTest::gtest GTest::gtest_main "${TBB_LIB}" "${JSONCPP_LIB}"
-+		unit-test-libsinsp sinsp GTest::gtest GTest::gtest_main "${TBB_LIB}" "${JSONCPP_LIB}" -lprotobuf -lgrpc++ -latomic
++		unit-test-libsinsp sinsp GTest::gtest GTest::gtest_main "${TBB_LIB}" "${JSONCPP_LIB}" -latomic
  	)
  else()
 -	target_link_libraries(unit-test-libsinsp sinsp GTest::gtest GTest::gtest_main "${JSONCPP_LIB}")
-+	target_link_libraries(unit-test-libsinsp sinsp GTest::gtest GTest::gtest_main "${JSONCPP_LIB}" -lprotobuf -lgrpc++ -latomic)
++	target_link_libraries(unit-test-libsinsp sinsp GTest::gtest GTest::gtest_main "${JSONCPP_LIB}" -latomic)
  endif()
  
  # Add some additional include directories associated with `ADDITIONAL_SINSP_TESTS_SUITE`
