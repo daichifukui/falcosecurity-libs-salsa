@@ -42,7 +42,6 @@ Description: Core libraries for Falco and Sysdig
  driver.
 
 Package: libfalcosecurity0-dev
-Section: libdevel
 # Disabling i386 builds for now; broken upstream. See: https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1067619
 Architecture: amd64 arm64 armel armhf mips64el ppc64el riscv64 s390x
 Multi-Arch: same
@@ -54,7 +53,7 @@ Depends: libelf-dev,
          uthash-dev,
          zlib1g-dev,
          ${misc:Depends}
-Description: Core libraries for Falco and Sysdig
+Description: Core libraries for Falco and Sysdig - header files
  Sysdig instruments your physical and virtual machines at the OS level
  by installing into the Linux kernel and capturing system calls and
  other OS events. Then, using sysdig's command line interface, you can

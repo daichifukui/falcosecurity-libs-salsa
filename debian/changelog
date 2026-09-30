@@ -14,6 +14,8 @@ falcosecurity-libs (0.23.2-5.1~exp1) experimental; urgency=medium
     - Drop the build and -dev dependencies no longer used upstream
       (curl, OpenSSL, gRPC, protobuf, abseil, c-ares, jq, b64) and the
       duplicate libjsoncpp-dev
+    - Give libfalcosecurity0-dev its own synopsis and drop its redundant
+      Section field
   * d/patches:
     - Drop libsinsp-added-missing-libraries.patch: libsinsp no longer
       uses protobuf, gRPC++ nor abseil, and the extra -l flags leaked
