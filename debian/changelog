@@ -1,10 +1,12 @@
-falcosecurity-libs (0.23.2-6) unstable; urgency=medium
+falcosecurity-libs (0.23.2-6~exp1) experimental; urgency=medium
 
   [ Adrian Bunk ]
   * Correct the soversion. (Closes: #1147298)
 
   [ Pierre-Elliott Bécue ]
   * Import two patches from upstream for s390x builds
+  * d/control: libfalcosecurity0.23 Breaks/Replaces libfalcosecurity0t64
+    (both ship lib*.so.0.23.2) instead of the pre-t64 libfalcosecurity0
 
  -- Pierre-Elliott Bécue <peb@debian.org>  Tue, 29 Sep 2026 10:41:59 +0200
 

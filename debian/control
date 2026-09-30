@@ -36,8 +36,8 @@ Vcs-Git: https://salsa.debian.org/debian/falcosecurity-libs.git
 Vcs-Browser: https://salsa.debian.org/debian/falcosecurity-libs
 
 Package: libfalcosecurity0.23
-Replaces: libfalcosecurity0
-Breaks: libfalcosecurity0 (<< ${source:Version})
+Replaces: libfalcosecurity0t64 (<< 0.23.2-6~)
+Breaks: libfalcosecurity0t64 (<< 0.23.2-6~)
 Section: libs
 # Disabling i386 builds for now; broken upstream. See: https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1067619
 Architecture: amd64 arm64 armel armhf mips64el ppc64el riscv64 s390x
