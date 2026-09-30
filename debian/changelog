@@ -7,10 +7,12 @@ falcosecurity-libs (0.23.2-5.1~exp1) experimental; urgency=medium
 
   [ Pierre-Elliott Bécue ]
   * Import two patches from upstream for s390x builds
-  * d/control: libfalcosecurity0.23 Breaks/Replaces libfalcosecurity0t64
-    (both ship lib*.so.0.23.2) instead of the pre-t64 libfalcosecurity0
+  * d/control:
+    - libfalcosecurity0.23 Breaks/Replaces libfalcosecurity0t64
+      (both ship lib*.so.0.23.2) instead of the pre-t64 libfalcosecurity0
+    - Bump Standards-Version to 4.7.4
 
- -- Pierre-Elliott Bécue <peb@debian.org>  Tue, 29 Sep 2026 10:41:59 +0200
+ -- Pierre-Elliott Bécue <peb@debian.org>  Wed, 30 Sep 2026 22:33:01 +0200
 
 falcosecurity-libs (0.23.2-5) unstable; urgency=medium
 
