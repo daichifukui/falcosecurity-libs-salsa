@@ -1,2 +1,7 @@
 libscap  0.23 libfalcosecurity0.23 (>= 0.23.2)
 libsinsp 0.23 libfalcosecurity0.23 (>= 0.23.2)
+libscap_engine_bpf 0.23 libfalcosecurity0.23 (>= 0.23.2)
+libscap_engine_kmod 0.23 libfalcosecurity0.23 (>= 0.23.2)
+libscap_engine_nodriver 0.23 libfalcosecurity0.23 (>= 0.23.2)
+libscap_engine_source_plugin 0.23 libfalcosecurity0.23 (>= 0.23.2)
+libscap_engine_test_input 0.23 libfalcosecurity0.23 (>= 0.23.2)

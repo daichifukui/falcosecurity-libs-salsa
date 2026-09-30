@@ -11,8 +11,9 @@ falcosecurity-libs (0.23.2-5.1~exp1) experimental; urgency=medium
     - libfalcosecurity0.23 Breaks/Replaces libfalcosecurity0t64
       (both ship lib*.so.0.23.2) instead of the pre-t64 libfalcosecurity0
     - Bump Standards-Version to 4.7.4
+  * d/libfalcosecurity0.23.shlibs: add the missing shlibs
 
- -- Pierre-Elliott Bécue <peb@debian.org>  Wed, 30 Sep 2026 22:33:01 +0200
+ -- Pierre-Elliott Bécue <peb@debian.org>  Wed, 30 Sep 2026 22:53:03 +0200
 
 falcosecurity-libs (0.23.2-5) unstable; urgency=medium
 
