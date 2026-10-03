@@ -1,14 +1,34 @@
-falcosecurity-libs (0.23.2-6~exp1) experimental; urgency=medium
+falcosecurity-libs (0.23.2-5.1~exp1) experimental; urgency=medium
+
+  * Non-maintainer upload (acked by dkogan)
 
   [ Adrian Bunk ]
   * Correct the soversion. (Closes: #1147298)
 
   [ Pierre-Elliott Bécue ]
   * Import two patches from upstream for s390x builds
-  * d/control: libfalcosecurity0.23 Breaks/Replaces libfalcosecurity0t64
-    (both ship lib*.so.0.23.2) instead of the pre-t64 libfalcosecurity0
+  * d/control:
+    - libfalcosecurity0.23 Breaks/Replaces libfalcosecurity0t64
+      (both ship lib*.so.0.23.2) instead of the pre-t64 libfalcosecurity0
+    - Bump Standards-Version to 4.7.4
+    - Drop the build and -dev dependencies no longer used upstream
+      (curl, OpenSSL, gRPC, protobuf, abseil, c-ares, jq, b64) and the
+      duplicate libjsoncpp-dev
+    - Give libfalcosecurity0-dev its own synopsis and drop its redundant
+      Section field
+  * d/patches:
+    - Drop libsinsp-added-missing-libraries.patch: libsinsp no longer
+      uses protobuf, gRPC++ nor abseil, and the extra -l flags leaked
+      into libsinsp.pc
+    - Stop linking unit-test-libsinsp against protobuf and gRPC++
+  * d/rules: drop the WITH_CHISEL and CHISEL_TOOL_LIBRARY_NAME flags,
+    unused upstream
+  * d/libfalcosecurity0.23.shlibs: add the missing shlibs
+  * d/copyright: refresh; driver/ is GPL-2 or MIT, document the
+    kernel-derived files and Istio's base64.h, drop obsolete stanzas
+  * d/watch: update to v5
 
- -- Pierre-Elliott Bécue <peb@debian.org>  Tue, 29 Sep 2026 10:41:59 +0200
+ -- Pierre-Elliott Bécue <peb@debian.org>  Thu, 01 Oct 2026 00:32:40 +0200
 
 falcosecurity-libs (0.23.2-5) unstable; urgency=medium
 
