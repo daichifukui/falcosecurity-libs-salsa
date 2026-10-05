@@ -1,6 +1,6 @@
-falcosecurity-libs (0.23.2-5.1~exp1) experimental; urgency=medium
+falcosecurity-libs (0.23.2-6~exp1) experimental; urgency=medium
 
-  * Non-maintainer upload (acked by dkogan)
+  * Team upload
 
   [ Adrian Bunk ]
   * Correct the soversion. (Closes: #1147298)
@@ -28,7 +28,7 @@ falcosecurity-libs (0.23.2-5.1~exp1) experimental; urgency=medium
     kernel-derived files and Istio's base64.h, drop obsolete stanzas
   * d/watch: update to v5
 
- -- Pierre-Elliott Bécue <peb@debian.org>  Thu, 01 Oct 2026 00:32:40 +0200
+ -- Pierre-Elliott Bécue <peb@debian.org>  Mon, 05 Oct 2026 10:39:17 +0200
 
 falcosecurity-libs (0.23.2-5) unstable; urgency=medium
 
