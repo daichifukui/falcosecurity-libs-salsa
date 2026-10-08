@@ -1,3 +1,10 @@
+falcosecurity-libs (0.23.2-6) unstable; urgency=medium
+
+  * Releasing in unstable after transition approval from release team.
+    (See bug #1150154)
+
+ -- Pierre-Elliott Bécue <peb@debian.org>  Thu, 08 Oct 2026 16:59:32 +0200
+
 falcosecurity-libs (0.23.2-6~exp1) experimental; urgency=medium
 
   * Team upload
