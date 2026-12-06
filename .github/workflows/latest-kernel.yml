@@ -61,7 +61,7 @@ jobs:
           name: driverkit_config.yaml
 
       - name: Download latest driverkit artifact
-        uses: robinraju/release-downloader@daf26c55d821e836577a15f77d86ddc078948b05 # v1.12
+        uses: robinraju/release-downloader@28fc21f50d76778e7023361aa1f863e717d3d56f # v1.13
         with:
           fileName: driverkit_*_linux_amd64.tar.gz
           latest: true
@@ -89,7 +89,7 @@ jobs:
           name: driverkit_config.yaml
 
       - name: Download latest driverkit artifact
-        uses: robinraju/release-downloader@daf26c55d821e836577a15f77d86ddc078948b05 # v1.12
+        uses: robinraju/release-downloader@28fc21f50d76778e7023361aa1f863e717d3d56f # v1.13
         with:
           fileName:  driverkit_*_linux_arm64.tar.gz
           latest: true
@@ -111,7 +111,7 @@ jobs:
     needs: [compute-latest-version,build-latest-kernel-amd64,build-latest-kernel-arm64]
     steps:
       - name: Update README badge
-        uses: schneegans/dynamic-badges-action@e9a478b16159b4d31420099ba146cdc50f134483 # v1.7.0
+        uses: schneegans/dynamic-badges-action@28b0fa8bdeb46170ac397105ece0c1fe58f68910 # v1.9.0
         with:
           auth: ${{ secrets.FEDEDP_GIST_SECRET }}
           gistID: 1cbc5d42edf8e3a02fb75e76625f1072
