@@ -1,3 +1,17 @@
+falcosecurity-libs (0.23.2-7) UNRELEASED; urgency=medium
+
+  * Team upload
+  * d/patches: add fix-format-strings-on-32-bit.patch
+    - Print 64-bit tids, pids and fds with PRId64/PRIu64 instead of
+      %lu/%ld/%d. On i386 the mismatch made vsnprintf() read the wrong
+      varargs and THRD_TABLE_max_table_size crashed with SIGSEGV
+    - Let the compiler check sinsp_logger's printf-style methods
+    - Fix the drivers_test link failure on i386 (lseek offset is off_t,
+      i.e. long, there)
+  * d/control: build for i386 again (Closes: #1067619)
+
+ -- Claude <noreply@anthropic.com>  Sun, 06 Dec 2026 05:00:00 +0000
+
 falcosecurity-libs (0.23.2-6) unstable; urgency=medium
 
   * Team upload

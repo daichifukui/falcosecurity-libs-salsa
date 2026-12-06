@@ -1,0 +1,201 @@
+From: Debian Security Tools <team+pkg-security@tracker.debian.org>
+Date: Sun, 6 Dec 2026 05:00:00 +0000
+Subject: Fix printf format strings for 64-bit values on 32-bit platforms
+
+Several printf-style calls pass 64-bit integers (int64_t thread and
+process ids, uint64_t pids, file descriptors) with "%lu", "%ld" or "%d".
+On LP64 platforms "long" is 64-bit and the mismatch is harmless, but on
+32-bit platforms such as i386 the varargs are read with the wrong width.
+In sinsp_thread_manager::add_thread() the "Thread table full" message
+reads the tid and pid with "%lu" and then the "%s" for the command name
+picks up a bogus pointer, so the THRD_TABLE_max_table_size unit test
+crashes with SIGSEGV in vsnprintf() on i386.
+
+Use the <inttypes.h> PRId64/PRIu64 macros, and "%zx" for size_t, and
+mark the sinsp_logger printf-style methods with the format attribute so
+the compiler checks their callers from now on.
+
+Also cast the lseek offset to uint64_t in the drivers test: on i386
+off_t is "long", for which assert_numeric_param() has no explicit
+instantiation, so drivers_test fails to link.
+
+Bug-Debian: https://bugs.debian.org/1067619
+Forwarded: not-yet
+Last-Update: 2026-12-06
+---
+ test/drivers/test_suites/syscall_exit_suite/lseek_x.cpp   |    2 +-
+ userspace/libscap/engine/test_input/test_input_platform.c |    3 ++-
+ userspace/libscap/linux/scap_procs.c                      |    4 ++--
+ userspace/libsinsp/logger.h                               |   12 +++++++++---
+ userspace/libsinsp/parsers.cpp                            |    5 +++--
+ userspace/libsinsp/test/test_utils.cpp                    |    2 +-
+ userspace/libsinsp/thread_manager.cpp                     |    2 +-
+ userspace/libsinsp/threadinfo.cpp                         |    5 +++--
+ userspace/libsinsp/utils.cpp                              |    2 +-
+ 9 files changed, 23 insertions(+), 14 deletions(-)
+
+--- a/test/drivers/test_suites/syscall_exit_suite/lseek_x.cpp
++++ b/test/drivers/test_suites/syscall_exit_suite/lseek_x.cpp
+@@ -37,7 +37,7 @@ TEST(SyscallExit, lseekX) {
+ 	evt_test->assert_numeric_param(2, (int64_t)fd);
+ 
+ 	/* Parameter 3: offset (type: PT_UINT64) */
+-	evt_test->assert_numeric_param(3, offset);
++	evt_test->assert_numeric_param(3, (uint64_t)offset);
+ 
+ 	/* Parameter 4: whence (type: PT_ENUMFLAGS8) */
+ 	evt_test->assert_numeric_param(4, (uint8_t)PPM_SEEK_SET);
+--- a/userspace/libscap/engine/test_input/test_input_platform.c
++++ b/userspace/libscap/engine/test_input/test_input_platform.c
+@@ -16,6 +16,7 @@ limitations under the License.
+ 
+ */
+ 
++#include <inttypes.h>
+ #include <stdio.h>
+ #include <libscap/engine/test_input/test_input_platform.h>
+ #include <libscap/scap.h>  // for scap_threadinfo
+@@ -44,7 +45,7 @@ static int32_t get_fdinfos(void* ctx,
+ 
+ 	return scap_errprintf(platform->m_lasterr,
+ 	                      0,
+-	                      "Could not find thread info for tid %lu",
++	                      "Could not find thread info for tid %" PRIu64,
+ 	                      tinfo->tid);
+ }
+ 
+--- a/userspace/libscap/linux/scap_procs.c
++++ b/userspace/libscap/linux/scap_procs.c
+@@ -1322,7 +1322,7 @@ int32_t scap_linux_get_fdlist(struct sca
+ 	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
+ 
+ 	// We collect file descriptors only for the main thread
+-	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%lu/", scap_get_host_root(), tinfo->pid);
++	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%" PRIu64 "/", scap_get_host_root(), tinfo->pid);
+ 
+ 	res = scap_fd_scan_fd_dir(linux_platform,
+ 	                          &platform->m_proclist,
+@@ -1347,7 +1347,7 @@ int32_t scap_linux_get_fdinfo(struct sca
+ 	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
+ 
+ 	// We get file descriptor info from the main thread
+-	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%lu/", scap_get_host_root(), tinfo->pid);
++	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%" PRIu64 "/", scap_get_host_root(), tinfo->pid);
+ 
+ 	res = scap_fd_get_fdinfo(linux_platform,
+ 	                         &platform->m_proclist,
+--- a/userspace/libsinsp/logger.h
++++ b/userspace/libsinsp/logger.h
+@@ -25,6 +25,12 @@ limitations under the License.
+ #include <atomic>
+ #include <string>
+ 
++#if defined(__GNUC__)
++#define SINSP_PRINTF_FORMAT(fmt_idx, args_idx) __attribute__((format(printf, fmt_idx, args_idx)))
++#else
++#define SINSP_PRINTF_FORMAT(fmt_idx, args_idx)
++#endif
++
+ /**
+  * Component logging API.  This API exposes the ability to log to a
+  * variety of log sinks.  sinsp_logger will use only one enabled log* sink;
+@@ -131,7 +137,7 @@ public:
+ 	 * Write the given printf-style log message of the given severity
+ 	 * with the given format to the configured log sink.
+ 	 */
+-	void format(severity sev, const char* fmt, ...);
++	void format(severity sev, const char* fmt, ...) SINSP_PRINTF_FORMAT(3, 4);
+ 
+ 	/**
+ 	 * Write the given printf-style log message of the given severity
+@@ -140,13 +146,13 @@ public:
+ 	 * @returns a pointer to static thread-local storage containing the
+ 	 *          formatted log message.
+ 	 */
+-	const char* format_and_return(severity sev, const char* fmt, ...);
++	const char* format_and_return(severity sev, const char* fmt, ...) SINSP_PRINTF_FORMAT(3, 4);
+ 
+ 	/**
+ 	 * Write the given printf-style log message of SEV_INFO severity
+ 	 * with the given format to the configured log sink.
+ 	 */
+-	void format(const char* fmt, ...);
++	void format(const char* fmt, ...) SINSP_PRINTF_FORMAT(2, 3);
+ 
+ 	/** Sets `sev` to the decoded severity or SEV_MAX+1 for errors.
+ 	 *  Returns the length of the severity string on success
+--- a/userspace/libsinsp/parsers.cpp
++++ b/userspace/libsinsp/parsers.cpp
+@@ -2177,9 +2177,10 @@ inline void sinsp_parser::infer_send_sen
+ 
+ #ifndef _WIN32
+ 		SINSP_DEBUG(
+-		        "Call to send*() with fd=%d; missing socket() "
++		        "Call to send*() with fd=%" PRId64
++		        "; missing socket() "
+ 		        "data. Adding socket %s/SOCK_DGRAM/IPPROTO_UDP "
+-		        "for command '%s', pid %d",
++		        "for command '%s', pid %" PRId64,
+ 		        fd,
+ 		        (domain == PPM_AF_INET) ? "PPM_AF_INET" : "PPM_AF_INET6",
+ 		        evt.get_tinfo()->get_comm().c_str(),
+--- a/userspace/libsinsp/test/test_utils.cpp
++++ b/userspace/libsinsp/test/test_utils.cpp
+@@ -86,7 +86,7 @@ template std::set<std::string> unordered
+ void print_bytes(uint8_t *buf, size_t size) {
+ 	for(size_t i = 0; i < size; i++) {
+ 		if(i % 16 == 0) {
+-			printf("%03" PRIx64 " | ", i);
++			printf("%03zx | ", i);
+ 		}
+ 		printf("%02x ", buf[i]);
+ 		if(i % 16 == 0xf) {
+--- a/userspace/libsinsp/thread_manager.cpp
++++ b/userspace/libsinsp/thread_manager.cpp
+@@ -246,7 +246,7 @@ const std::shared_ptr<sinsp_threadinfo>&
+ 			if(m_sinsp_stats_v2->m_n_drops_full_threadtable % m_max_thread_table_size == 0) {
+ 				libsinsp_logger()->format(
+ 				        sinsp_logger::SEV_INFO,
+-				        "Thread table full, dropping tid %lu (pid %lu, comm \"%s\")",
++				        "Thread table full, dropping tid %" PRId64 " (pid %" PRId64 ", comm \"%s\")",
+ 				        threadinfo->m_tid,
+ 				        threadinfo->m_pid,
+ 				        threadinfo->m_comm.c_str());
+--- a/userspace/libsinsp/threadinfo.cpp
++++ b/userspace/libsinsp/threadinfo.cpp
+@@ -20,6 +20,7 @@ limitations under the License.
+ #include <unistd.h>
+ #include <limits.h>
+ #endif
++#include <cinttypes>
+ #include <stdio.h>
+ #include <libscap/strl.h>
+ #include <libsinsp/sinsp_int.h>
+@@ -421,14 +422,14 @@ void sinsp_threadinfo::set_env(const cha
+ 		// this may fail for short-lived processes
+ 		if(set_env_from_proc()) {
+ 			libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
+-			                          "Large environment for process %lu [%s], loaded from /proc",
++			                          "Large environment for process %" PRId64 " [%s], loaded from /proc",
+ 			                          m_pid,
+ 			                          m_comm.c_str());
+ 			return;
+ 		}
+ 
+ 		libsinsp_logger()->format(sinsp_logger::SEV_INFO,
+-		                          "Failed to load environment for process %lu [%s] from /proc, "
++		                          "Failed to load environment for process %" PRId64 " [%s] from /proc, "
+ 		                          "using first %d bytes",
+ 		                          m_pid,
+ 		                          m_comm.c_str(),
+--- a/userspace/libsinsp/utils.cpp
++++ b/userspace/libsinsp/utils.cpp
+@@ -1749,7 +1749,7 @@ std::string buffer_to_multiline_hex(cons
+ 			if(i != 0) {
+ 				ss << "\n";
+ 			}
+-			snprintf(format_buf, SINSP_UTILS_FORMATBUF_LEN, "%03lx | ", i);
++			snprintf(format_buf, SINSP_UTILS_FORMATBUF_LEN, "%03zx | ", i);
+ 			ss << format_buf;
+ 		}
+ 		snprintf(format_buf, SINSP_UTILS_FORMATBUF_LEN, "%02x ", buf[i]);
