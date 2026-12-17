@@ -27,8 +27,6 @@ Breaks: libfalcosecurity0t64 (<< 0.23.2-6~)
 Section: libs
 Architecture: amd64 arm64 armel armhf i386 mips64el ppc64el riscv64 s390x
 Multi-Arch: same
-Pre-Depends: ${misc:Pre-Depends}
-Depends: ${misc:Depends}, ${shlibs:Depends}
 Description: Core libraries for Falco and Sysdig
  Sysdig instruments your physical and virtual machines at the OS level
  by installing into the Linux kernel and capturing system calls and
@@ -48,8 +46,7 @@ Depends: libelf-dev,
          libre2-dev,
          libtbb-dev,
          uthash-dev,
-         zlib1g-dev,
-         ${misc:Depends}
+         zlib1g-dev
 Description: Core libraries for Falco and Sysdig - header files
  Sysdig instruments your physical and virtual machines at the OS level
  by installing into the Linux kernel and capturing system calls and
@@ -63,7 +60,6 @@ Description: Core libraries for Falco and Sysdig - header files
 Package: falcosecurity-scap-dkms
 Section: kernel
 Architecture: all
-Depends: ${misc:Depends}
 Recommends: sysdig
 Description: Kernel driver for Falco and Sysdig
  Sysdig instruments your physical and virtual machines at the OS level
