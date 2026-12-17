@@ -10,3 +10,4 @@ libsinsp-pkgconfig-tbb32-on-32bit.patch
 compile-support-for-s390-compat.patch
 replace_usage_of_pgprot_val_as_lvalue.patch
 fix-format-strings-on-32-bit.patch
+fix-typos-in-error-messages.patch

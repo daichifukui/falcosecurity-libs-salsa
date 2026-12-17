@@ -35,6 +35,12 @@ override_dh_auto_configure:
 		-DENABLE_LIBSINSP_E2E_TESTS=OFF
 
 
+# The upstream install(DIRECTORY ... FILES_MATCHING PATTERN "*.h") rules
+# recreate every source subdirectory, including those without any header
+execute_before_dh_install:
+	[ ! -d debian/tmp/usr/include ] || \
+		find debian/tmp/usr/include -type d -empty -delete
+
 override_dh_auto_install-indep:
 	dh_auto_install -i
 	dh_dkms -i -pfalcosecurity-scap-dkms -- debian/tmp/usr/src/scap-$(DEB_VERSION_UPSTREAM)/dkms.conf
@@ -48,4 +54,3 @@ endif
 # don't do it
 override_dh_compress:
 	dh_compress -X.c -X.h -XCMakeLists.txt -XREADME
-

@@ -9,6 +9,13 @@ falcosecurity-libs (0.23.2-7) UNRELEASED; urgency=medium
     - Fix the drivers_test link failure on i386 (lseek offset is off_t,
       i.e. long, there)
   * d/control: build for i386 again (Closes: #1067619)
+  * Fix Lintian issues:
+    - d/patches: add fix-typos-in-error-messages.patch
+    - d/control: bump debhelper compat level to 14 and drop the
+      redundant Priority field
+    - d/rules: do not ship empty directories in libfalcosecurity0-dev
+    - d/upstream/metadata: add
+    - Remove trailing whitespace from d/changelog and d/rules
 
  -- Claude <noreply@anthropic.com>  Sun, 06 Dec 2026 05:00:00 +0000
 
@@ -272,7 +279,7 @@ falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-2) unstable; urgency=medium
 
   * Fix FTBFS on riscv64 (Closes: #991115)
     Thanks to Thorsten Alteholz <debian@alteholz.de>!
-  
+
  -- Dima Kogan <dkogan@debian.org>  Mon, 13 Jun 2022 20:00:19 -0700
 
 falcosecurity-libs (0.1.1dev+git20220316.e5c53d64-1) unstable; urgency=medium
