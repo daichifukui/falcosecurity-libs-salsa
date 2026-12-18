@@ -19,6 +19,8 @@ falcosecurity-libs (0.23.2-7) UNRELEASED; urgency=medium
     - d/rules: do not ship empty directories in libfalcosecurity0-dev
     - d/upstream/metadata: add
     - Remove trailing whitespace from d/changelog and d/rules
+    - d/patches: record where the soversion and 32-bit build patches
+      were forwarded upstream; the soversion fix is in upstream 0.26.0
 
  -- Claude <noreply@anthropic.com>  Sun, 06 Dec 2026 05:00:00 +0000
 

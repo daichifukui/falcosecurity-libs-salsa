@@ -3,6 +3,8 @@ Date: Mon, 28 Sep 2026 17:54:03 +0200
 Subject: fix-build-32bit
 
 Origin: https://github.com/falcosecurity/libs/issues/1203#issuecomment-1706496083
+Bug: https://github.com/falcosecurity/libs/issues/1203
+Forwarded: https://github.com/falcosecurity/libs/issues/1203#issuecomment-1706496083
 ---
  driver/syscall_compat.h | 2 ++
  1 file changed, 2 insertions(+)

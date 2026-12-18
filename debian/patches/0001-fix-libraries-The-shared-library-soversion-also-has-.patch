@@ -4,6 +4,9 @@ Subject: fix(libraries): The shared library soversion also has to include the
  second number
 
 Signed-off-by: Adrian Bunk <bunk@debian.org>
+Bug-Debian: https://bugs.debian.org/1147298
+Forwarded: https://github.com/falcosecurity/libs/pull/3099
+Applied-Upstream: 0.26.0, https://github.com/falcosecurity/libs/commit/e11e4d86b28363b33acfeaa4c6ee75025a6f40aa
 ---
  cmake/modules/versions.cmake | 3 +--
  1 file changed, 1 insertion(+), 2 deletions(-)
