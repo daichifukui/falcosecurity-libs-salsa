@@ -19,9 +19,16 @@ Also cast the lseek offset to uint64_t in the drivers test: on i386
 off_t is "long", for which assert_numeric_param() has no explicit
 instantiation, so drivers_test fails to link.
 
+The version forwarded upstream was adapted to upstream master, which
+has moved on since 0.23.2: its scap_procs.c has more "%ld"/"%lu" calls
+with 64-bit arguments, in scap_linux_proc_get() and
+scap_linux_get_fdinfo(), that need the same fix; its threadinfo.cpp
+already includes <inttypes.h>; and clang-format rewraps some of the
+changed calls.
+
 Bug-Debian: https://bugs.debian.org/1067619
-Forwarded: not-yet
-Last-Update: 2026-12-06
+Forwarded: https://github.com/falcosecurity/libs/pull/3209
+Last-Update: 2026-12-20
 ---
  test/drivers/test_suites/syscall_exit_suite/lseek_x.cpp   |    2 +-
  userspace/libscap/engine/test_input/test_input_platform.c |    3 ++-
