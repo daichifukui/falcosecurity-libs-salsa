@@ -9,6 +9,7 @@ falcosecurity-libs (0.23.2-7) UNRELEASED; urgency=medium
     - Fix the drivers_test link failure on i386 (lseek offset is off_t,
       i.e. long, there)
   * d/control: build for i386 again (Closes: #1067619)
+  * d/salsa-ci.yml: build on i386 again
   * Fix Lintian issues:
     - d/patches: add fix-typos-in-error-messages.patch
     - d/control: bump debhelper compat level to 14, drop the
