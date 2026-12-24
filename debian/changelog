@@ -15,7 +15,8 @@ falcosecurity-libs (0.23.2-7) UNRELEASED; urgency=medium
       relationship substvars that debhelper 14 now applies on its own,
       and drop the redundant Priority field
     - d/libfalcosecurity0.23.lintian-overrides: override two
-      spelling-error-in-binary false positives
+      spelling-error-in-binary false positives, only on the
+      architectures where they occur
     - d/rules: do not ship empty directories in libfalcosecurity0-dev
     - d/upstream/metadata: add
     - Remove trailing whitespace from d/changelog and d/rules
