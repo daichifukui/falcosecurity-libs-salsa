@@ -97,6 +97,8 @@ add_library(
 	scap_event.c
 	ppm_sc_names.c
 	scap_print_event.c
+	scap_print_threadinfo.c
+	scap_print_fdinfo.c
 	scap_empty_params_set.c
 	${LIBS_DIR}/driver/dynamic_params_table.c
 	${LIBS_DIR}/driver/event_table.c
@@ -164,6 +166,11 @@ if(HAS_ENGINE_SAVEFILE)
 	target_link_libraries(scap PUBLIC scap_engine_savefile)
 endif()
 
+if(HAS_ENGINE_RAW_BLOCK)
+	add_subdirectory(engine/raw_block)
+	target_link_libraries(scap PUBLIC scap_engine_raw_block)
+endif()
+
 if(HAS_ENGINE_SOURCE_PLUGIN)
 	add_subdirectory(engine/source_plugin)
 	target_link_libraries(scap PUBLIC scap_engine_source_plugin)
@@ -175,24 +182,11 @@ if(HAS_ENGINE_KMOD)
 	target_include_directories(scap_engine_kmod PRIVATE ${PROJECT_BINARY_DIR}/driver/src)
 endif()
 
-if(HAS_ENGINE_BPF)
-	add_subdirectory(engine/bpf)
-	target_link_libraries(scap PUBLIC scap_engine_bpf)
-	target_include_directories(scap_engine_bpf PRIVATE ${PROJECT_BINARY_DIR}/driver/src)
-	list(APPEND SCAP_PKGCONFIG_REQUIRES libelf)
-endif()
-
 if(HAS_ENGINE_MODERN_BPF)
 	add_subdirectory(engine/modern_bpf)
 	target_link_libraries(scap PUBLIC scap_engine_modern_bpf)
 	target_include_directories(scap_engine_modern_bpf PRIVATE ${PROJECT_BINARY_DIR}/driver/src)
 	list(APPEND SCAP_PKGCONFIG_REQUIRES libpman)
-endif()
-
-if(HAS_ENGINE_GVISOR)
-	add_subdirectory(engine/gvisor)
-	target_link_libraries(scap PUBLIC scap_engine_gvisor)
-	list(APPEND SCAP_PKGCONFIG_REQUIRES protobuf jsoncpp)
 endif()
 
 # ##################################################################################################

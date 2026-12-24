@@ -22,7 +22,6 @@ static_assert(sizeof(cgroup_prefix_array) / sizeof(*cgroup_prefix_array) == CGRO
               "Wrong number of cgroup_prefix_array.");
 
 /* Messages. */
-#define VALUE_NOT_CORRECT ">>>>> value of the param is not correct. Param id = "
 #define LEN_NOT_CORRECT ">>>>> len of the param is not correct. Param id = "
 #define VALUE_NOT_ZERO ">>>>> value of the param must not be zero. Param id = "
 
@@ -1123,6 +1122,18 @@ template void event_test::assert_numeric_param<int16_t>(int, int16_t, assertion_
 template void event_test::assert_numeric_param<int32_t>(int, int32_t, assertion_operators);
 template void event_test::assert_numeric_param<int64_t>(int, int64_t, assertion_operators);
 
+void event_test::assert_abstime_param_in_the_past(int param_num) {
+	struct timespec now = {};
+	ASSERT_EQ(clock_gettime(CLOCK_REALTIME, &now), 0)
+	        << ">>>>> cannot read the current time." << std::endl;
+	const uint64_t now_ns =
+	        static_cast<uint64_t>(now.tv_sec) * 1000000000ULL + static_cast<uint64_t>(now.tv_nsec);
+
+	/* 2001-09-09 in nanoseconds: any real timestamp is above it, a dummy value is not. */
+	assert_numeric_param(param_num, static_cast<uint64_t>(1000000000000000000), GREATER_EQUAL);
+	assert_numeric_param(param_num, now_ns, LESS_EQUAL);
+}
+
 void event_test::assert_charbuf_param(int param_num, const char* param) {
 	assert_param_boundaries(param_num);
 	/* 'strlen()' does not include the terminating null byte while bpf adds it. */
@@ -1198,7 +1209,7 @@ void event_test::assert_cgroup_param(int param_num) {
 		        << VALUE_NOT_CORRECT << m_current_param;
 	}
 
-	/* With the kmod we send more cgroups than the 5 we send in bpf and modern bpf */
+	/* With the kmod we send more cgroups than the 5 we send in the modern bpf */
 	if(is_kmod_engine()) {
 		assert_param_len_ge(total_len);
 	} else {

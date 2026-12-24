@@ -24,26 +24,6 @@ limitations under the License.
 
 using namespace std;
 
-#define RETURN_EXTRACT_VAR(x)  \
-	do {                       \
-		*len = sizeof((x));    \
-		return (uint8_t*)&(x); \
-	} while(0)
-
-#define RETURN_EXTRACT_STRING(x)      \
-	do {                              \
-		*len = (x).size();            \
-		return (uint8_t*)(x).c_str(); \
-	} while(0)
-
-#define RETURN_EXTRACT_CSTR(x)           \
-	do {                                 \
-		if((x)) {                        \
-			*len = strlen((char*)((x))); \
-		}                                \
-		return (uint8_t*)((x));          \
-	} while(0)
-
 static const filtercheck_field_info sinsp_filter_check_gen_event_fields[] = {
         {PT_UINT64, EPF_NONE, PF_ID, "evt.num", "Event Number", "event number."},
         {PT_CHARBUF,
@@ -168,7 +148,7 @@ sinsp_filter_check_gen_event::sinsp_filter_check_gen_event() {
 	        sizeof(sinsp_filter_check_gen_event_fields) /
 	                sizeof(sinsp_filter_check_gen_event_fields[0]),
 	        sinsp_filter_check_gen_event_fields,
-	        filter_check_info::FL_NONE,
+	        filter_check_info::FL_GENERIC,
 	};
 	m_info = &s_field_infos;
 	memset(&m_val, 0, sizeof(m_val));
@@ -201,9 +181,7 @@ Json::Value sinsp_filter_check_gen_event::extract_as_js(sinsp_evt* evt, uint32_t
 	return Json::nullValue;
 }
 
-uint8_t* sinsp_filter_check_gen_event::extract_single(sinsp_evt* evt,
-                                                      uint32_t* len,
-                                                      bool sanitize_strings) {
+uint8_t* sinsp_filter_check_gen_event::extract_single(sinsp_evt* evt, uint32_t* len) {
 	const scap_machine_info* minfo;
 
 	*len = 0;
@@ -214,40 +192,40 @@ uint8_t* sinsp_filter_check_gen_event::extract_single(sinsp_evt* evt,
 		} else {
 			sinsp_utils::ts_to_string(evt->get_ts(), &m_strstorage, false, true);
 		}
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	case TYPE_TIME_S:
 		sinsp_utils::ts_to_string(evt->get_ts(), &m_strstorage, false, false);
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	case TYPE_TIME_ISO8601:
 		sinsp_utils::ts_to_iso_8601(evt->get_ts(), &m_strstorage);
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	case TYPE_DATETIME:
 		sinsp_utils::ts_to_string(evt->get_ts(), &m_strstorage, true, true);
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	case TYPE_DATETIME_S:
 		sinsp_utils::ts_to_string(evt->get_ts(), &m_strstorage, true, false);
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	case TYPE_RAWTS:
 		m_val.u64 = evt->get_ts();
-		RETURN_EXTRACT_VAR(m_val.u64);
+		return extract_single_val(m_val.u64, len);
 	case TYPE_RAWTS_S:
 		m_val.u64 = evt->get_ts() / ONE_SECOND_IN_NS;
-		RETURN_EXTRACT_VAR(m_val.u64);
+		return extract_single_val(m_val.u64, len);
 	case TYPE_RAWTS_NS:
 		m_val.u64 = evt->get_ts() % ONE_SECOND_IN_NS;
-		RETURN_EXTRACT_VAR(m_val.u64);
+		return extract_single_val(m_val.u64, len);
 	case TYPE_RELTS:
 		m_val.u64 = evt->get_ts() - m_inspector->m_firstevent_ts;
-		RETURN_EXTRACT_VAR(m_val.u64);
+		return extract_single_val(m_val.u64, len);
 	case TYPE_RELTS_S:
 		m_val.u64 = (evt->get_ts() - m_inspector->m_firstevent_ts) / ONE_SECOND_IN_NS;
-		RETURN_EXTRACT_VAR(m_val.u64);
+		return extract_single_val(m_val.u64, len);
 	case TYPE_RELTS_NS:
 		m_val.u64 = (evt->get_ts() - m_inspector->m_firstevent_ts) % ONE_SECOND_IN_NS;
-		RETURN_EXTRACT_VAR(m_val.u64);
+		return extract_single_val(m_val.u64, len);
 	case TYPE_NUMBER:
 		m_val.u64 = evt->get_num();
-		RETURN_EXTRACT_VAR(m_val.u64);
+		return extract_single_val(m_val.u64, len);
 	case TYPE_PLUGINNAME:
 	case TYPE_PLUGININFO: {
 		const auto& plugin = m_inspector->get_plugin_manager()->plugin_by_evt(evt);
@@ -261,31 +239,31 @@ uint8_t* sinsp_filter_check_gen_event::extract_single(sinsp_evt* evt,
 			m_strstorage = plugin->event_to_string(evt);
 		}
 
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	}
 	case TYPE_SOURCE:
 		if(evt->get_source_idx() == sinsp_no_event_source_idx ||
 		   evt->get_source_name() == sinsp_no_event_source_name) {
 			return NULL;
 		}
-		RETURN_EXTRACT_CSTR(evt->get_source_name());
+		return extract_single_cstring(evt->get_source_name(), len);
 	case TYPE_ISASYNC:
 		if(libsinsp::events::is_metaevent((ppm_event_code)evt->get_type())) {
 			m_val.u32 = 1;
 		} else {
 			m_val.u32 = 0;
 		}
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	case TYPE_ASYNCTYPE: {
 		if(!libsinsp::events::is_metaevent((ppm_event_code)evt->get_type())) {
 			return NULL;
 		}
 		if(evt->get_type() != PPME_ASYNCEVENT_E) {
-			RETURN_EXTRACT_CSTR(evt->get_name());
+			return extract_single_cstring(evt->get_name(), len);
 		}
 		const auto name_param = evt->get_param(1);
 		const auto [data, _] = name_param->data_and_len_with_legacy_null_encoding();
-		RETURN_EXTRACT_CSTR(data);
+		return extract_single_cstring(data, len);
 	}
 
 	case TYPE_HOSTNAME:
@@ -293,7 +271,7 @@ uint8_t* sinsp_filter_check_gen_event::extract_single(sinsp_evt* evt,
 		if(!minfo) {
 			return NULL;
 		}
-		RETURN_EXTRACT_CSTR(minfo->hostname);
+		return extract_single_cstring(minfo->hostname, len);
 	default:
 		ASSERT(false);
 		return NULL;

@@ -38,6 +38,7 @@ limitations under the License.
 #include <libscap/strl.h>
 #include <libsinsp/plugin_manager.h>
 #include <libsinsp/sinsp_observer.h>
+#include <libscap/scap_likely.h>
 #include <libsinsp/user.h>
 #include <libsinsp/packed_data.h>
 
@@ -87,13 +88,9 @@ void sinsp_parser::set_track_connection_status(bool enabled) {
 ///////////////////////////////////////////////////////////////////////////////
 // PROCESSING ENTRY POINT
 ///////////////////////////////////////////////////////////////////////////////
-void sinsp_parser::process_event(sinsp_evt &evt, sinsp_parser_verdict &verdict) {
-	const uint16_t etype = evt.get_scap_evt()->type;
-
-	//
-	// Route the event to the proper function
-	//
-	switch(etype) {
+void sinsp_parser::process_event(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	// Route the event to the proper function.
+	switch(const uint16_t etype = evt.get_scap_evt()->type; etype) {
 	case PPME_SYSCALL_OPEN_E:
 	case PPME_SYSCALL_CREAT_E:
 	case PPME_SYSCALL_OPENAT_2_E:
@@ -116,22 +113,24 @@ void sinsp_parser::process_event(sinsp_evt &evt, sinsp_parser_verdict &verdict) 
 		store_event(evt);
 		break;
 	case PPME_SYSCALL_READ_X:
-	case PPME_SYSCALL_WRITE_X:
+	case PPME_SYSCALL_READV_X:
+	case PPME_SYSCALL_PREAD_X:
+	case PPME_SYSCALL_PREADV_X:
 	case PPME_SOCKET_RECV_X:
-	case PPME_SOCKET_SEND_X:
 	case PPME_SOCKET_RECVFROM_X:
 	case PPME_SOCKET_RECVMSG_X:
 	case PPME_SOCKET_RECVMMSG_X:
+		parse_read_exit(evt, verdict);
+		break;
+	case PPME_SYSCALL_WRITE_X:
+	case PPME_SYSCALL_WRITEV_X:
+	case PPME_SYSCALL_PWRITE_X:
+	case PPME_SYSCALL_PWRITEV_X:
+	case PPME_SOCKET_SEND_X:
 	case PPME_SOCKET_SENDTO_X:
 	case PPME_SOCKET_SENDMSG_X:
 	case PPME_SOCKET_SENDMMSG_X:
-	case PPME_SYSCALL_READV_X:
-	case PPME_SYSCALL_WRITEV_X:
-	case PPME_SYSCALL_PREAD_X:
-	case PPME_SYSCALL_PWRITE_X:
-	case PPME_SYSCALL_PREADV_X:
-	case PPME_SYSCALL_PWRITEV_X:
-		parse_rw_exit(evt, verdict);
+		parse_write_exit(evt, verdict);
 		break;
 	case PPME_SYSCALL_SENDFILE_X:
 		parse_sendfile_exit(evt, verdict);
@@ -188,6 +187,9 @@ void sinsp_parser::process_event(sinsp_evt &evt, sinsp_parser_verdict &verdict) 
 		break;
 	case PPME_SYSCALL_CLOSE_X:
 		parse_close_exit(evt, verdict);
+		break;
+	case PPME_SYSCALL_CLOSE_RANGE_X:
+		parse_close_range_exit(evt);
 		break;
 	case PPME_SYSCALL_FCNTL_X:
 		parse_fcntl_exit(evt);
@@ -300,17 +302,10 @@ void sinsp_parser::process_event(sinsp_evt &evt, sinsp_parser_verdict &verdict) 
 		parse_group_evt(evt);
 		break;
 	case PPME_SYSCALL_PRCTL_X:
-		parse_prctl_exit_event(evt);
+		parse_prctl_exit(evt);
 		break;
 	default:
 		break;
-	}
-
-	// Check to see if the name changed as a side-effect of
-	// parsing this event. Try to avoid the overhead of a string
-	// compare for every event.
-	if(evt.get_fd_info()) {
-		evt.set_fdinfo_name_changed(evt.get_fd_info()->m_name != evt.get_fd_info()->m_oldname);
 	}
 }
 
@@ -520,44 +515,37 @@ bool sinsp_parser::reset(sinsp_evt &evt) const {
 	return true;
 }
 
-void sinsp_parser::store_event(sinsp_evt &evt) {
+void sinsp_parser::store_event(sinsp_evt &evt) const {
 	if(evt.get_tinfo() == nullptr) {
-		//
-		// No thread in the table. We won't store this event, which mean that
-		// we won't be able to parse the corresponding exit event and we'll have
-		// to drop the information it carries.
-		//
+		// No thread in the table. We won't store this event, which mean that we could not be able
+		// to parse the corresponding exit event, and we'll have to drop the information it carries.
 		if(m_sinsp_stats_v2 != nullptr) {
 			m_sinsp_stats_v2->m_n_store_evts_drops++;
 		}
 		return;
 	}
 
-	//
-	// Make sure the event data is going to fit
-	//
-	const uint32_t elen = scap_event_getlen(evt.get_scap_evt());
+	// Make sure the event data is going to fit.
+	const auto evt_len = scap_event_getlen(evt.get_scap_evt());
 
-	if(elen > SP_EVT_BUF_SIZE) {
+	if(evt_len > SP_EVT_BUF_SIZE) {
 		ASSERT(false);
 		return;
 	}
 
-	//
-	// Copy the data
-	//
-	auto tinfo = evt.get_tinfo();
-	uint8_t *last_event_data = tinfo->get_last_event_data();
+	// Copy the data.
+	auto *const tinfo = evt.get_tinfo();
+	auto *last_event_data = tinfo->get_last_event_data();
 	if(last_event_data != nullptr) {
 		free(last_event_data);
 	}
-	last_event_data = (uint8_t *)malloc(sizeof(uint8_t) * elen);
+	last_event_data = static_cast<uint8_t *>(malloc(sizeof(uint8_t) * evt_len));
 	tinfo->set_last_event_data(last_event_data);
 	if(tinfo->get_last_event_data() == nullptr) {
 		throw sinsp_exception("cannot reserve event buffer in sinsp_parser::store_event.");
 		return;
 	}
-	memcpy(tinfo->get_last_event_data(), evt.get_scap_evt(), elen);
+	memcpy(tinfo->get_last_event_data(), evt.get_scap_evt(), evt_len);
 	tinfo->set_lastevent_cpuid(evt.get_cpuid());
 
 	if(m_sinsp_stats_v2 != nullptr) {
@@ -784,6 +772,21 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt &evt,
 
 	/*=============================== CHILD / VFORK CASE ================================*/
 
+	/*=============================== CHILD RECENTLY EXITED ===========================*/
+
+	/* Check if this child TID was recently removed by a procexit event.
+	 * This handles the non-vfork out-of-order case where the child's clone exit
+	 * and procexit are both processed before the parent's clone return arrives.
+	 * Without this check, the caller would re-add the child creating an orphaned
+	 * threadinfo entry that leaks memory until the next autopurge cycle.
+	 * See: https://github.com/falcosecurity/falco/issues/3643
+	 */
+	if(m_thread_manager->has_recently_exited(child_tid, caller_tid, evt.get_ts())) {
+		return;
+	}
+
+	/*=============================== CHILD RECENTLY EXITED ===========================*/
+
 	/*=============================== CHILD ALREADY THERE ===========================*/
 
 	/* See if the child is already there, if yes and it is valid we return immediately */
@@ -831,29 +834,20 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt &evt,
 		 * of the main thread.
 		 */
 		if(valid_caller) {
-			/* Copy the fd list:
-			 * XXX this is a gross oversimplification that will need to be fixed.
-			 * What we do is: if the child is NOT a thread, we copy all the parent fds.
-			 * The right thing to do is looking at PPM_CL_CLONE_FILES, but there are
-			 * syscalls like open and pipe2 that can override PPM_CL_CLONE_FILES with the O_CLOEXEC
-			 * flag
+			/* Share the fd table:
+			 * The child sees the same entries as the parent; the first
+			 * modification through either table detaches a private copy
+			 * (copy-on-write), so no per-fork copy is paid here.
+			 * XXX like the eager copy this replaces, sharing for every
+			 * non-thread child is an oversimplification. The right thing to
+			 * do is looking at PPM_CL_CLONE_FILES, but there are syscalls
+			 * like open and pipe2 that can override PPM_CL_CLONE_FILES with
+			 * the O_CLOEXEC flag
 			 */
-			sinsp_fdtable *fd_table_ptr = caller_tinfo->get_fd_table();
+			const sinsp_fdtable *fd_table_ptr = caller_tinfo->get_fd_table();
 			if(fd_table_ptr != nullptr) {
-				child_tinfo->get_fdtable().clear();
 				child_tinfo->get_fdtable().set_tid(child_tinfo->m_tid);
-				fd_table_ptr->const_loop([&child_tinfo](int64_t fd, const sinsp_fdinfo &info) {
-					/* Track down that those are cloned fds */
-					auto newinfo = info.clone();
-					newinfo->set_is_cloned();
-					child_tinfo->get_fdtable().add(fd, std::move(newinfo));
-					return true;
-				});
-
-				/* It's important to reset the cache of the child thread, to prevent it from
-				 * referring to an element in the parent's table.
-				 */
-				child_tinfo->get_fdtable().reset_cache();
+				child_tinfo->get_fdtable().share_from(*fd_table_ptr);
 			} else {
 				/* This should never happen */
 				libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
@@ -1022,7 +1016,7 @@ void sinsp_parser::parse_clone_exit_caller(sinsp_evt &evt,
 	/*=============================== ADD THREAD TO THE TABLE ===========================*/
 
 	/* Until we use the shared pointer we need it here, after we can move it at the end */
-	auto new_child = m_thread_manager->add_thread(std::move(child_tinfo), false);
+	auto new_child = m_thread_manager->add_thread(std::move(child_tinfo), true);
 	if(!new_child) {
 		// note: we expect the thread manager to log a warning already
 		return;
@@ -1273,31 +1267,20 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt &evt, sinsp_parser_verdict &
 			 * of the main thread.
 			 */
 
-			/* Copy the fd list:
-			 * XXX this is a gross oversimplification that will need to be fixed.
-			 * What we do is: if the child is NOT a thread, we copy all the parent fds.
-			 * The right thing to do is looking at PPM_CL_CLONE_FILES, but there are
-			 * syscalls like open and pipe2 that can override PPM_CL_CLONE_FILES with the O_CLOEXEC
-			 * flag
+			/* Share the fd table:
+			 * The child sees the same entries as the parent; the first
+			 * modification through either table detaches a private copy
+			 * (copy-on-write), so no per-fork copy is paid here.
+			 * XXX like the eager copy this replaces, sharing for every
+			 * non-thread child is an oversimplification. The right thing to
+			 * do is looking at PPM_CL_CLONE_FILES, but there are syscalls
+			 * like open and pipe2 that can override PPM_CL_CLONE_FILES with
+			 * the O_CLOEXEC flag
 			 */
-			sinsp_fdtable *fd_table_ptr = lookup_tinfo->get_fd_table();
+			const sinsp_fdtable *fd_table_ptr = lookup_tinfo->get_fd_table();
 			if(fd_table_ptr != nullptr) {
-				child_tinfo->get_fdtable().clear();
 				child_tinfo->get_fdtable().set_tid(child_tinfo->m_tid);
-				fd_table_ptr->const_loop([&child_tinfo](int64_t fd, const sinsp_fdinfo &info) {
-					/* Track down that those are cloned fds.
-					 * This flag `FLAGS_IS_CLONED` seems to be never used...
-					 */
-					auto newinfo = info.clone();
-					newinfo->set_is_cloned();
-					child_tinfo->get_fdtable().add(fd, std::move(newinfo));
-					return true;
-				});
-
-				/* It's important to reset the cache of the child thread, to prevent it from
-				 * referring to an element in the parent's table.
-				 */
-				child_tinfo->get_fdtable().reset_cache();
+				child_tinfo->get_fdtable().share_from(*fd_table_ptr);
 			} else {
 				/* This should never happen */
 				libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
@@ -1387,7 +1370,7 @@ void sinsp_parser::parse_clone_exit_child(sinsp_evt &evt, sinsp_parser_verdict &
 	/*=============================== CREATE NEW THREAD-INFO ===========================*/
 
 	/* Add the new thread to the table */
-	auto new_child = m_thread_manager->add_thread(std::move(child_tinfo), false);
+	auto new_child = m_thread_manager->add_thread(std::move(child_tinfo), true);
 	if(!new_child) {
 		// note: we expect the thread manager to log a warning already
 		evt.set_tinfo(nullptr);
@@ -1632,11 +1615,11 @@ void sinsp_parser::parse_execve_exit(sinsp_evt &evt, sinsp_parser_verdict &verdi
 					fullpath = "<NA>";
 				}
 				/* (3) In this case we have already obtained the `exepath` and it is `sdir`, we just
-				 * need to sanitize it.
+				 * need to normalize it.
 				 */
 				else if(flags & PPM_EXVAT_AT_EMPTY_PATH) {
 					/* In this case `sdir` will always be an absolute path.
-					 * concatenate_paths takes care of resolving the path
+					 * concatenate_paths takes care of normalizing the path.
 					 */
 					fullpath = sinsp_utils::concatenate_paths("", sdir);
 
@@ -1736,11 +1719,12 @@ void sinsp_parser::parse_execve_exit(sinsp_evt &evt, sinsp_parser_verdict &verdi
 	                               evt.get_tinfo()->m_gid,
 	                               must_notify_thread_group_update());
 	//
-	// execve starts with a clean fd list, so we get rid of the fd list that clone
-	// copied from the parent
-	// XXX validate this
+	// Purge CLOEXEC FDs on successful execve/execveat
 	//
-	//  scap_fd_free_table(tinfo);
+	if(auto *fd_table = evt.get_tinfo()->get_fd_table_mut(); fd_table != nullptr) {
+		fd_table->retain(
+		        [&](int64_t fd, const sinsp_fdinfo &info) { return !info.is_close_on_exec(); });
+	}
 
 	//
 	// Clear the flags for this thread, making sure to propagate the inverted
@@ -2066,7 +2050,8 @@ inline void sinsp_parser::add_socket(sinsp_evt &evt,
                                      const int64_t fd,
                                      const uint32_t domain,
                                      const uint32_t type,
-                                     const uint32_t protocol) const {
+                                     const uint32_t protocol,
+                                     const uint32_t flags) const {
 	//
 	// Populate the new fdi
 	//
@@ -2074,6 +2059,7 @@ inline void sinsp_parser::add_socket(sinsp_evt &evt,
 	memset(&(fdi->m_sockinfo.m_ipv4info), 0, sizeof(fdi->m_sockinfo.m_ipv4info));
 	fdi->m_type = SCAP_FD_UNKNOWN;
 	fdi->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_UNKNOWN;
+	fdi->m_openflags = flags;
 
 	if(domain == PPM_AF_UNIX) {
 		fdi->m_type = SCAP_FD_UNIX_SOCK;
@@ -2189,7 +2175,7 @@ inline void sinsp_parser::infer_send_sendto_sendmsg_fdinfo(sinsp_evt &evt) const
 		// Here we're assuming send*() means SOCK_DGRAM/UDP, but it
 		// can be used with TCP.  We have no way to know for sure at
 		// this point.
-		add_socket(evt, fd, domain, SOCK_DGRAM, IPPROTO_UDP);
+		add_socket(evt, fd, domain, SOCK_DGRAM, IPPROTO_UDP, 0);
 	}
 }
 
@@ -2220,105 +2206,85 @@ void sinsp_parser::parse_socket_exit(sinsp_evt &evt) const {
 	uint32_t domain = evt.get_param(1)->as<uint32_t>();
 	uint32_t type = evt.get_param(2)->as<uint32_t>();
 	uint32_t protocol = evt.get_param(3)->as<uint32_t>();
+	uint32_t flags = evt.get_param(4)->as<uint32_t>();
 
 	//
 	// Allocate a new fd descriptor, populate it and add it to the thread fd table
 	//
-	add_socket(evt, fd, domain, type, protocol);
+	add_socket(evt, fd, domain, type, protocol, flags);
 }
 
 void sinsp_parser::parse_bind_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
-	const sinsp_evt_param *parinfo;
-	int64_t retval;
-	const char *parstr;
-
-	if(evt.get_fd_info() == nullptr) {
+	if(evt.get_fd_info() == nullptr || evt.get_syscall_return_value() < 0) {
 		return;
 	}
 
-	retval = evt.get_syscall_return_value();
-
-	if(retval < 0) {
+	const auto *addr_param = evt.get_param(1);
+	if(!sinsp_utils::is_sockaddr_valid(*addr_param)) {
 		return;
 	}
 
-	parinfo = evt.get_param(1);
-	if(parinfo->empty()) {
-		//
-		// No address, there's nothing we can really do with this.
-		//
-		return;
-	}
+	const auto packed_data = reinterpret_cast<const uint8_t *>(addr_param->data());
 
-	const auto packed_data = reinterpret_cast<const uint8_t *>(parinfo->data());
-	const auto family = *packed_data;
+	sinsp_fdinfo *fdinfo = evt.get_fd_info_mut();
 
-	//
-	// Update the FD info with this tuple, assume that if port > 0, means that
-	// the socket is used for listening
-	//
-	if(family == PPM_AF_INET) {
+	// Update the FD info with this tuple, assume that if port > 0, means that the socket is used
+	// for listening.
+	if(const auto family = *packed::generic_sockaddr::family(packed_data); family == PPM_AF_INET) {
 		uint32_t ip;
 		uint16_t port;
 		memcpy(&ip, packed::in_sockaddr::ip(packed_data), sizeof(ip));
 		memcpy(&port, packed::in_sockaddr::port(packed_data), sizeof(port));
 		if(port > 0) {
-			evt.get_fd_info()->m_type = SCAP_FD_IPV4_SERVSOCK;
-			evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_ip = ip;
-			evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_port = port;
-			evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_l4proto =
-			        evt.get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto;
-			evt.get_fd_info()->set_role_server();
+			fdinfo->m_type = SCAP_FD_IPV4_SERVSOCK;
+			fdinfo->m_sockinfo.m_ipv4serverinfo.m_ip = ip;
+			fdinfo->m_sockinfo.m_ipv4serverinfo.m_port = port;
+			fdinfo->m_sockinfo.m_ipv4serverinfo.m_l4proto =
+			        fdinfo->m_sockinfo.m_ipv4info.m_fields.m_l4proto;
+			fdinfo->set_role_server();
 		}
 	} else if(family == PPM_AF_INET6) {
-		const uint8_t *ip = packed::in6_sockaddr::ip(packed_data);
+		const auto *const ip = packed::in6_sockaddr::ip(packed_data);
 		uint16_t port;
 		memcpy(&port, packed::in6_sockaddr::port(packed_data), sizeof(uint16_t));
 		if(port > 0) {
 			if(sinsp_utils::is_ipv4_mapped_ipv6(ip)) {
-				evt.get_fd_info()->m_type = SCAP_FD_IPV4_SERVSOCK;
-				evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_l4proto =
-				        evt.get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto;
-				memcpy(&evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_ip,
+				fdinfo->m_type = SCAP_FD_IPV4_SERVSOCK;
+				fdinfo->m_sockinfo.m_ipv4serverinfo.m_l4proto =
+				        fdinfo->m_sockinfo.m_ipv6info.m_fields.m_l4proto;
+				memcpy(&fdinfo->m_sockinfo.m_ipv4serverinfo.m_ip,
 				       packed::in6_sockaddr::ipv4_mapped_ip(packed_data),
 				       sizeof(uint32_t));
-				evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_port = port;
+				fdinfo->m_sockinfo.m_ipv4serverinfo.m_port = port;
 			} else {
-				evt.get_fd_info()->m_type = SCAP_FD_IPV6_SERVSOCK;
-				evt.get_fd_info()->m_sockinfo.m_ipv6serverinfo.m_port = port;
-				memcpy(evt.get_fd_info()->m_sockinfo.m_ipv6serverinfo.m_ip.m_b,
-				       ip,
-				       sizeof(ipv6addr));
-				evt.get_fd_info()->m_sockinfo.m_ipv6serverinfo.m_l4proto =
-				        evt.get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto;
+				fdinfo->m_type = SCAP_FD_IPV6_SERVSOCK;
+				fdinfo->m_sockinfo.m_ipv6serverinfo.m_port = port;
+				memcpy(fdinfo->m_sockinfo.m_ipv6serverinfo.m_ip.m_b, ip, sizeof(ipv6addr));
+				fdinfo->m_sockinfo.m_ipv6serverinfo.m_l4proto =
+				        fdinfo->m_sockinfo.m_ipv6info.m_fields.m_l4proto;
 			}
-			evt.get_fd_info()->set_role_server();
+			fdinfo->set_role_server();
 		}
 	}
-	//
-	// Update the name of this socket
-	//
-	evt.get_fd_info()->m_name = evt.get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
+	// Update the name of this socket.
+	const char *parstr;
+	fdinfo->m_name = evt.get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
 
-	//
 	// If there's a listener, add a callback to later invoke it.
-	//
 	if(m_observer) {
 		verdict.add_post_process_cbs(
 		        [](sinsp_observer *observer, sinsp_evt *evt) { observer->on_bind(evt); });
 	}
 }
 
-void sinsp_parser::fill_client_socket_info_from_addr(sinsp_evt &evt,
-                                                     const uint8_t *packed_data,
-                                                     const bool can_resolve_hostname_and_port) {
-	const auto fdinfo = evt.get_fd_info();
+void sinsp_parser::fill_client_socket_info_from_addr(sinsp_evt &evt, const uint8_t *packed_data) {
+	const auto fdinfo = evt.get_fd_info_mut();
 	auto &sockinfo = fdinfo->m_sockinfo;
-	switch(const uint8_t family = *packed_data; family) {
+	switch(const uint8_t family = *packed::generic_sockaddr::family(packed_data); family) {
 	case PPM_AF_INET: {
 		fdinfo->m_type = SCAP_FD_IPV4_SOCK;
-		const auto *ip = packed::in_sockaddr::ip(packed_data);
-		const auto *port = packed::in_sockaddr::port(packed_data);
+		const auto *const ip = packed::in_sockaddr::ip(packed_data);
+		const auto *const port = packed::in_sockaddr::port(packed_data);
 		memcpy(&sockinfo.m_ipv4info.m_fields.m_dip, ip, sizeof(uint32_t));
 		memcpy(&sockinfo.m_ipv4info.m_fields.m_dport, port, sizeof(uint16_t));
 		break;
@@ -2326,10 +2292,10 @@ void sinsp_parser::fill_client_socket_info_from_addr(sinsp_evt &evt,
 	case PPM_AF_INET6: {
 		uint16_t port;
 		memcpy(&port, packed::in6_sockaddr::port(packed_data), sizeof(uint16_t));
-		const auto *ip = packed::in6_sockaddr::ip(packed_data);
-		if(sinsp_utils::is_ipv4_mapped_ipv6(ip)) {
+		if(const auto *const ip = packed::in6_sockaddr::ip(packed_data);
+		   sinsp_utils::is_ipv4_mapped_ipv6(ip)) {
 			fdinfo->m_type = SCAP_FD_IPV4_SOCK;
-			const auto *mapped_dip = packed::in6_sockaddr::ipv4_mapped_ip(packed_data);
+			const auto *const mapped_dip = packed::in6_sockaddr::ipv4_mapped_ip(packed_data);
 			memcpy(&sockinfo.m_ipv4info.m_fields.m_dip, mapped_dip, sizeof(uint32_t));
 			sockinfo.m_ipv4info.m_fields.m_dport = port;
 		} else {
@@ -2358,8 +2324,8 @@ void sinsp_parser::resolve_connect_ipv6_destination(const uint8_t *tuple_data,
 	// means that the tuple destination address is taken from kernel data, so it is safe to use this
 	// latter one. Otherwise, always rely on the enter event address, which is not susceptible to
 	// changes in the context of TOCTOU attacks.
-	const auto *tuple_dip = packed::in6_socktuple::dip(tuple_data);
-	const auto *tuple_dport = packed::in6_socktuple::dport(tuple_data);
+	const auto *const tuple_dip = packed::in6_socktuple::dip(tuple_data);
+	const auto *const tuple_dport = packed::in6_socktuple::dport(tuple_data);
 
 	if(!exit_addr_data || !enter_addr_data) {
 		dip = tuple_dip;
@@ -2367,8 +2333,8 @@ void sinsp_parser::resolve_connect_ipv6_destination(const uint8_t *tuple_data,
 		return;
 	}
 
-	const auto *exit_addr_dip = packed::in6_sockaddr::ip(exit_addr_data);
-	const auto *exit_addr_dport = packed::in6_sockaddr::port(exit_addr_data);
+	const auto *const exit_addr_dip = packed::in6_sockaddr::ip(exit_addr_data);
+	const auto *const exit_addr_dport = packed::in6_sockaddr::port(exit_addr_data);
 	if(std::memcmp(tuple_dport, exit_addr_dport, 2) || std::memcmp(tuple_dip, exit_addr_dip, 16)) {
 		dip = tuple_dip;
 		dport = tuple_dport;
@@ -2389,8 +2355,8 @@ void sinsp_parser::resolve_connect_ipv4_destination(const uint8_t *tuple_data,
 	// means that the tuple destination address is taken from kernel data, so it is safe to use this
 	// latter one. Otherwise, always rely on the enter event address, which is not susceptible to
 	// changes in the context of TOCTOU attacks.
-	const auto *tuple_dip = packed::in_socktuple::dip(tuple_data);
-	const auto *tuple_dport = packed::in_socktuple::dport(tuple_data);
+	const auto *const tuple_dip = packed::in_socktuple::dip(tuple_data);
+	const auto *const tuple_dport = packed::in_socktuple::dport(tuple_data);
 
 	if(!exit_addr_data || !enter_addr_data) {
 		dip = tuple_dip;
@@ -2398,8 +2364,8 @@ void sinsp_parser::resolve_connect_ipv4_destination(const uint8_t *tuple_data,
 		return;
 	}
 
-	const auto *exit_addr_dip = packed::in_sockaddr::ip(exit_addr_data);
-	const auto *exit_addr_dport = packed::in_sockaddr::port(exit_addr_data);
+	const auto *const exit_addr_dip = packed::in_sockaddr::ip(exit_addr_data);
+	const auto *const exit_addr_dport = packed::in_sockaddr::port(exit_addr_data);
 	if(std::memcmp(tuple_dport, exit_addr_dport, 2) || std::memcmp(tuple_dip, exit_addr_dip, 4)) {
 		dip = tuple_dip;
 		dport = tuple_dport;
@@ -2419,16 +2385,14 @@ void sinsp_parser::resolve_connect_unix_destination(const uint8_t *tuple_data,
 	// the tuple destination path is taken from kernel data, so it is safe to use this latter one.
 	// Otherwise, always rely on the enter event path, which is not susceptible to changes in the
 	// context of TOCTOU attacks.
-	const auto *tuple_dpath =
-	        reinterpret_cast<const char *>(packed::un_socktuple::dpath(tuple_data));
+	const auto *tuple_dpath = packed::un_socktuple::dpath(tuple_data);
 
 	if(!exit_addr_data || !enter_addr_data) {
 		dpath = tuple_dpath;
 		return;
 	}
 
-	const auto *exit_addr_dpath =
-	        reinterpret_cast<const char *>(packed::un_sockaddr::dpath(exit_addr_data));
+	const auto *exit_addr_dpath = packed::un_sockaddr::dpath(exit_addr_data);
 #define UNIX_PATH_MAX 108  // Taken from kernel code.
 	if(std::strncmp(tuple_dpath, exit_addr_dpath, UNIX_PATH_MAX)) {
 		dpath = tuple_dpath;
@@ -2436,28 +2400,23 @@ void sinsp_parser::resolve_connect_unix_destination(const uint8_t *tuple_data,
 	}
 #undef UNIX_PATH_MAX
 
-	dpath = reinterpret_cast<const char *>(packed::un_sockaddr::dpath(enter_addr_data));
+	dpath = packed::un_sockaddr::dpath(enter_addr_data);
 }
 
-const char *sinsp_parser::encode_unix_tuple_fd_name(sinsp_evt &evt,
-                                                    const uint64_t src,
+std::string sinsp_parser::encode_unix_tuple_fd_name(const uint64_t src,
                                                     const uint64_t dst,
                                                     const char *path) {
-	// Sanitize the file string.
-	std::string sanitized_str = path;
-	sanitize_string(sanitized_str);
-
-	auto &storage = evt.get_paramstr_storage();
-
-	// Taken from `sinsp_evt::get_param_as_str()` implementation.
-	snprintf(&storage[0],
-	         storage.size(),
-	         "%" PRIx64 "->%" PRIx64 " %s",
-	         src,
-	         dst,
-	         sanitized_str.c_str());
-
-	return &storage[0];
+	// Inspired by `sinsp_evt::get_param_as_str()` implementation. Notice that
+	// `sinsp_utils::is_socktuple_valid()` ensures that path is NUL-terminated.
+	constexpr size_t MAX_UINT64_HEX_DIGITS = 16;
+	// `+ 3` accounts for `->` and a space ' ', `+ 1` accounts for trailing '\0' (see printf format
+	// below).
+	const auto name_len = MAX_UINT64_HEX_DIGITS * 2 + 3 + strlen(path) + 1;
+	std::string name(name_len, '\0');
+	const auto written_bytes =
+	        snprintf(name.data(), name.size(), "%" PRIx64 "->%" PRIx64 " %s", src, dst, path);
+	name.resize(written_bytes < 0 ? 0 : std::min<size_t>(written_bytes, name_len));
+	return name;
 }
 
 inline void sinsp_parser::fill_client_socket_info(sinsp_evt &evt,
@@ -2465,14 +2424,16 @@ inline void sinsp_parser::fill_client_socket_info(sinsp_evt &evt,
                                                   const uint8_t *exit_addr_data,
                                                   const uint8_t *enter_addr_data,
                                                   const bool can_resolve_hostname_and_port) {
+	sinsp_fdinfo *fdinfo = evt.get_fd_info_mut();
+
 	// Fill the fd with the socket info.
 	if(const uint8_t family = *exit_tuple_data; family == PPM_AF_INET || family == PPM_AF_INET6) {
 		// Always overwrite destination address and port.
 		constexpr bool overwrite_dest = true;
 		bool changed;
 		if(family == PPM_AF_INET6) {
-			const auto *sip = packed::in6_socktuple::sip(exit_tuple_data);
-			const auto *sport = packed::in6_socktuple::sport(exit_tuple_data);
+			const auto *const sip = packed::in6_socktuple::sip(exit_tuple_data);
+			const auto *const sport = packed::in6_socktuple::sport(exit_tuple_data);
 			const uint8_t *dip;
 			const uint8_t *dport;
 			resolve_connect_ipv6_destination(exit_tuple_data,
@@ -2483,18 +2444,18 @@ inline void sinsp_parser::fill_client_socket_info(sinsp_evt &evt,
 			// Check to see if it's an IPv4-mapped IPv6 address
 			// (http://en.wikipedia.org/wiki/IPv6#IPv4-mapped_IPv6_addresses)
 			if(!(sinsp_utils::is_ipv4_mapped_ipv6(sip) && sinsp_utils::is_ipv4_mapped_ipv6(dip))) {
-				evt.get_fd_info()->m_type = SCAP_FD_IPV6_SOCK;
-				changed = set_ipv6_addresses_and_ports(*evt.get_fd_info(),
+				fdinfo->m_type = SCAP_FD_IPV6_SOCK;
+				changed = set_ipv6_addresses_and_ports(*fdinfo,
 				                                       sip,
 				                                       sport,
 				                                       dip,
 				                                       dport,
 				                                       overwrite_dest);
 			} else {
-				evt.get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
-				const auto *mapped_sip = packed::in6_addr::ipv4_mapped_ip(sip);
-				const auto *mapped_dip = packed::in6_addr::ipv4_mapped_ip(dip);
-				changed = set_ipv4_mapped_ipv6_addresses_and_ports(*evt.get_fd_info(),
+				fdinfo->m_type = SCAP_FD_IPV4_SOCK;
+				const auto *const mapped_sip = packed::in6_addr::ipv4_mapped_ip(sip);
+				const auto *const mapped_dip = packed::in6_addr::ipv4_mapped_ip(dip);
+				changed = set_ipv4_mapped_ipv6_addresses_and_ports(*fdinfo,
 				                                                   mapped_sip,
 				                                                   sport,
 				                                                   mapped_dip,
@@ -2502,10 +2463,10 @@ inline void sinsp_parser::fill_client_socket_info(sinsp_evt &evt,
 				                                                   overwrite_dest);
 			}
 		} else {
-			evt.get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
+			fdinfo->m_type = SCAP_FD_IPV4_SOCK;
 			// Update the FD info with this tuple.
-			const auto *sip = packed::in_socktuple::sip(exit_tuple_data);
-			const auto *sport = packed::in_socktuple::sport(exit_tuple_data);
+			const auto *const sip = packed::in_socktuple::sip(exit_tuple_data);
+			const auto *const sport = packed::in_socktuple::sport(exit_tuple_data);
 			const uint8_t *dip;
 			const uint8_t *dport;
 			resolve_connect_ipv4_destination(exit_tuple_data,
@@ -2513,29 +2474,24 @@ inline void sinsp_parser::fill_client_socket_info(sinsp_evt &evt,
 			                                 enter_addr_data,
 			                                 dip,
 			                                 dport);
-			changed = set_ipv4_addresses_and_ports(*evt.get_fd_info(),
-			                                       sip,
-			                                       sport,
-			                                       dip,
-			                                       dport,
-			                                       overwrite_dest);
+			changed = set_ipv4_addresses_and_ports(*fdinfo, sip, sport, dip, dport, overwrite_dest);
 		}
 
-		if(changed && evt.get_fd_info()->is_role_server() && evt.get_fd_info()->is_udp_socket()) {
+		if(changed && fdinfo->is_role_server() && fdinfo->is_udp_socket()) {
 			// connect done by a udp server, swap the addresses.
-			swap_addresses(*evt.get_fd_info());
+			swap_addresses(*fdinfo);
 		}
 
 		// Add the friendly name to the fd info.
-		sinsp_utils::sockinfo_to_str(&evt.get_fd_info()->m_sockinfo,
-		                             evt.get_fd_info()->m_type,
+		sinsp_utils::sockinfo_to_str(&fdinfo->m_sockinfo,
+		                             fdinfo->m_type,
 		                             &evt.get_paramstr_storage()[0],
-		                             (uint32_t)evt.get_paramstr_storage().size(),
+		                             evt.get_paramstr_storage().size(),
 		                             can_resolve_hostname_and_port);
 
-		evt.get_fd_info()->m_name = &evt.get_paramstr_storage()[0];
+		fdinfo->m_name = &evt.get_paramstr_storage()[0];
 	} else {
-		if(!evt.get_fd_info()->is_unix_socket()) {
+		if(!fdinfo->is_unix_socket()) {
 			// This should happen only in case of a bug in our code, because I'm assuming that the
 			// OS causes a connect with the wrong socket type to fail. Assert in debug mode and just
 			// return in release mode.
@@ -2547,15 +2503,15 @@ inline void sinsp_parser::fill_client_socket_info(sinsp_evt &evt,
 		resolve_connect_unix_destination(exit_tuple_data, exit_addr_data, enter_addr_data, dpath);
 
 		// Update tuple info.
-		evt.get_fd_info()->set_unix_info(exit_tuple_data);
-		const auto source = evt.get_fd_info()->m_sockinfo.m_unixinfo.m_fields.m_source;
-		const auto dest = evt.get_fd_info()->m_sockinfo.m_unixinfo.m_fields.m_dest;
-		evt.get_fd_info()->m_name = encode_unix_tuple_fd_name(evt, source, dest, dpath);
+		fdinfo->set_unix_info(exit_tuple_data);
+		const auto source = fdinfo->m_sockinfo.m_unixinfo.m_fields.m_source;
+		const auto dest = fdinfo->m_sockinfo.m_unixinfo.m_fields.m_dest;
+		fdinfo->m_name = encode_unix_tuple_fd_name(source, dest, dpath);
 	}
 
-	if(evt.get_fd_info()->is_role_none()) {
+	if(fdinfo->is_role_none()) {
 		// Mark this fd as a client.
-		evt.get_fd_info()->set_role_client();
+		fdinfo->set_role_client();
 	}
 }
 
@@ -2568,17 +2524,17 @@ void sinsp_parser::parse_connect_exit(sinsp_evt &evt, sinsp_parser_verdict &verd
 
 	if(m_track_connection_status) {
 		if(retval == -SE_EINPROGRESS) {
-			evt.get_fd_info()->set_socket_pending();
+			evt.get_fd_info_mut()->set_socket_pending();
 		} else if(retval < 0) {
-			evt.get_fd_info()->set_socket_failed();
+			evt.get_fd_info_mut()->set_socket_failed();
 		} else {
-			evt.get_fd_info()->set_socket_connected();
+			evt.get_fd_info_mut()->set_socket_connected();
 		}
 	} else {
 		if(retval < 0 && retval != -SE_EINPROGRESS) {
 			return;
 		}
-		evt.get_fd_info()->set_socket_connected();
+		evt.get_fd_info_mut()->set_socket_connected();
 	}
 
 	// Extract enter event address parameter. This is used as a fallback in case the event tuple is
@@ -2587,7 +2543,8 @@ void sinsp_parser::parse_connect_exit(sinsp_evt &evt, sinsp_parser_verdict &verd
 	const bool enter_evt_retrieved = retrieve_enter_event(enter_evt, evt);
 	const uint8_t *enter_addr_data = nullptr;
 	if(enter_evt_retrieved) {
-		if(const auto *enter_addr_param = enter_evt.get_param(1); !enter_addr_param->empty()) {
+		if(const auto *enter_addr_param = enter_evt.get_param(1);
+		   sinsp_utils::is_sockaddr_valid(*enter_addr_param)) {
 			enter_addr_data = reinterpret_cast<const uint8_t *>(enter_addr_param->data());
 		}
 	}
@@ -2602,9 +2559,7 @@ void sinsp_parser::parse_connect_exit(sinsp_evt &evt, sinsp_parser_verdict &verd
 		}
 
 		// Use the enter event address to populate the fdinfo.
-		fill_client_socket_info_from_addr(evt,
-		                                  enter_addr_data,
-		                                  m_hostname_and_port_resolution_enabled);
+		fill_client_socket_info_from_addr(evt, enter_addr_data);
 
 		// If there's a listener callback, and we're tracking connection status, invoke it.
 		if(m_track_connection_status && m_observer) {
@@ -2617,8 +2572,12 @@ void sinsp_parser::parse_connect_exit(sinsp_evt &evt, sinsp_parser_verdict &verd
 
 	// Extract exit event address parameter. This is used to detect TOCTOU attacks.
 	const uint8_t *addr_data = nullptr;
-	if(const auto *addr_param = evt.get_param(3); !addr_param->empty()) {
+	if(const auto *addr_param = evt.get_param(3); sinsp_utils::is_sockaddr_valid(*addr_param)) {
 		addr_data = reinterpret_cast<const uint8_t *>(addr_param->data());
+	}
+
+	if(!sinsp_utils::is_socktuple_valid(*tuple_param)) {
+		return;
 	}
 
 	const auto tuple_data = reinterpret_cast<const uint8_t *>(tuple_param->data());
@@ -2660,35 +2619,33 @@ void sinsp_parser::parse_accept_exit(sinsp_evt &evt, sinsp_parser_verdict &verdi
 
 	// Extract the address.
 	const sinsp_evt_param *parinfo = evt.get_param(1);
-	if(parinfo->empty()) {
-		// No address, there's nothing we can really do with this.
-		// This happens for socket types that we don't support, so we have the assertion
-		// to make sure that this is not a type of socket that we support.
+	if(!sinsp_utils::is_socktuple_valid(*parinfo)) {
 		return;
 	}
 
 	const auto packed_data = reinterpret_cast<const uint8_t *>(parinfo->data());
+	const auto family = *packed::generic_sockaddr::family(packed_data);
 
 	// Populate the fd info class.
 	std::shared_ptr fdi = m_fdinfo_factory.create();
-	if(*packed_data == PPM_AF_INET) {
-		const auto *sip = packed::in_socktuple::sip(packed_data);
-		const auto *sport = packed::in_socktuple::sport(packed_data);
-		const auto *dip = packed::in_socktuple::dip(packed_data);
-		const auto *dport = packed::in_socktuple::dport(packed_data);
+	if(family == PPM_AF_INET) {
+		const auto *const sip = packed::in_socktuple::sip(packed_data);
+		const auto *const sport = packed::in_socktuple::sport(packed_data);
+		const auto *const dip = packed::in_socktuple::dip(packed_data);
+		const auto *const dport = packed::in_socktuple::dport(packed_data);
 		set_ipv4_addresses_and_ports(*fdi, sip, sport, dip, dport);
 		fdi->m_type = SCAP_FD_IPV4_SOCK;
 		fdi->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_TCP;
-	} else if(*packed_data == PPM_AF_INET6) {
+	} else if(family == PPM_AF_INET6) {
 		// Check to see if it's an IPv4-mapped IPv6 address
 		// (http://en.wikipedia.org/wiki/IPv6#IPv4-mapped_IPv6_addresses)
-		const auto *sip = packed::in6_socktuple::sip(packed_data);
-		const auto *sport = packed::in6_socktuple::sport(packed_data);
-		const auto *dip = packed::in6_socktuple::dip(packed_data);
-		const auto *dport = packed::in6_socktuple::dport(packed_data);
+		const auto *const sip = packed::in6_socktuple::sip(packed_data);
+		const auto *const sport = packed::in6_socktuple::sport(packed_data);
+		const auto *const dip = packed::in6_socktuple::dip(packed_data);
+		const auto *const dport = packed::in6_socktuple::dport(packed_data);
 		if(sinsp_utils::is_ipv4_mapped_ipv6(sip) && sinsp_utils::is_ipv4_mapped_ipv6(dip)) {
-			const auto *mapped_sip = packed::in6_socktuple::ipv4_mapped_sip(packed_data);
-			const auto *mapped_dip = packed::in6_socktuple::ipv4_mapped_dip(packed_data);
+			const auto *const mapped_sip = packed::in6_socktuple::ipv4_mapped_sip(packed_data);
+			const auto *const mapped_dip = packed::in6_socktuple::ipv4_mapped_dip(packed_data);
 			set_ipv4_mapped_ipv6_addresses_and_ports(*fdi, mapped_sip, sport, mapped_dip, dport);
 			fdi->m_type = SCAP_FD_IPV4_SOCK;
 			fdi->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_TCP;
@@ -2697,7 +2654,7 @@ void sinsp_parser::parse_accept_exit(sinsp_evt &evt, sinsp_parser_verdict &verdi
 			fdi->m_type = SCAP_FD_IPV6_SOCK;
 			fdi->m_sockinfo.m_ipv6info.m_fields.m_l4proto = SCAP_L4_TCP;
 		}
-	} else if(*packed_data == PPM_AF_UNIX) {
+	} else if(family == PPM_AF_UNIX) {
 		fdi->m_type = SCAP_FD_UNIX_SOCK;
 		fdi->set_unix_info(packed_data);
 	} else {
@@ -2706,14 +2663,20 @@ void sinsp_parser::parse_accept_exit(sinsp_evt &evt, sinsp_parser_verdict &verdi
 	}
 
 	const char *parstr;
+	uint32_t openflags = 0;
 	fdi->m_name = evt.get_param_as_str(1, &parstr, sinsp_evt::PF_SIMPLE);
+	if(evt.get_type() == PPME_SOCKET_ACCEPT4_6_X) {
+		auto flags = evt.get_param(5)->as<int32_t>();
+		openflags |= (flags & PPM_O_CLOEXEC);
+	}
+	fdi->m_openflags = openflags;
 	fdi->m_flags = 0;
 
 	// If there's a listener, add a callback to later invoke it.
 	if(m_observer) {
 		verdict.add_post_process_cbs(
 		        [fd, packed_data, fdi](sinsp_observer *observer, sinsp_evt *evt) {
-			        auto fd_info = evt->get_fd_info();
+			        auto fd_info = evt->get_fd_info_mut();
 			        if(fd_info == nullptr) {
 				        fd_info = fdi.get();
 			        }
@@ -2760,6 +2723,9 @@ void sinsp_parser::parse_close_exit(sinsp_evt &evt, sinsp_parser_verdict &verdic
 
 		erase_fd_params eparams;
 		eparams.m_fd = evt.get_tinfo()->m_lastevent_fd;
+		// Read-only view: a listener that needs to modify the entry re-fetches a
+		// writable copy itself, so a shared entry is not detached just to
+		// notify-and-delete it.
 		eparams.m_fdinfo = evt.get_fd_info();
 		eparams.m_remove_from_table = true;
 		eparams.m_tinfo = evt.get_tinfo();
@@ -2774,66 +2740,71 @@ void sinsp_parser::parse_close_exit(sinsp_evt &evt, sinsp_parser_verdict &verdic
 	}
 }
 
+static bool fd_in_range(int64_t fd, uint32_t first, uint32_t last) {
+	return fd >= 0 && static_cast<uint64_t>(fd) >= first && static_cast<uint64_t>(fd) <= last;
+}
+
+void sinsp_parser::parse_close_range_exit(sinsp_evt &evt) const {
+	if(evt.get_tinfo() == nullptr) {
+		return;
+	}
+
+	const int64_t retval = evt.get_syscall_return_value();
+	if(retval < 0) {
+		return;
+	}
+
+	auto *fd_table = evt.get_tinfo()->get_fd_table_mut();
+	if(fd_table == nullptr) {
+		return;
+	}
+
+	const uint32_t first = evt.get_param(1)->as<uint32_t>();
+	const uint32_t last = evt.get_param(2)->as<uint32_t>();
+	const uint32_t flags = evt.get_param(3)->as<uint32_t>();
+
+	if(flags & PPM_CLOSE_RANGE_CLOEXEC) {
+		fd_table->loop([&](int64_t fd, sinsp_fdinfo &fdinfo) {
+			if(fd_in_range(fd, first, last)) {
+				fdinfo.m_openflags |= PPM_O_CLOEXEC;
+			}
+			return true;
+		});
+	} else {
+		fd_table->retain(
+		        [&](int64_t fd, const sinsp_fdinfo &) { return !fd_in_range(fd, first, last); });
+	}
+}
+
 void sinsp_parser::add_pipe(sinsp_evt &evt,
                             const int64_t fd,
                             const uint64_t ino,
                             const uint32_t openflags) const {
-	//
-	// lookup the thread info
-	//
-	if(!evt.get_tinfo()) {
-		return;
-	}
-
-	//
-	// Populate the new fdi
-	//
+	// Populate the new fd info and add it to the table.
 	auto fdi = m_fdinfo_factory.create();
 	fdi->m_type = SCAP_FD_FIFO;
 	fdi->m_ino = ino;
 	fdi->m_openflags = openflags;
-
-	//
-	// Add the fd to the table.
-	//
 	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }
 
 void sinsp_parser::parse_socketpair_exit(sinsp_evt &evt) const {
-	int64_t fd1, fd2;
-	int64_t retval;
-	uint64_t source_address;
-	uint64_t peer_address;
-
-	retval = evt.get_syscall_return_value();
-
-	if(retval < 0) {
-		//
-		// socketpair() failed. Nothing to add to the table.
-		//
+	if(evt.get_syscall_return_value() < 0 || evt.get_tinfo() == nullptr) {
+		// socketpair() failed or thread info missing. Nothing we can do here.
 		return;
 	}
 
-	if(evt.get_tinfo() == nullptr) {
-		// There is nothing we can do here if tinfo is missing
-		return;
-	}
+	const auto fd1 = evt.get_param(1)->as<int64_t>();
+	const auto fd2 = evt.get_param(2)->as<int64_t>();
 
-	fd1 = evt.get_param(1)->as<int64_t>();
-
-	fd2 = evt.get_param(2)->as<int64_t>();
-
-	/*
-	** In the case of 2 equal fds we ignore them (e.g. both equal to -1).
-	*/
+	// In the case of 2 equal fds we ignore them (e.g. both equal to -1).
 	if(fd1 == fd2) {
 		evt.set_fd_info(nullptr);
 		return;
 	}
 
-	source_address = evt.get_param(3)->as<uint64_t>();
-
-	peer_address = evt.get_param(4)->as<uint64_t>();
+	const auto source_address = evt.get_param(3)->as<uint64_t>();
+	const auto peer_address = evt.get_param(4)->as<uint64_t>();
 
 	auto fdi1 = m_fdinfo_factory.create();
 	fdi1->m_type = SCAP_FD_UNIX_SOCK;
@@ -2845,12 +2816,8 @@ void sinsp_parser::parse_socketpair_exit(sinsp_evt &evt) const {
 }
 
 void sinsp_parser::parse_pipe_exit(sinsp_evt &evt) const {
-	const int64_t retval = evt.get_syscall_return_value();
-
-	if(retval < 0) {
-		//
-		// pipe() failed. Nothing to add to the table.
-		//
+	if(evt.get_syscall_return_value() < 0 || evt.get_tinfo() == nullptr) {
+		// pipe() failed or thread info missing. Nothing we can do here.
 		return;
 	}
 
@@ -3052,44 +3019,45 @@ bool sinsp_parser::set_ipv6_addresses_and_ports(sinsp_fdinfo &fdinfo,
 
 // Return false if the update didn't happen (for example because the tuple is nullptr)
 bool sinsp_parser::update_fd(sinsp_evt &evt, const sinsp_evt_param &parinfo) const {
-	if(parinfo.empty()) {
+	if(!sinsp_utils::is_socktuple_valid(parinfo)) {
 		return false;
 	}
 
 	const auto packed_data = reinterpret_cast<const uint8_t *>(parinfo.data());
-	const auto family = *packed_data;
+	sinsp_fdinfo *fdinfo = evt.get_fd_info_mut();
+	const auto family = *packed::generic_tuple::family(packed_data);
 
 	if(family == PPM_AF_INET) {
-		if(evt.get_fd_info()->m_type == SCAP_FD_IPV4_SERVSOCK) {
+		if(fdinfo->m_type == SCAP_FD_IPV4_SERVSOCK) {
 			//
 			// If this was previously a server socket, propagate the L4 protocol
 			//
-			evt.get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto =
-			        evt.get_fd_info()->m_sockinfo.m_ipv4serverinfo.m_l4proto;
+			fdinfo->m_sockinfo.m_ipv4info.m_fields.m_l4proto =
+			        fdinfo->m_sockinfo.m_ipv4serverinfo.m_l4proto;
 		}
 
-		evt.get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
-		const auto *sip = packed::in_socktuple::sip(packed_data);
-		const auto *sport = packed::in_socktuple::sport(packed_data);
-		const auto *dip = packed::in_socktuple::dip(packed_data);
-		const auto *dport = packed::in_socktuple::dport(packed_data);
-		if(set_ipv4_addresses_and_ports(*evt.get_fd_info(), sip, sport, dip, dport) == false) {
+		fdinfo->m_type = SCAP_FD_IPV4_SOCK;
+		const auto *const sip = packed::in_socktuple::sip(packed_data);
+		const auto *const sport = packed::in_socktuple::sport(packed_data);
+		const auto *const dip = packed::in_socktuple::dip(packed_data);
+		const auto *const dport = packed::in_socktuple::dport(packed_data);
+		if(set_ipv4_addresses_and_ports(*fdinfo, sip, sport, dip, dport) == false) {
 			return false;
 		}
 	} else if(family == PPM_AF_INET6) {
-		const auto *sip = packed::in6_socktuple::sip(packed_data);
-		const auto *sport = packed::in6_socktuple::sport(packed_data);
-		const auto *dip = packed::in6_socktuple::dip(packed_data);
-		const auto *dport = packed::in6_socktuple::dport(packed_data);
+		const auto *const sip = packed::in6_socktuple::sip(packed_data);
+		const auto *const sport = packed::in6_socktuple::sport(packed_data);
+		const auto *const dip = packed::in6_socktuple::dip(packed_data);
+		const auto *const dport = packed::in6_socktuple::dport(packed_data);
 		//
 		// Check to see if it's an IPv4-mapped IPv6 address
 		// (http://en.wikipedia.org/wiki/IPv6#IPv4-mapped_IPv6_addresses)
 		//
 		if(sinsp_utils::is_ipv4_mapped_ipv6(sip) && sinsp_utils::is_ipv4_mapped_ipv6(dip)) {
-			evt.get_fd_info()->m_type = SCAP_FD_IPV4_SOCK;
-			const auto *mapped_sip = packed::in6_socktuple::ipv4_mapped_sip(packed_data);
-			const auto *mapped_dip = packed::in6_socktuple::ipv4_mapped_dip(packed_data);
-			if(set_ipv4_mapped_ipv6_addresses_and_ports(*evt.get_fd_info(),
+			fdinfo->m_type = SCAP_FD_IPV4_SOCK;
+			const auto *const mapped_sip = packed::in6_socktuple::ipv4_mapped_sip(packed_data);
+			const auto *const mapped_dip = packed::in6_socktuple::ipv4_mapped_dip(packed_data);
+			if(set_ipv4_mapped_ipv6_addresses_and_ports(*fdinfo,
 			                                            mapped_sip,
 			                                            sport,
 			                                            mapped_dip,
@@ -3098,15 +3066,14 @@ bool sinsp_parser::update_fd(sinsp_evt &evt, const sinsp_evt_param &parinfo) con
 			}
 		} else {
 			// It's not an ipv4-mapped ipv6 address. Extract it as a normal address.
-			if(set_ipv6_addresses_and_ports(*evt.get_fd_info(), sip, sport, dip, dport) == false) {
+			if(set_ipv6_addresses_and_ports(*fdinfo, sip, sport, dip, dport) == false) {
 				return false;
 			}
 		}
 	} else if(family == PPM_AF_UNIX) {
-		evt.get_fd_info()->m_type = SCAP_FD_UNIX_SOCK;
-		evt.get_fd_info()->set_unix_info(packed_data);
-		evt.get_fd_info()->m_name = ((char *)packed_data) + 17;
-
+		fdinfo->m_type = SCAP_FD_UNIX_SOCK;
+		fdinfo->set_unix_info(packed_data);
+		fdinfo->m_name = packed::un_socktuple::dpath(packed_data);
 		return true;
 	}
 
@@ -3115,20 +3082,20 @@ bool sinsp_parser::update_fd(sinsp_evt &evt, const sinsp_evt_param &parinfo) con
 	// connection is UDP, because TCP would fail if the address is changed in
 	// the middle of a connection.
 	//
-	if(evt.get_fd_info()->m_type == SCAP_FD_IPV4_SOCK) {
-		if(evt.get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto == SCAP_L4_UNKNOWN) {
-			evt.get_fd_info()->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_UDP;
+	if(fdinfo->m_type == SCAP_FD_IPV4_SOCK) {
+		if(fdinfo->m_sockinfo.m_ipv4info.m_fields.m_l4proto == SCAP_L4_UNKNOWN) {
+			fdinfo->m_sockinfo.m_ipv4info.m_fields.m_l4proto = SCAP_L4_UDP;
 		}
-	} else if(evt.get_fd_info()->m_type == SCAP_FD_IPV6_SOCK) {
-		if(evt.get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto == SCAP_L4_UNKNOWN) {
-			evt.get_fd_info()->m_sockinfo.m_ipv6info.m_fields.m_l4proto = SCAP_L4_UDP;
+	} else if(fdinfo->m_type == SCAP_FD_IPV6_SOCK) {
+		if(fdinfo->m_sockinfo.m_ipv6info.m_fields.m_l4proto == SCAP_L4_UNKNOWN) {
+			fdinfo->m_sockinfo.m_ipv6info.m_fields.m_l4proto = SCAP_L4_UDP;
 		}
 	}
 
 	//
 	// If this is an incomplete tuple, patch it using interface info
 	//
-	m_network_interfaces.update_fd(*evt.get_fd_info());
+	m_network_interfaces.update_fd(*fdinfo);
 
 	return true;
 }
@@ -3251,6 +3218,14 @@ inline void sinsp_parser::process_recvmsg_ancillary_data(sinsp_evt &evt,
 		// Found SCM_RIGHTS control message. Process it.
 		size_t cmsg_len;
 		PPM_CMSG_UNALIGNED_READ(cmsg, cmsg_len, cmsg_len);
+		// Validate cmsg_len: must be at least the header size, and the entire
+		// message must fit within the control buffer. This mirrors the
+		// bounds-checking in ppm_cmsg_nxthdr() but covers the first header too.
+		if(scap_unlikely(cmsg_len < PPM_CMSG_LEN(0) ||
+		                 reinterpret_cast<const char *>(cmsg) + cmsg_len >
+		                         msg_ctrl + msg_ctrllen)) {
+			break;
+		}
 		unsigned long const data_size = cmsg_len - PPM_CMSG_LEN(0);
 		unsigned long const fds_len = data_size / sizeof(int);
 #define SCM_MAX_FD 253  // Taken from kernel.
@@ -3271,18 +3246,154 @@ inline void sinsp_parser::process_recvmsg_ancillary_data(sinsp_evt &evt,
 }
 #endif  // _WIN32
 
-void sinsp_parser::parse_rw_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
-	const sinsp_evt_param *parinfo;
-	int64_t retval;
-	int64_t tid = evt.get_tid();
-	ppm_event_flags eflags = evt.get_info_flags();
-	uint16_t etype = evt.get_scap_evt()->type;
+void sinsp_parser::parse_read_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	const auto etype = evt.get_scap_evt()->type;
 
-	// On old scap files, sendmmsg and recvmmsg don't have any parameter, and the scap converter
-	// just adds a series of empty parameters to match the latest event layouts. If one of the
-	// parameters is missing, so is for the other ones, so just check the first of them.
-	if((etype == PPME_SOCKET_SENDMMSG_X || etype == PPME_SOCKET_RECVMMSG_X) &&
-	   evt.get_param(0)->empty()) {
+	// On old scap files, recvmmsg events don't have any parameter, and the scap converter just adds
+	// a series of empty parameters to match the latest event layouts. If one of the parameters is
+	// missing, so is for the other ones, so just check the first of them.
+	if(etype == PPME_SOCKET_RECVMMSG_X && evt.get_param(0)->empty()) {
+		return;
+	}
+
+	if(evt.get_fd_info() == nullptr) {
+		return;
+	}
+
+	// The fd is looked up read-only; a private (copy-on-write) copy is detached
+	// only at the points below that actually modify the entry -- all of which are
+	// socket-only -- so a read on a shared inherited file/pipe fd leaves it
+	// shared.
+	const sinsp_fdinfo *fdinfo = evt.get_fd_info();
+	const auto fd_type = fdinfo->m_type;
+
+	if(evt.get_syscall_return_value() < 0) {
+		if(!m_track_connection_status) {
+			return;
+		}
+		if(fd_type == SCAP_FD_IPV4_SOCK || fd_type == SCAP_FD_IPV6_SOCK) {
+			evt.get_fd_info_mut()->set_socket_failed();
+			// If there's a listener, add a callback to later invoke it.
+			if(!m_observer) {
+				return;
+			}
+			verdict.add_post_process_cbs([](sinsp_observer *observer, sinsp_evt *evt) {
+				observer->on_socket_status_changed(evt);
+			});
+		}
+		return;
+	}
+
+	if(fd_type == SCAP_FD_IPV4_SOCK || fd_type == SCAP_FD_IPV6_SOCK) {
+		evt.get_fd_info_mut()->set_socket_connected();
+	}
+
+	// This should never happen: if it happens, there is a bug in the code.
+	if((evt.get_info_flags() & EF_READS_FROM_FD) == 0) {
+		ASSERT(false);
+		return;
+	}
+
+	int32_t tupleparam = -1;
+	if(etype == PPME_SOCKET_RECVFROM_X) {
+		tupleparam = 2;
+	} else if(etype == PPME_SOCKET_RECVMSG_X) {
+		tupleparam = 3;
+	} else if(etype == PPME_SOCKET_RECVMMSG_X || etype == PPME_SOCKET_RECV_X) {
+		tupleparam = 4;
+	}
+	// Re-fetch read-only: a socket connect above may already have detached a copy.
+	const sinsp_fdinfo *cur_fdinfo = evt.get_fd_info();
+	if(tupleparam != -1 && (cur_fdinfo->m_name.length() == 0 || !cur_fdinfo->is_tcp_socket())) {
+		// recvfrom contains tuple info. If the fd still doesn't contain tuple info (because the
+		// socket is a datagram one or because some event was lost), add it here.
+		if(update_fd(evt, *evt.get_param(tupleparam))) {
+			// update_fd() detached a private writable copy and may have changed the event's fd
+			// type; finish the update on it. This is the first point on a plain (non-socket)
+			// read where a shared inherited entry would be detached, and it is gated on socket
+			// tuple params, so file/pipe reads leave the entry shared.
+			sinsp_fdinfo *wfdinfo = evt.get_fd_info_mut();
+			const auto new_fd_type = wfdinfo->m_type;
+			if(new_fd_type == SCAP_FD_IPV4_SOCK || new_fd_type == SCAP_FD_IPV6_SOCK) {
+				if(wfdinfo->is_role_none()) {
+					wfdinfo->set_net_role_by_guessing(*evt.get_tinfo(), true);
+				}
+
+				if(wfdinfo->is_role_client()) {
+					swap_addresses(*wfdinfo);
+				}
+
+				auto *const str_storage_ptr = &evt.get_paramstr_storage()[0];
+				const auto str_storage_len = std::size(evt.get_paramstr_storage());
+				sinsp_utils::sockinfo_to_str(&wfdinfo->m_sockinfo,
+				                             new_fd_type,
+				                             str_storage_ptr,
+				                             str_storage_len,
+				                             m_hostname_and_port_resolution_enabled);
+				wfdinfo->m_name = str_storage_ptr;
+			} else {
+				const char *parstr;
+				wfdinfo->m_name = evt.get_param_as_str(tupleparam, &parstr, sinsp_evt::PF_SIMPLE);
+			}
+		}
+	}
+
+	// If there's a listener, add a callback to later invoke it.
+	if(m_observer) {
+		const sinsp_evt_param *data_param;
+		if(etype == PPME_SYSCALL_READV_X || etype == PPME_SYSCALL_PREADV_X ||
+		   etype == PPME_SOCKET_RECVMSG_X) {
+			data_param = evt.get_param(2);
+		} else if(etype == PPME_SOCKET_RECVMMSG_X) {
+			data_param = evt.get_param(3);
+		} else {  // PPME_SYSCALL_READ_X, PPME_SYSCALL_PREAD_X, PPME_SOCKET_RECV_X,
+			      // PPME_SOCKET_RECVFROM_X
+			data_param = evt.get_param(1);
+		}
+		auto *const data_ptr = data_param->data();
+		const auto data_len = data_param->len();
+		verdict.add_post_process_cbs([data_ptr, data_len](sinsp_observer *observer,
+		                                                  sinsp_evt *evt) {
+			const auto original_len = static_cast<uint32_t>(evt->get_syscall_return_value());
+			// The observer gets a read-only handle; a listener that needs to
+			// modify the entry re-fetches a writable copy-on-write copy itself.
+			observer->on_read(evt,
+			                  evt->get_tid(),
+			                  evt->get_tinfo()->m_lastevent_fd,
+			                  evt->get_fd_info(),
+			                  data_ptr,
+			                  original_len,
+			                  data_len);
+		});
+	}
+
+#ifndef _WIN32
+	// For unix sockets, check if recvmsg contains ancillary data. If so, we check for SCM_RIGHTS,
+	// which is used to pass FDs between processes, and update the sinsp state accordingly via
+	// procfs scan. Re-fetch read-only: the tuple update above may have detached a copy.
+	if(evt.get_fd_info()->is_unix_socket()) {
+		int32_t msgctrl_param_id = -1;
+		if(etype == PPME_SOCKET_RECVMSG_X && evt.get_num_params() >= 5) {
+			msgctrl_param_id = 4;
+		} else if(etype == PPME_SOCKET_RECVMMSG_X && evt.get_num_params() >= 6) {
+			msgctrl_param_id = 5;
+		}
+
+		if(msgctrl_param_id != -1) {
+			const sinsp_evt_param &msgctrl_param = *evt.get_param(msgctrl_param_id);
+			process_recvmsg_ancillary_data(evt, msgctrl_param);
+		}
+	}
+#endif
+}
+
+void sinsp_parser::parse_write_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
+	const auto etype = evt.get_scap_evt()->type;
+
+	// On old scap files, sendmmsg events don't have any parameter, and the scap converter just adds
+	// a series of empty parameters to match the latest event layouts. If one of the parameters is
+	// missing, so is for the other ones, so just check the first of them.
+	if(etype == PPME_SOCKET_SENDMMSG_X && evt.get_param(0)->empty()) {
 		return;
 	}
 
@@ -3296,197 +3407,107 @@ void sinsp_parser::parse_rw_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) 
 		return;
 	}
 
-	//
-	// Extract the return value
-	//
-	retval = evt.get_syscall_return_value();
+	// The fd is looked up read-only; a private (copy-on-write) copy is detached
+	// only at the points below that actually modify the entry -- all of which are
+	// socket-only -- so a write on a shared inherited file/pipe fd leaves it
+	// shared.
+	const sinsp_fdinfo *fdinfo = evt.get_fd_info();
+	const auto fd_type = fdinfo->m_type;
 
-	//
-	// If the operation was successful, validate that the fd exists
-	//
-	if(retval >= 0) {
-		if(evt.get_fd_info()->m_type == SCAP_FD_IPV4_SOCK ||
-		   evt.get_fd_info()->m_type == SCAP_FD_IPV6_SOCK) {
-			evt.get_fd_info()->set_socket_connected();
+	if(evt.get_syscall_return_value() < 0) {
+		if(!m_track_connection_status) {
+			return;
 		}
-
-		if(eflags & EF_READS_FROM_FD) {
-			int32_t tupleparam = -1;
-
-			if(etype == PPME_SOCKET_RECVFROM_X) {
-				tupleparam = 2;
-			} else if(etype == PPME_SOCKET_RECVMSG_X) {
-				tupleparam = 3;
-			} else if(etype == PPME_SOCKET_RECVMMSG_X || etype == PPME_SOCKET_RECV_X) {
-				tupleparam = 4;
-			}
-
-			if(tupleparam != -1 &&
-			   (evt.get_fd_info()->m_name.length() == 0 || !evt.get_fd_info()->is_tcp_socket())) {
-				//
-				// recvfrom contains tuple info.
-				// If the fd still doesn't contain tuple info (because the socket is a
-				// datagram one or because some event was lost),
-				// add it here.
-				//
-				if(update_fd(evt, *evt.get_param(tupleparam))) {
-					const char *parstr;
-
-					scap_fd_type fdtype = evt.get_fd_info()->m_type;
-
-					if(fdtype == SCAP_FD_IPV4_SOCK || fdtype == SCAP_FD_IPV6_SOCK) {
-						if(evt.get_fd_info()->is_role_none()) {
-							evt.get_fd_info()->set_net_role_by_guessing(*evt.get_tinfo(), true);
-						}
-
-						if(evt.get_fd_info()->is_role_client()) {
-							swap_addresses(*evt.get_fd_info());
-						}
-
-						sinsp_utils::sockinfo_to_str(&evt.get_fd_info()->m_sockinfo,
-						                             fdtype,
-						                             &evt.get_paramstr_storage()[0],
-						                             (uint32_t)evt.get_paramstr_storage().size(),
-						                             m_hostname_and_port_resolution_enabled);
-
-						evt.get_fd_info()->m_name = &evt.get_paramstr_storage()[0];
-					} else {
-						evt.get_fd_info()->m_name =
-						        evt.get_param_as_str(tupleparam, &parstr, sinsp_evt::PF_SIMPLE);
-					}
-				}
-			}
-
-			//
-			// Extract the data buffer
-			//
-			if(etype == PPME_SYSCALL_READV_X || etype == PPME_SYSCALL_PREADV_X ||
-			   etype == PPME_SOCKET_RECVMSG_X) {
-				parinfo = evt.get_param(2);
-			} else if(etype == PPME_SOCKET_RECVMMSG_X) {
-				parinfo = evt.get_param(3);
-			} else {  // PPME_SOCKET_RECVFROM_X, PPME_SOCKET_RECV_X
-				parinfo = evt.get_param(1);
-			}
-
-			const auto data = parinfo->data();
-			const auto data_len = parinfo->len();
-
-			//
+		if(fd_type == SCAP_FD_IPV4_SOCK || fd_type == SCAP_FD_IPV6_SOCK) {
+			evt.get_fd_info_mut()->set_socket_failed();
 			// If there's a listener, add a callback to later invoke it.
-			//
-			if(m_observer) {
-				verdict.add_post_process_cbs(
-				        [tid, data, retval, data_len](sinsp_observer *observer, sinsp_evt *evt) {
-					        observer->on_read(evt,
-					                          tid,
-					                          evt->get_tinfo()->m_lastevent_fd,
-					                          evt->get_fd_info(),
-					                          data,
-					                          (uint32_t)retval,
-					                          data_len);
-				        });
+			if(!m_observer) {
+				return;
 			}
+			verdict.add_post_process_cbs([](sinsp_observer *observer, sinsp_evt *evt) {
+				observer->on_socket_status_changed(evt);
+			});
+		}
+		return;
+	}
 
-			//
-			// Check if recvmsg contains ancillary data. If so, we check for SCM_RIGHTS,
-			// which is used to pass FDs between processes, and update the sinsp state
-			// accordingly via procfs scan.
-			//
-#ifndef _WIN32
-			if(evt.get_fd_info()->is_unix_socket()) {
-				int32_t cmparam = -1;
-				if(etype == PPME_SOCKET_RECVMSG_X && evt.get_num_params() >= 5) {
-					cmparam = 4;
-				} else if(etype == PPME_SOCKET_RECVMMSG_X && evt.get_num_params() >= 6) {
-					cmparam = 5;
+	if(fd_type == SCAP_FD_IPV4_SOCK || fd_type == SCAP_FD_IPV6_SOCK) {
+		evt.get_fd_info_mut()->set_socket_connected();
+	}
+
+	// This should never happen: if it happens, there is a bug in the code.
+	if((evt.get_info_flags() & EF_WRITES_TO_FD) == 0) {
+		ASSERT(false);
+		return;
+	}
+
+	// Re-fetch read-only: a socket connect above may already have detached a copy.
+	const sinsp_fdinfo *cur_fdinfo = evt.get_fd_info();
+	if((etype == PPME_SOCKET_SEND_X || etype == PPME_SOCKET_SENDTO_X ||
+	    etype == PPME_SOCKET_SENDMSG_X || etype == PPME_SOCKET_SENDMMSG_X) &&
+	   (cur_fdinfo->m_name.length() == 0 || !cur_fdinfo->is_tcp_socket())) {
+		// send, sendto, sendmsg and sendmmsg contain tuple info in the exit event. If the fd
+		// still doesn't contain tuple info (because the socket is a datagram one or because
+		// some event was lost), add it here.
+		if(constexpr uint32_t SOCKET_TUPLE_PARAM_ID = 4;
+		   update_fd(evt, *evt.get_param(SOCKET_TUPLE_PARAM_ID))) {
+			// update_fd() detached a private writable copy and may have changed the event's fd
+			// type; finish the update on it. This is the first point on a plain (non-socket)
+			// write where a shared inherited entry would be detached, and it is gated on socket
+			// send params, so file/pipe writes leave the entry shared.
+			sinsp_fdinfo *wfdinfo = evt.get_fd_info_mut();
+			const auto new_fd_type = wfdinfo->m_type;
+			if(new_fd_type == SCAP_FD_IPV4_SOCK || new_fd_type == SCAP_FD_IPV6_SOCK) {
+				if(wfdinfo->is_role_none()) {
+					wfdinfo->set_net_role_by_guessing(*evt.get_tinfo(), false);
 				}
 
-				if(cmparam != -1) {
-					parinfo = evt.get_param(cmparam);
-					process_recvmsg_ancillary_data(evt, *parinfo);
+				if(wfdinfo->is_role_server()) {
+					swap_addresses(*wfdinfo);
 				}
-			}
-#endif
 
-		} else {
-			if((etype == PPME_SOCKET_SEND_X || etype == PPME_SOCKET_SENDTO_X ||
-			    etype == PPME_SOCKET_SENDMSG_X || etype == PPME_SOCKET_SENDMMSG_X) &&
-			   (evt.get_fd_info()->m_name.length() == 0 || !evt.get_fd_info()->is_tcp_socket())) {
-				// send, sendto, sendmsg and sendmmsg contain tuple info in the exit event.
-				// If the fd still doesn't contain tuple info (because the socket is a datagram one
-				// or because some event was lost), add it here.
-				constexpr uint32_t SOCKET_TUPLE_PARAM_ID = 4;
+				auto *const str_storage_ptr = &evt.get_paramstr_storage()[0];
+				const auto str_storage_len = std::size(evt.get_paramstr_storage());
+				sinsp_utils::sockinfo_to_str(&wfdinfo->m_sockinfo,
+				                             new_fd_type,
+				                             str_storage_ptr,
+				                             str_storage_len,
+				                             m_hostname_and_port_resolution_enabled);
 
-				if(update_fd(evt, *evt.get_param(SOCKET_TUPLE_PARAM_ID))) {
-					scap_fd_type fdtype = evt.get_fd_info()->m_type;
-
-					if(fdtype == SCAP_FD_IPV4_SOCK || fdtype == SCAP_FD_IPV6_SOCK) {
-						if(evt.get_fd_info()->is_role_none()) {
-							evt.get_fd_info()->set_net_role_by_guessing(*evt.get_tinfo(), false);
-						}
-
-						if(evt.get_fd_info()->is_role_server()) {
-							swap_addresses(*evt.get_fd_info());
-						}
-
-						sinsp_utils::sockinfo_to_str(&evt.get_fd_info()->m_sockinfo,
-						                             fdtype,
-						                             &evt.get_paramstr_storage()[0],
-						                             (uint32_t)evt.get_paramstr_storage().size(),
-						                             m_hostname_and_port_resolution_enabled);
-
-						evt.get_fd_info()->m_name = &evt.get_paramstr_storage()[0];
-					} else {
-						const char *parstr;
-						evt.get_fd_info()->m_name = evt.get_param_as_str(SOCKET_TUPLE_PARAM_ID,
-						                                                 &parstr,
-						                                                 sinsp_evt::PF_SIMPLE);
-					}
-				}
-			}
-
-			//
-			// Extract the data buffer
-			//
-			if(etype == PPME_SOCKET_SENDMMSG_X) {
-				parinfo = evt.get_param(2);
-			} else {  // PPME_SOCKET_SEND_X, PPME_SOCKET_SENDTO_X, PPME_SOCKET_SENDMSG_X
-				parinfo = evt.get_param(1);
-			}
-
-			const auto data = parinfo->data();
-			const auto data_len = parinfo->len();
-
-			//
-			// If there's a listener, add a callback to later invoke it.
-			//
-			if(m_observer) {
-				verdict.add_post_process_cbs(
-				        [tid, data, retval, data_len](sinsp_observer *observer, sinsp_evt *evt) {
-					        observer->on_write(evt,
-					                           tid,
-					                           evt->get_tinfo()->m_lastevent_fd,
-					                           evt->get_fd_info(),
-					                           data,
-					                           (uint32_t)retval,
-					                           data_len);
-				        });
+				wfdinfo->m_name = str_storage_ptr;
+			} else {
+				const char *parstr;
+				wfdinfo->m_name =
+				        evt.get_param_as_str(SOCKET_TUPLE_PARAM_ID, &parstr, sinsp_evt::PF_SIMPLE);
 			}
 		}
-	} else if(m_track_connection_status) {
-		if(evt.get_fd_info()->m_type == SCAP_FD_IPV4_SOCK ||
-		   evt.get_fd_info()->m_type == SCAP_FD_IPV6_SOCK) {
-			evt.get_fd_info()->set_socket_failed();
-			//
-			// If there's a listener, add a callback to later invoke it.
-			//
-			if(m_observer) {
-				verdict.add_post_process_cbs([](sinsp_observer *observer, sinsp_evt *evt) {
-					observer->on_socket_status_changed(evt);
-				});
-			}
+	}
+
+	// If there's a listener, add a callback to later invoke it.
+	if(m_observer) {
+		const sinsp_evt_param *data_param;
+		if(etype == PPME_SOCKET_SENDMMSG_X) {
+			data_param = evt.get_param(3);
+		} else {  // PPME_SYSCALL_WRITE_X, PPME_SYSCALL_WRITEV_X, PPME_SYSCALL_PWRITE_X,
+			      // PPME_SYSCALL_PWRITEV_X, PPME_SOCKET_SEND_X, PPME_SOCKET_SENDTO_X,
+			      // PPME_SOCKET_SENDMSG_X.
+			data_param = evt.get_param(1);
 		}
+		auto *const data_ptr = data_param->data();
+		const auto data_len = data_param->len();
+		verdict.add_post_process_cbs([data_ptr, data_len](sinsp_observer *observer,
+		                                                  sinsp_evt *evt) {
+			const auto original_len = static_cast<uint32_t>(evt->get_syscall_return_value());
+			// The observer gets a read-only handle; a listener that needs to
+			// modify the entry re-fetches a writable copy-on-write copy itself.
+			observer->on_write(evt,
+			                   evt->get_tid(),
+			                   evt->get_tinfo()->m_lastevent_fd,
+			                   evt->get_fd_info(),
+			                   data_ptr,
+			                   original_len,
+			                   data_len);
+		});
 	}
 }
 
@@ -3495,7 +3516,8 @@ void sinsp_parser::parse_sendfile_exit(sinsp_evt &evt, sinsp_parser_verdict &ver
 		return;
 	}
 
-	// If the operation was successful and there's a listener, add a callback to later invoke it.
+	// If the operation was successful and there's a listener, add a callback to later
+	// invoke it.
 	const int64_t retval = evt.get_syscall_return_value();
 	if(retval < 0 || !m_observer) {
 		return;
@@ -3533,84 +3555,48 @@ void sinsp_parser::parse_eventfd_eventfd2_exit(sinsp_evt &evt) const {
 
 void sinsp_parser::parse_chdir_exit(sinsp_evt &evt) {
 	// In case of success, if the event has an associated thread, update its working directory.
-	if(evt.get_tinfo() != nullptr && evt.get_syscall_return_value() >= 0) {
+	if(evt.get_syscall_return_value() >= 0 && evt.get_tinfo() != nullptr) {
 		evt.get_tinfo()->update_cwd(evt.get_param(1)->as<std::string_view>());
 	}
 }
 
 void sinsp_parser::parse_fchdir_exit(sinsp_evt &evt) {
-	//
-	// Extract the return value
-	//
-	const int64_t retval = evt.get_syscall_return_value();
-
-	//
-	// In case of success, update the thread working dir
-	//
-	if(retval >= 0) {
-		//
-		// Find the fd name
-		//
-		if(evt.get_fd_info() == nullptr || evt.get_tinfo() == nullptr) {
-			return;
-		}
-
-		// Update the thread working directory
+	// In case of success, if the event has thread and fd info, update the thread working directory.
+	if(evt.get_syscall_return_value() >= 0 && evt.get_fd_info() != nullptr &&
+	   evt.get_tinfo() != nullptr) {
 		evt.get_tinfo()->update_cwd(evt.get_fd_info()->m_name);
 	}
 }
 
 void sinsp_parser::parse_getcwd_exit(sinsp_evt &evt) {
-	//
-	// Extract the return value
-	//
-	const int64_t retval = evt.get_syscall_return_value();
+	if(evt.get_syscall_return_value() < 0 || evt.get_tinfo() == nullptr) {
+		return;
+	}
 
-	//
-	// Check if the syscall was successful
-	//
-	if(retval >= 0) {
-		if(evt.get_tinfo() == nullptr) {
-			//
-			// No thread in the table. We won't store this event, which mean that
-			// we won't be able to parse the corresponding exit event and we'll have
-			// to drop the information it carries.
-			//
-			return;
-		}
+	const auto cwd = evt.get_param(1)->as<std::string>();
 
-		std::string cwd = evt.get_param(1)->as<std::string>();
-
-#ifdef _DEBUG
-		if(cwd != "/") {
-			if(cwd + "/" != evt.get_tinfo()->get_cwd()) {
-				//
-				// This shouldn't happen, because we should be able to stay in synch by
-				// following chdir(). If it does, it's almost sure there was an event drop.
-				// In that case, we use this value to update the thread cwd.
-				//
-#if !defined(_WIN32)
-#ifdef _DEBUG
-				int target_res;
-				char target_name[1024];
-				target_res = readlink((cwd + "/").c_str(), target_name, sizeof(target_name) - 1);
-
-				if(target_res > 0) {
-					target_name[target_res] = '\0';
-					if(target_name != evt.get_tinfo()->get_cwd()) {
-						printf("%s != %s", target_name, evt.get_tinfo()->get_cwd().c_str());
-						ASSERT(false);
-					}
-				}
-
-#endif
-#endif
+#if defined(_DEBUG) && !defined(_WIN32)
+	if(cwd != "/" && cwd + "/" != evt.get_tinfo()->get_cwd()) {
+		// This shouldn't happen, because we should be able to stay in synch by following chdir().
+		// If it does, it's almost sure there was an event drop. In that case, we use this value to
+		// update the thread cwd.
+		char target_name[1024];
+		if(const auto target_res =
+		           readlink((cwd + "/").c_str(), target_name, sizeof(target_name) - 1);
+		   target_res > 0) {
+			target_name[target_res] = '\0';
+			if(target_name != evt.get_tinfo()->get_cwd()) {
+				libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
+				                          "parse_getcwd_exit: %s != %s",
+				                          target_name,
+				                          evt.get_tinfo()->get_cwd().c_str());
+				ASSERT(false);
 			}
 		}
+	}
 #endif
 
-		evt.get_tinfo()->update_cwd(cwd);
-	}
+	evt.get_tinfo()->update_cwd(cwd);
 }
 
 void sinsp_parser::parse_shutdown_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
@@ -3619,7 +3605,6 @@ void sinsp_parser::parse_shutdown_exit(sinsp_evt &evt, sinsp_parser_verdict &ver
 	}
 
 	// Operation was successful, do the cleanup.
-
 	if(evt.get_fd_info() == nullptr) {
 		return;
 	}
@@ -3633,88 +3618,54 @@ void sinsp_parser::parse_shutdown_exit(sinsp_evt &evt, sinsp_parser_verdict &ver
 }
 
 void sinsp_parser::parse_dup_exit(sinsp_evt &evt, sinsp_parser_verdict &verdict) const {
-	if(evt.get_tinfo() == nullptr) {
+	auto *const tinfo = evt.get_tinfo();
+	if(tinfo == nullptr) {
 		return;
 	}
 
-	//
-	// Extract the return value
-	//
-	const int64_t retval = evt.get_syscall_return_value();
-
-	//
-	// Check if the syscall was successful
-	//
-	if(retval >= 0) {
-		//
-		// Heuristic to determine if a thread is part of a shell pipe
-		//
-		if(retval == 0) {
-			evt.get_tinfo()->m_flags |= PPM_CL_PIPE_DST;
-		}
-		if(retval == 1) {
-			evt.get_tinfo()->m_flags |= PPM_CL_PIPE_SRC;
-		}
-
-		if(evt.get_fd_info() == nullptr) {
-			return;
-		}
-		//
-		// If the old FD is in the table, remove it properly.
-		// The old FD is:
-		// 	- dup(): fd number of a previously closed fd that has not been removed from the fd_table
-		//		     and has been reassigned to the newly created fd by dup()(very rare condition);
-		//  - dup2(): fd number of an existing fd that we pass to the dup2() as the "newfd". dup2()
-		//			  will close the existing one. So we need to clean it up / overwrite;
-		//  - dup3(): same as dup2().
-		//
-		sinsp_fdinfo *oldfdinfo = evt.get_tinfo()->get_fd(retval);
-
-		if(oldfdinfo != nullptr) {
-			erase_fd_params eparams;
-
-			eparams.m_fd = retval;
-			eparams.m_fdinfo = oldfdinfo;
-			eparams.m_remove_from_table = false;
-			eparams.m_tinfo = evt.get_tinfo();
-			erase_fd(eparams, verdict);
-		}
-
-		//
-		// If we are handling the dup3() event exit then we add the flags to the new file
-		// descriptor.
-		//
-		if(evt.get_type() == PPME_SYSCALL_DUP3_X) {
-			uint32_t flags;
-
-			//
-			// Get the flags parameter.
-			//
-			flags = evt.get_param(3)->as<uint32_t>();
-
-			//
-			// We keep the previously flags that has been set on the original file descriptor and
-			// just set/reset O_CLOEXEC flag base on the value received by dup3() syscall.
-			//
-			if(flags) {
-				//
-				// set the O_CLOEXEC flag.
-				//
-				evt.get_fd_info()->m_openflags |= flags;
-			} else {
-				//
-				// reset the O_CLOEXEC flag.
-				//
-				evt.get_fd_info()->m_openflags &= ~PPM_O_CLOEXEC;
-			}
-		}
-
-		//
-		// Add the new fd to the table.
-		//
-		auto fdi = evt.get_fd_info()->clone();
-		evt.set_fd_info(evt.get_tinfo()->add_fd(retval, std::move(fdi)));
+	const auto retval = evt.get_syscall_return_value();
+	if(retval < 0 || evt.get_fd_info() == nullptr) {
+		// Nothing to do if the system call failed or the event doesn't have a fd info associated.
+		return;
 	}
+
+	// Heuristic to determine if a thread is part of a shell pipe.
+	if(retval == 0) {
+		tinfo->m_flags |= PPM_CL_PIPE_DST;
+	}
+	if(retval == 1) {
+		tinfo->m_flags |= PPM_CL_PIPE_SRC;
+	}
+
+	// If the old FD is in the table, remove it properly.
+	// The old FD is:
+	// 	- dup(): fd number of a previously closed fd that has not been removed from the fd_table and
+	//   has been reassigned to the newly created fd by dup()(very rare condition);
+	//  - dup2(): fd number of an existing fd that we pass to the dup2() as the "newfd". dup2() will
+	//    close the existing one. So we need to clean it up / overwrite;
+	//  - dup3(): same as dup2().
+	if(auto *old_fdinfo = tinfo->get_fd(retval); old_fdinfo != nullptr) {
+		erase_fd_params eparams;
+
+		eparams.m_fd = retval;
+		eparams.m_fdinfo = old_fdinfo;
+		eparams.m_remove_from_table = false;
+		eparams.m_tinfo = tinfo;
+		erase_fd(eparams, verdict);
+	}
+
+	// If we are handling the dup3() event exit then we add the flags to the new file descriptor.
+	// We keep the previously flags that has been set on the original file descriptor and just
+	// set/reset O_CLOEXEC flag base on the value received by dup3() syscall.
+	auto fdi = evt.get_fd_info()->clone();
+	fdi->clear_close_on_exec_bits();
+	if(evt.get_type() == PPME_SYSCALL_DUP3_X) {
+		uint32_t flags = evt.get_param(3)->as<uint32_t>();
+		if((flags & PPM_O_CLOEXEC) != 0) {
+			fdi->m_openflags |= PPM_O_CLOEXEC;
+		}
+	}
+	evt.set_fd_info(evt.get_tinfo()->add_fd(retval, std::move(fdi)));
 }
 
 void sinsp_parser::parse_single_param_fd_exit(sinsp_evt &evt, const scap_fd_type type) const {
@@ -3739,25 +3690,34 @@ void sinsp_parser::parse_single_param_fd_exit(sinsp_evt &evt, const scap_fd_type
 		fdi->m_openflags = evt.get_param(1)->as<uint16_t>();
 	}
 
+	if(evt.get_type() == PPME_SYSCALL_TIMERFD_CREATE_X) {
+		/* flags is param 3 (index 2) in the exit event */
+		fdi->m_openflags = evt.get_param(2)->as<uint8_t>();
+	}
+
+	if(evt.get_type() == PPME_SYSCALL_EPOLL_CREATE1_X) {
+		/* flags is param 2 (index 1) in the exit event */
+		uint32_t openflags = evt.get_param(1)->as<uint32_t>();
+		if((openflags & PPM_EPOLL_CLOEXEC) != 0) {
+			fdi->m_openflags |= PPM_O_CLOEXEC;
+		}
+	}
+
 	// Add the fd to the table.
 	evt.set_fd_info(evt.get_tinfo()->add_fd(retval, std::move(fdi)));
 }
 
-void sinsp_parser::parse_getrlimit_setrlimit_exit(sinsp_evt &evt) const {
+void sinsp_parser::parse_getrlimit_setrlimit_exit(sinsp_evt &evt) {
 	if(evt.get_tinfo() == nullptr || evt.get_syscall_return_value() < 0) {
 		return;
 	}
 
-	// Extract the resource number.
-	const uint8_t resource = evt.get_param(3)->as<uint8_t>();
-	if(resource != PPM_RLIMIT_NOFILE) {
+	if(const auto resource = evt.get_param(3)->as<uint8_t>(); resource != PPM_RLIMIT_NOFILE) {
 		return;
 	}
 
-	// Extract the current value for the resource.
-	int64_t curval = evt.get_param(1)->as<uint64_t>();
-	if(curval != -1) {
-		auto main_thread = evt.get_tinfo()->get_main_thread();
+	if(const auto curval = evt.get_param(1)->as<int64_t>(); curval != -1) {
+		const auto main_thread = evt.get_tinfo()->get_main_thread();
 		if(main_thread == nullptr) {
 			return;
 		}
@@ -3768,101 +3728,86 @@ void sinsp_parser::parse_getrlimit_setrlimit_exit(sinsp_evt &evt) const {
 }
 
 void sinsp_parser::parse_prlimit_exit(sinsp_evt &evt) const {
-	int64_t newcur;
-	int64_t tid;
-
-	//
-	// Check if the syscall was successful
-	//
+	// Check if the syscall was successful.
 	if(evt.get_syscall_return_value() != 0) {
 		return;
 	}
 
-	//
-	// Extract the resource number
-	//
-	const sinsp_evt_param *resource = evt.get_param(6);
-	if(resource->empty()) {
+	// Extract the resource number.
+	if(const auto *resource_param = evt.get_param(6);
+	   resource_param->empty() || resource_param->as<uint8_t>() != PPM_RLIMIT_NOFILE) {
 		return;
 	}
 
-	if(resource->as<uint8_t>() == PPM_RLIMIT_NOFILE) {
-		//
-		// Extract the current value for the resource
-		//
-		newcur = evt.get_param(1)->as<uint64_t>();
-		if(newcur == -1) {
-			return;
-		}
-
-		//
-		// Extract the tid and look for its process info
-		//
-		const sinsp_evt_param *tid_evt = evt.get_param(5);
-		if(tid_evt->empty()) {
-			return;
-		}
-		tid = tid_evt->as<int64_t>();
-		if(tid == 0) {
-			tid = evt.get_tid();
-		}
-
-		sinsp_threadinfo *ptinfo = m_thread_manager->get_thread(tid, true).get();
-		/* If the thread info is invalid we cannot recover the main thread because we don't
-		 * even have the `pid` of the thread.
-		 */
-		if(ptinfo == nullptr || ptinfo->is_invalid()) {
-			return;
-		}
-
-		//
-		// update the process fdlimit
-		//
-		auto main_thread = ptinfo->get_main_thread();
-		if(main_thread == nullptr) {
-			return;
-		}
-		main_thread->m_fdlimit = newcur;
+	// Extract the current value for the resource.
+	const auto newcur = evt.get_param(1)->as<int64_t>();
+	if(newcur == -1) {
+		return;
 	}
+
+	// Extract the tid and look for its process info.
+	const auto *tid_evt_param = evt.get_param(5);
+	if(tid_evt_param->empty()) {
+		return;
+	}
+	auto tid = tid_evt_param->as<int64_t>();
+	if(tid == 0) {
+		tid = evt.get_tid();
+	}
+
+	auto *const ptinfo = m_thread_manager->get_thread(tid, true).get();
+	// If the thread info is invalid we cannot recover the main thread because we don't even have
+	// the `pid` of the thread.
+	if(ptinfo == nullptr || ptinfo->is_invalid()) {
+		return;
+	}
+
+	// Update the process fdlimit.
+	auto *const main_thread = ptinfo->get_main_thread();
+	if(main_thread == nullptr) {
+		return;
+	}
+	main_thread->m_fdlimit = newcur;
 }
 
-void sinsp_parser::parse_fcntl_exit(sinsp_evt &evt) const {
+void sinsp_parser::parse_fcntl_exit(sinsp_evt &evt) {
 	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	//
-	// Extract the return value
-	//
-	const int64_t retval = evt.get_syscall_return_value();
-
-	//
-	// Extract the command
-	//
-	const auto cmd = evt.get_param(2)->as<int8_t>();
-
-	//
-	// If not a F_DUPFD or F_DUPFD_CLOEXEC command, ignore the event
-	//
-	if(!(cmd == PPM_FCNTL_F_DUPFD || cmd == PPM_FCNTL_F_DUPFD_CLOEXEC)) {
+	const auto cmd = evt.get_param(2)->as<uint8_t>();
+	// If not a F_SETFD, F_DUPFD or F_DUPFD_CLOEXEC command, ignore the event.
+	if(!(cmd == PPM_FCNTL_F_DUPFD || cmd == PPM_FCNTL_F_DUPFD_CLOEXEC ||
+	     cmd == PPM_FCNTL_F_SETFD)) {
 		return;
 	}
 
-	//
-	// Check if the syscall was successful
-	//
-	if(retval >= 0) {
-		if(evt.get_fd_info() == nullptr) {
-			return;
-		}
-
-		//
-		// Add the new fd to the table.
-		// NOTE: dup2 and dup3 accept an existing FD and in that case they close it.
-		//       For us it's ok to just overwrite it.
-		//
-		evt.set_fd_info(evt.get_tinfo()->add_fd(retval, evt.get_fd_info()->clone()));
+	// Check if the syscall was successful and the fd info is present.
+	const int64_t retval = evt.get_syscall_return_value();
+	if(retval < 0 || evt.get_fd_info() == nullptr) {
+		return;
 	}
+
+#ifdef FD_CLOEXEC
+	if(cmd == PPM_FCNTL_F_SETFD) {
+		evt.get_fd_info_mut()->clear_close_on_exec_bits();
+		const auto arg = evt.get_param(3)->as<uint64_t>();
+		if((arg & FD_CLOEXEC) != 0) {
+			evt.get_fd_info_mut()->m_openflags |= PPM_O_CLOEXEC;
+		}
+		return;
+	}
+#endif
+
+	// Add the new fd to the table.
+	// note: dup2 and dup3 accept an existing FD and in that case they close it. For us, it's ok to
+	// just overwrite it.
+	auto fdi = evt.get_fd_info()->clone();
+	fdi->clear_close_on_exec_bits();
+	if(cmd == PPM_FCNTL_F_DUPFD_CLOEXEC) {
+		fdi->m_openflags |= PPM_O_CLOEXEC;
+	}
+	evt.set_fd_info(evt.get_tinfo()->add_fd(retval, std::move(fdi)));
 }
 
 void sinsp_parser::parse_context_switch(sinsp_evt &evt) {
@@ -3870,7 +3815,8 @@ void sinsp_parser::parse_context_switch(sinsp_evt &evt) {
 		return;
 	}
 
-	// If this parameter is not present, so is for the other ones (see scap-converter table).
+	// If this parameter is not present, so is for the other ones (see scap-converter
+	// table).
 	const auto vm_swap_param = evt.get_param(5);
 	if(vm_swap_param->empty()) {
 		return;
@@ -3893,8 +3839,8 @@ void sinsp_parser::parse_brk_mmap_mmap2_munmap__exit(sinsp_evt &evt) {
 	if(const auto vm_size_param = evt.get_param(1); !vm_size_param->empty()) {
 		evt.get_tinfo()->m_vmsize_kb = vm_size_param->as<uint32_t>();
 	}
-	// If one of these parameters is present, so is for the other ones, so just check the presence
-	// of one of them.
+	// If one of these parameters is present, so is for the other ones, so just check
+	// the presence of one of them.
 	const auto vm_rss_param = evt.get_param(2);
 	const auto vm_swap_param = evt.get_param(3);
 	if(!vm_swap_param->empty()) {
@@ -3990,16 +3936,16 @@ void sinsp_parser::parse_setgid_exit(sinsp_evt &evt) const {
 
 void sinsp_parser::parse_user_evt(sinsp_evt &evt) const {
 	const auto uid = evt.get_param(0)->as<uint32_t>();
-	const auto gid = evt.get_param(1)->as<uint32_t>();
-	const auto name = evt.get_param(2)->as<std::string_view>();
-	const auto home = evt.get_param(3)->as<std::string_view>();
-	const auto shell = evt.get_param(4)->as<std::string_view>();
-	const auto container_id = evt.get_param(5)->as<std::string_view>();
+	const auto container_id = evt.get_param(5)->as<std::string>();
 
 	if(evt.get_scap_evt()->type == PPME_USER_ADDED_E) {
-		m_usergroup_manager->add_user(std::string(container_id), -1, uid, gid, name, home, shell);
+		const auto gid = evt.get_param(1)->as<uint32_t>();
+		const auto name = evt.get_param(2)->as<std::string_view>();
+		const auto home = evt.get_param(3)->as<std::string_view>();
+		const auto shell = evt.get_param(4)->as<std::string_view>();
+		m_usergroup_manager->add_user(container_id, -1, uid, gid, name, home, shell);
 	} else {
-		m_usergroup_manager->rm_user(std::string(container_id), uid);
+		m_usergroup_manager->rm_user(container_id, uid);
 	}
 }
 
@@ -4022,75 +3968,49 @@ void sinsp_parser::parse_cpu_hotplug_enter(sinsp_evt &evt) const {
 	}
 }
 
-void sinsp_parser::parse_prctl_exit_event(sinsp_evt &evt) {
-	/* Parameter 1: res (type: PT_ERRNO) */
-	const int64_t retval = evt.get_syscall_return_value();
-
-	if(retval < 0) {
-		/* we are not interested in parsing something if the syscall fails */
+void sinsp_parser::parse_prctl_exit(sinsp_evt &evt) {
+	if(evt.get_syscall_return_value() < 0) {
+		// We are not interested in parsing something if the syscall fails.
 		return;
 	}
 
-	/* prctl could be called by the main thread but also by a secondary thread */
-	auto caller_tinfo = evt.get_thread_info();
-	/* only invalid threads have `caller_tinfo->m_tginfo == nullptr` */
+	// prctl could be called by the main thread but also by a secondary thread.
+	const auto *caller_tinfo = evt.get_thread_info();
+	// Only invalid threads have `caller_tinfo->m_tginfo == nullptr`.
 	if(caller_tinfo == nullptr || caller_tinfo->is_invalid()) {
 		return;
 	}
 
-	bool child_subreaper = false;
-
-	/* Parameter 2: option (type: PT_ENUMFLAGS32) */
-	uint32_t option = evt.get_param(1)->as<uint32_t>();
-	switch(option) {
-	case PPM_PR_SET_CHILD_SUBREAPER:
-		/* Parameter 4: arg2_int (type: PT_INT64) */
-		/* If the user provided an arg2 != 0, we set the child_subreaper
-		 * attribute for the calling process. If arg2 is zero, unset the attribute
-		 */
-		child_subreaper = (evt.get_param(3)->as<int64_t>()) != 0 ? true : false;
-		caller_tinfo->m_tginfo->set_reaper(child_subreaper);
-		break;
-
-	case PPM_PR_GET_CHILD_SUBREAPER:
-		/* Parameter 4: arg2_int (type: PT_INT64) */
-		/* arg2 != 0 means the calling process is a child_subreaper */
-		child_subreaper = (evt.get_param(3)->as<int64_t>()) != 0 ? true : false;
-		caller_tinfo->m_tginfo->set_reaper(child_subreaper);
-		break;
-
-	default:
-		break;
-	}
-}
-
-void sinsp_parser::parse_chroot_exit(sinsp_evt &evt) {
-	if(evt.get_tinfo() == nullptr) {
+	if(const auto option = evt.get_param(1)->as<uint32_t>();
+	   option != PPM_PR_SET_CHILD_SUBREAPER && option != PPM_PR_GET_CHILD_SUBREAPER) {
 		return;
 	}
 
-	const int64_t retval = evt.get_syscall_return_value();
-	if(retval == 0) {
-		const char *resolved_path;
-		auto path = evt.get_param_as_str(1, &resolved_path);
-		if(resolved_path[0] == 0) {
-			evt.get_tinfo()->m_root = path;
-		} else {
-			evt.get_tinfo()->m_root = resolved_path;
-		}
+	// If the user provided an arg2 != 0, we set the child_subreaper attribute for the calling
+	// process. If arg2 is zero, unset the attribute.
+	const auto arg2_int = evt.get_param(3)->as<int64_t>();
+	const auto child_subreaper = arg2_int != 0;
+	caller_tinfo->m_tginfo->set_reaper(child_subreaper);
+}
+
+void sinsp_parser::parse_chroot_exit(sinsp_evt &evt) {
+	if(evt.get_tinfo() == nullptr || evt.get_syscall_return_value() != 0) {
+		return;
+	}
+
+	const char *resolved_path;
+	const auto path = evt.get_param_as_str(1, &resolved_path);
+	if(resolved_path[0] == 0) {
+		evt.get_tinfo()->m_root = path;
+	} else {
+		evt.get_tinfo()->m_root = resolved_path;
 	}
 }
 
 void sinsp_parser::parse_setsid_exit(sinsp_evt &evt) {
-	//
-	// Extract the return value
-	//
-	const int64_t retval = evt.get_syscall_return_value();
-
-	if(retval >= 0) {
-		if(evt.get_thread_info()) {
-			evt.get_thread_info()->m_sid = retval;
-		}
+	if(const auto retval = evt.get_syscall_return_value();
+	   retval >= 0 && evt.get_thread_info() != nullptr) {
+		evt.get_thread_info()->m_sid = retval;
 	}
 }
 
@@ -4114,9 +4034,9 @@ void sinsp_parser::parse_getsockopt_exit(sinsp_evt &evt, sinsp_parser_verdict &v
 
 	evt.set_errorcode(static_cast<int32_t>(err));
 	if(err < 0) {
-		evt.get_fd_info()->set_socket_failed();
+		evt.get_fd_info_mut()->set_socket_failed();
 	} else {
-		evt.get_fd_info()->set_socket_connected();
+		evt.get_fd_info_mut()->set_socket_connected();
 	}
 
 	// If there's a listener, add a callback to later invoke it.
@@ -4128,24 +4048,14 @@ void sinsp_parser::parse_getsockopt_exit(sinsp_evt &evt, sinsp_parser_verdict &v
 }
 
 void sinsp_parser::parse_capset_exit(sinsp_evt &evt) {
-	//
-	// Extract the return value
-	//
-	const int64_t retval = evt.get_syscall_return_value();
-
-	if(retval < 0 || evt.get_tinfo() == nullptr) {
+	if(evt.get_syscall_return_value() < 0 || evt.get_tinfo() == nullptr) {
 		return;
 	}
 
+	// Extract and update thread capabilities.
 	const auto tinfo = evt.get_tinfo();
-
-	//
-	// Extract and update thread capabilities
-	//
 	tinfo->m_cap_inheritable = evt.get_param(1)->as<uint64_t>();
-
 	tinfo->m_cap_permitted = evt.get_param(2)->as<uint64_t>();
-
 	tinfo->m_cap_effective = evt.get_param(3)->as<uint64_t>();
 }
 
@@ -4154,15 +4064,12 @@ void sinsp_parser::parse_unshare_setns_exit(sinsp_evt &evt) {
 		return;
 	}
 
-	const auto etype = evt.get_scap_evt()->type;
-
 	// Retrieve flags.
 	uint32_t flags = 0;
-	if(etype == PPME_SYSCALL_UNSHARE_X) {
+	if(const auto etype = evt.get_scap_evt()->type; etype == PPME_SYSCALL_UNSHARE_X) {
 		flags = evt.get_param(1)->as<uint32_t>();
 	} else if(etype == PPME_SYSCALL_SETNS_X) {
-		const auto flags_param = evt.get_param(2);
-		if(!flags_param->empty()) {
+		if(const auto flags_param = evt.get_param(2); !flags_param->empty()) {
 			flags = flags_param->as<uint32_t>();
 		}
 	}
@@ -4180,105 +4087,69 @@ void sinsp_parser::parse_unshare_setns_exit(sinsp_evt &evt) {
 }
 
 void sinsp_parser::parse_memfd_create_exit(sinsp_evt &evt, const scap_fd_type type) const {
-	int64_t fd;
-	uint32_t flags;
-
 	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	/* ret (fd) */
-	fd = evt.get_syscall_return_value();
-
-	/* name */
-	/*
-	Suppose you create a memfd named libstest resulting in a fd.name libstest while on disk
-	(e.g. ls -l /proc/$PID/fd/$FD_NUM) it may look like /memfd:libstest (deleted)
-	*/
-	auto name = evt.get_param(1)->as<std::string_view>();
-
-	/* flags */
-	flags = evt.get_param(2)->as<uint32_t>();
-
+	const auto fd = evt.get_syscall_return_value();
 	auto fdi = m_fdinfo_factory.create();
 	if(fd >= 0) {
 		fdi->m_type = type;
+		const auto name = evt.get_param(1)->as<std::string_view>();
+		const auto flags = evt.get_param(2)->as<uint32_t>();
 		fdi->add_filename(name);
 		fdi->m_openflags = flags;
 	}
-
 	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }
 
 void sinsp_parser::parse_pidfd_open_exit(sinsp_evt &evt) const {
-	int64_t fd;
-	int64_t pid;
-	int64_t flags;
-
 	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	/* ret (fd) */
-	fd = evt.get_syscall_return_value();
-
-	/* pid (fd) */
-	ASSERT(evt.get_param_info(1)->type == PT_PID);
-	pid = evt.get_param(1)->as<int64_t>();
-
-	/* flags */
-	flags = evt.get_param(2)->as<uint32_t>();
-
+	const auto fd = evt.get_syscall_return_value();
 	auto fdi = m_fdinfo_factory.create();
 	if(fd >= 0) {
 		// note: approximating equivalent filename as in:
 		// https://man7.org/linux/man-pages/man2/pidfd_getfd.2.html
-		std::string fname = std::string(scap_get_host_root()) + "/proc/" + std::to_string(pid);
-		fdi->m_type = scap_fd_type::SCAP_FD_PIDFD;
+		const auto pid = evt.get_param(1)->as<int64_t>();
+		const auto flags = evt.get_param(2)->as<uint32_t>();
+		const auto fname = std::string(scap_get_host_root()) + "/proc/" + std::to_string(pid);
+		fdi->m_type = SCAP_FD_PIDFD;
 		fdi->add_filename(fname);
 		fdi->m_openflags = flags;
 		fdi->m_pid = pid;
+		evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 	}
-
-	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }
 
 void sinsp_parser::parse_pidfd_getfd_exit(sinsp_evt &evt) const {
-	int64_t fd;
-	int64_t pidfd;
-	int64_t targetfd;
-
 	if(evt.get_tinfo() == nullptr) {
 		return;
 	}
 
-	/* ret (fd) */
-	fd = evt.get_syscall_return_value();
+	const auto fd = evt.get_syscall_return_value();
+	const auto pidfd = evt.get_param(1)->as<int64_t>();
+	const auto targetfd = evt.get_param(2)->as<int64_t>();
+	// Flags currently unused: https://man7.org/linux/man-pages/man2/pidfd_getfd.2.html
 
-	/* pidfd */
-	ASSERT(evt.get_param_info(1)->type == PT_FD);
-	pidfd = evt.get_param(1)->as<int64_t>();
-
-	/* targetfd */
-	ASSERT(evt.get_param_info(2)->type == PT_FD);
-	targetfd = evt.get_param(2)->as<int64_t>();
-
-	/* flags */
-	// currently unused: https://man7.org/linux/man-pages/man2/pidfd_getfd.2.html
-
-	auto pidfd_fdinfo = evt.get_tinfo()->get_fd(pidfd);
+	const auto pidfd_fdinfo = evt.get_tinfo()->get_fd(pidfd);
 	if(pidfd_fdinfo == nullptr || !pidfd_fdinfo->is_pidfd()) {
 		return;
 	}
 
-	auto pidfd_tinfo = m_thread_manager->find_thread(pidfd_fdinfo->m_pid, true);
+	const auto pidfd_tinfo = m_thread_manager->find_thread(pidfd_fdinfo->m_pid, true);
 	if(pidfd_tinfo == nullptr) {
 		return;
 	}
 
-	auto targetfd_fdinfo = pidfd_tinfo->get_fd(targetfd);
+	const auto targetfd_fdinfo = pidfd_tinfo->get_fd(targetfd);
 	if(targetfd_fdinfo == nullptr) {
 		return;
 	}
-	evt.get_tinfo()->add_fd(fd, targetfd_fdinfo->clone());
+	auto fdi = targetfd_fdinfo->clone();
+	fdi->clear_close_on_exec_bits();
+	fdi->m_openflags |= PPM_O_CLOEXEC;
+	evt.set_fd_info(evt.get_tinfo()->add_fd(fd, std::move(fdi)));
 }

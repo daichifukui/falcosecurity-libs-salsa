@@ -80,27 +80,23 @@ int BPF_PROG(clone3_x, struct pt_regs *regs, long ret) {
 	auxmap__store_s64_param(auxmap, tgid);
 
 	/* Parameter 6: ptid (type: PT_PID) */
-	/* this is called `ptid` but it is the `pgid`. */
-	int64_t ptid = (int64_t)extract__task_xid_nr(task, PIDTYPE_PGID);
-	auxmap__store_s64_param(auxmap, ptid);
+	pid_t ppid = extract__task_ppid_nr(task);
+	auxmap__store_s64_param(auxmap, (int64_t)ppid);
 
 	/* Parameter 7: cwd (type: PT_CHARBUF) */
 	/// TODO: right now we leave the current working directory empty like in the old probe.
 	auxmap__store_empty_param(auxmap);
 
 	/* Parameter 8: fdlimit (type: PT_UINT64) */
-	unsigned long fdlimit = 0;
-	extract__fdlimit(task, &fdlimit);
+	unsigned long fdlimit = extract__fdlimit(task);
 	auxmap__store_u64_param(auxmap, fdlimit);
 
 	/* Parameter 9: pgft_maj (type: PT_UINT64) */
-	unsigned long pgft_maj = 0;
-	extract__pgft_maj(task, &pgft_maj);
+	unsigned long pgft_maj = extract__pgft_maj(task);
 	auxmap__store_u64_param(auxmap, pgft_maj);
 
 	/* Parameter 10: pgft_min (type: PT_UINT64) */
-	unsigned long pgft_min = 0;
-	extract__pgft_min(task, &pgft_min);
+	unsigned long pgft_min = extract__pgft_min(task);
 	auxmap__store_u64_param(auxmap, pgft_min);
 
 	struct mm_struct *mm;
@@ -127,12 +123,13 @@ int BPF_PROG(clone3_x, struct pt_regs *regs, long ret) {
 	 * for the verifier (limit 1000000 instructions).
 	 */
 	bpf_tail_call(ctx, &syscall_exit_extra_tail_table, T1_CLONE3_X);
+	auxmap__put(auxmap);
 	return 0;
 }
 
 SEC("tp_btf/sys_exit")
 int BPF_PROG(t1_clone3_x, struct pt_regs *regs, long ret) {
-	struct auxiliary_map *auxmap = auxmap__get();
+	struct auxiliary_map *auxmap = auxmap__resume();
 	if(!auxmap) {
 		return 0;
 	}
@@ -158,13 +155,11 @@ int BPF_PROG(t1_clone3_x, struct pt_regs *regs, long ret) {
 	auxmap__store_u32_param(auxmap, (uint32_t)flags);
 
 	/* Parameter 17: uid (type: PT_UINT32) */
-	uint32_t euid = 0;
-	extract__euid(task, &euid);
+	uint32_t euid = extract__euid(task);
 	auxmap__store_u32_param(auxmap, euid);
 
 	/* Parameter 18: gid (type: PT_UINT32) */
-	uint32_t egid = 0;
-	extract__egid(task, &egid);
+	uint32_t egid = extract__egid(task);
 	auxmap__store_u32_param(auxmap, egid);
 
 	/* Parameter 19: vtid (type: PT_PID) */
@@ -181,12 +176,13 @@ int BPF_PROG(t1_clone3_x, struct pt_regs *regs, long ret) {
 	 * for the verifier (limit 1000000 instructions).
 	 */
 	bpf_tail_call(ctx, &syscall_exit_extra_tail_table, T2_CLONE3_X);
+	auxmap__put(auxmap);
 	return 0;
 }
 
 SEC("tp_btf/sys_exit")
 int BPF_PROG(t2_clone3_x, struct pt_regs *regs, long ret) {
-	struct auxiliary_map *auxmap = auxmap__get();
+	struct auxiliary_map *auxmap = auxmap__resume();
 	if(!auxmap) {
 		return 0;
 	}

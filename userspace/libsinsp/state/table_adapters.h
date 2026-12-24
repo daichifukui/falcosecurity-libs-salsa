@@ -15,123 +15,11 @@ limitations under the License.
 #pragma once
 
 #include <libsinsp/state/table.h>
+#include <cstring>
+#include <deque>
 
 namespace libsinsp {
 namespace state {
-
-/**
- * @brief A subclass of dynamic_struct::field_infos that have a fixed,
- * and immutable, list of dynamic field definitions all declared at
- * construction-time
- */
-class fixed_dynamic_fields_infos : public dynamic_struct::field_infos {
-public:
-	virtual ~fixed_dynamic_fields_infos() = default;
-
-	inline fixed_dynamic_fields_infos(std::initializer_list<dynamic_struct::field_info> infos):
-	        field_infos(infos.begin()->defs_id()) {
-		auto defs_id = infos.begin()->defs_id();
-		for(const auto& f : infos) {
-			if(f.defs_id() != defs_id) {
-				throw sinsp_exception(
-				        "inconsistent definition ID passed to fixed_dynamic_fields_infos");
-			}
-			field_infos::add_field_info(f);
-		}
-	}
-
-protected:
-	const dynamic_struct::field_info& add_field_info(
-	        const dynamic_struct::field_info& field) override final {
-		throw sinsp_exception("can't add field to fixed_dynamic_fields_infos: " + field.name());
-	}
-};
-
-/**
- * @brief An adapter for the libsinsp::state::table_entry interface
- * that wraps a non-owning pointer of arbitrary pair of type T. The underlying pointer
- * can be set and unset arbitrarily, making this wrapper suitable for optimized
- * allocations. Instances of table_entry from this adapter have no static fields,
- * and make the wrapped value available as a single dynamic field. The dynamic
- * fields definitions of this wrapper are fixed and immutable.
- */
-template<typename Tfirst, typename Tsecond>
-class pair_table_entry_adapter : public libsinsp::state::table_entry {
-public:
-	// note: this dynamic definitions are fixed in size and structure,
-	// so there's no need of worrying about specific identifier checks
-	// as they should be safely interchangeable
-	static const constexpr uintptr_t s_dynamic_fields_id = 4321;
-
-	struct dynamic_fields_t : public fixed_dynamic_fields_infos {
-		using _dfi = dynamic_struct::field_info;
-
-		inline dynamic_fields_t():
-		        fixed_dynamic_fields_infos(
-		                {_dfi::build<Tfirst>("first", 0, s_dynamic_fields_id),
-		                 _dfi::build<Tsecond>("second", 1, s_dynamic_fields_id)}) {}
-
-		virtual ~dynamic_fields_t() = default;
-	};
-
-	inline explicit pair_table_entry_adapter(): table_entry(nullptr), m_value(nullptr) {}
-
-	virtual ~pair_table_entry_adapter() = default;
-
-	inline std::pair<Tfirst, Tsecond>* value() { return m_value; }
-	inline const std::pair<Tfirst, Tsecond>* value() const { return m_value; }
-	inline void set_value(std::pair<Tfirst, Tsecond>* v) { m_value = v; }
-
-protected:
-	virtual void get_dynamic_field(const dynamic_struct::field_info& i, void* out) override final {
-		if(i.index() > 1 || i.defs_id() != s_dynamic_fields_id) {
-			throw sinsp_exception(
-			        "invalid field info passed to pair_table_entry_adapter::get_dynamic_field");
-		}
-		if(i.index() == 0) {
-			return get_dynamic_field(i, &m_value->first, out);
-		}
-		return get_dynamic_field(i, &m_value->second, out);
-	}
-
-	virtual void set_dynamic_field(const dynamic_struct::field_info& i,
-	                               const void* in) override final {
-		if(i.index() > 1 || i.defs_id() != s_dynamic_fields_id) {
-			throw sinsp_exception(
-			        "invalid field info passed to pair_table_entry_adapter::set_dynamic_field");
-		}
-
-		if(i.index() == 0) {
-			return set_dynamic_field(i, &m_value->first, in);
-		}
-		return set_dynamic_field(i, &m_value->second, in);
-	}
-
-	virtual void destroy_dynamic_fields() override final {
-		// nothing to do
-	}
-
-private:
-	std::pair<Tfirst, Tsecond>* m_value;
-
-	template<typename T>
-	inline void get_dynamic_field(const dynamic_struct::field_info& i, const T* value, void* out) {
-		if(i.info().type_id() == SS_PLUGIN_ST_STRING) {
-			*((const char**)out) = ((const std::string*)value)->c_str();
-		} else {
-			memcpy(out, (const void*)value, i.info().size());
-		}
-	}
-
-	template<typename T>
-	inline void set_dynamic_field(const dynamic_struct::field_info& i, T* value, const void* in) {
-		if(i.info().type_id() == SS_PLUGIN_ST_STRING) {
-			*((std::string*)value) = *((const char**)in);
-		} else {
-			memcpy((void*)value, in, i.info().size());
-		}
-	}
-};
 
 /**
  * @brief An adapter for the libsinsp::state::table_entry interface
@@ -144,21 +32,7 @@ private:
 template<typename T>
 class value_table_entry_adapter : public libsinsp::state::table_entry {
 public:
-	// note: this dynamic definitions are fixed in size and structure,
-	// so there's no need of worrying about specific identifier checks
-	// as they should be safely interchangeable
-	static const constexpr uintptr_t s_dynamic_fields_id = 1234;
-
-	struct dynamic_fields_t : public fixed_dynamic_fields_infos {
-		using _dfi = dynamic_struct::field_info;
-
-		inline dynamic_fields_t():
-		        fixed_dynamic_fields_infos({_dfi::build<T>("value", 0, s_dynamic_fields_id)}) {}
-
-		virtual ~dynamic_fields_t() = default;
-	};
-
-	inline explicit value_table_entry_adapter(): table_entry(nullptr), m_value(nullptr) {}
+	inline explicit value_table_entry_adapter(): m_value(nullptr) {}
 
 	virtual ~value_table_entry_adapter() = default;
 
@@ -168,40 +42,118 @@ public:
 
 	inline void set_value(T* v) { m_value = v; }
 
-protected:
-	virtual void get_dynamic_field(const dynamic_struct::field_info& i, void* out) override final {
-		if(i.index() != 0 || i.defs_id() != s_dynamic_fields_id) {
-			throw sinsp_exception(
-			        "invalid field info passed to value_table_entry_adapter::get_dynamic_field");
-		}
-
-		if(i.info().type_id() == SS_PLUGIN_ST_STRING) {
-			*((const char**)out) = ((const std::string*)m_value)->c_str();
-		} else {
-			memcpy(out, (const void*)m_value, i.info().size());
-		}
+	static void list_fields(std::vector<ss_plugin_table_fieldinfo>& out) {
+		ss_plugin_table_fieldinfo value = {"value", type_id_of<T>(), false};
+		out.emplace_back(value);
 	}
 
-	virtual void set_dynamic_field(const dynamic_struct::field_info& i,
-	                               const void* in) override final {
-		if(i.index() != 0 || i.defs_id() != s_dynamic_fields_id) {
-			throw sinsp_exception(
-			        "invalid field info passed to value_table_entry_adapter::set_dynamic_field");
+	static const accessor& get_field(const char* name, ss_plugin_state_type type_id) {
+		if(strcmp(name, "value") == 0) {
+			if(type_id != type_id_of<T>()) {
+				throw sinsp_exception("incompatible type for value_table_entry_adapter field: " +
+				                      std::string(name));
+			}
+			return s_value_accessor;
 		}
-
-		if(i.info().type_id() == SS_PLUGIN_ST_STRING) {
-			*((std::string*)m_value) = *((const char**)in);
-		} else {
-			memcpy((void*)m_value, in, i.info().size());
-		}
-	}
-
-	virtual void destroy_dynamic_fields() override final {
-		// nothing to do
+		throw sinsp_exception(std::string("field ") + name + " not found");
 	}
 
 private:
+	[[nodiscard]] static borrowed_state_data read_value(const void* obj, size_t) {
+		const auto* v = static_cast<const value_table_entry_adapter*>(obj);
+		return borrowed_state_data::from<type_id_of<T>(), T>(*v->m_value);
+	}
+
+	static void write_value(void* obj, size_t, const borrowed_state_data& in) {
+		auto* v = static_cast<value_table_entry_adapter*>(obj);
+		in.copy_to<type_id_of<T>(), T>(*v->m_value);
+	}
+
+	inline static const accessor s_value_accessor{"value",
+	                                              type_id_of<T>(),
+	                                              read_value,
+	                                              write_value,
+	                                              0,
+	                                              false};
+
 	T* m_value;
+};
+
+/**
+ * @brief An adapter for the libsinsp::state::table_entry interface
+ * that wraps a non-owning pointer of arbitrary pair of type T. The underlying pointer
+ * can be set and unset arbitrarily, making this wrapper suitable for optimized
+ * allocations. Instances of table_entry from this adapter have no static fields,
+ * and expose the wrapped pair as two dynamic fields named "first" and "second".
+ * The dynamic fields definitions of this wrapper are fixed and immutable.
+ */
+template<typename Tfirst, typename Tsecond>
+class value_table_entry_adapter<std::pair<Tfirst, Tsecond>> : public libsinsp::state::table_entry {
+public:
+	inline explicit value_table_entry_adapter(): m_value(nullptr) {}
+
+	inline std::pair<Tfirst, Tsecond>* value() { return m_value; }
+	inline const std::pair<Tfirst, Tsecond>* value() const { return m_value; }
+	inline void set_value(std::pair<Tfirst, Tsecond>* v) { m_value = v; }
+
+	static void list_fields(std::vector<ss_plugin_table_fieldinfo>& out) {
+		ss_plugin_table_fieldinfo first = {"first", type_id_of<Tfirst>(), false};
+		out.emplace_back(first);
+		ss_plugin_table_fieldinfo second = {"second", type_id_of<Tsecond>(), false};
+		out.emplace_back(second);
+	}
+
+	static const accessor& get_field(const char* name, ss_plugin_state_type type_id) {
+		if(strcmp(name, "first") == 0) {
+			if(type_id != type_id_of<Tfirst>()) {
+				throw sinsp_exception("incompatible type for value_table_entry_adapter field: " +
+				                      std::string(name));
+			}
+			return s_first_accessor;
+		} else if(strcmp(name, "second") == 0) {
+			if(type_id != type_id_of<Tsecond>()) {
+				throw sinsp_exception("incompatible type for value_table_entry_adapter field: " +
+				                      std::string(name));
+			}
+			return s_second_accessor;
+		}
+		throw sinsp_exception(std::string("field ") + name + " not found");
+	}
+
+private:
+	[[nodiscard]] static borrowed_state_data read_key(const void* obj, size_t) {
+		const auto* v = static_cast<const value_table_entry_adapter*>(obj);
+		return borrowed_state_data::from<type_id_of<Tfirst>(), Tfirst>(v->m_value->first);
+	}
+
+	[[nodiscard]] static borrowed_state_data read_value(const void* obj, size_t) {
+		const auto* v = static_cast<const value_table_entry_adapter*>(obj);
+		return borrowed_state_data::from<type_id_of<Tsecond>(), Tsecond>(v->m_value->second);
+	}
+
+	static void write_key(void* obj, size_t, const borrowed_state_data& in) {
+		auto* v = static_cast<value_table_entry_adapter*>(obj);
+		in.copy_to<type_id_of<Tfirst>(), Tfirst>(v->m_value->first);
+	}
+	static void write_value(void* obj, size_t, const borrowed_state_data& in) {
+		auto* v = static_cast<value_table_entry_adapter*>(obj);
+		in.copy_to<type_id_of<Tsecond>(), Tsecond>(v->m_value->second);
+	}
+
+	inline static const accessor s_first_accessor{"first",
+	                                              type_id_of<Tfirst>(),
+	                                              read_key,
+	                                              write_key,
+	                                              0,
+	                                              false};
+	inline static const accessor s_second_accessor{"second",
+	                                               type_id_of<Tsecond>(),
+	                                               read_value,
+	                                               write_value,
+	                                               1,
+	                                               false};
+
+	std::pair<Tfirst, Tsecond>* m_value;
 };
 
 /**
@@ -214,32 +166,38 @@ private:
  * be extra careful when performing addition or deletion operations, as that
  * can lead to expensive sparse array operations or results.
  */
-template<typename T,
-         typename TWrap = value_table_entry_adapter<typename T::value_type>,
-         typename DynFields = typename TWrap::dynamic_fields_t>
+template<typename T>
 class stl_container_table_adapter : public libsinsp::state::built_in_table<uint64_t> {
 public:
+	using wrapper_t = value_table_entry_adapter<typename T::value_type>;
+
 	stl_container_table_adapter(const std::string& name, T& container):
-	        built_in_table(name, _static_fields()),
-	        m_container(container) {
-		set_dynamic_fields(std::make_shared<DynFields>());
+	        built_in_table(name),
+	        m_container(container) {}
+
+	void list_fields(std::vector<ss_plugin_table_fieldinfo>& out) override {
+		wrapper_t::list_fields(out);
 	}
 
-	virtual ~stl_container_table_adapter() = default;
+	const accessor& get_field(const char* name, ss_plugin_state_type type_id) override {
+		return wrapper_t::get_field(name, type_id);
+	}
+
+	const accessor& add_field(const char* name, ss_plugin_state_type type_id) override {
+		throw sinsp_exception("can't add dynamic fields to stl_container_table_adapter");
+	}
 
 	size_t entries_count() const override { return m_container.size(); }
 
 	void clear_entries() override { m_container.clear(); }
 
 	std::unique_ptr<libsinsp::state::table_entry> new_entry() const override {
-		auto ret = std::make_unique<TWrap>();
-		ret->set_dynamic_fields(this->dynamic_fields());
+		auto ret = std::make_unique<wrapper_t>();
 		return ret;
 	}
 
 	bool foreach_entry(std::function<bool(libsinsp::state::table_entry& e)> pred) override {
-		TWrap w;
-		w.set_dynamic_fields(this->dynamic_fields());
+		wrapper_t w;
 		for(auto& v : m_container) {
 			w.set_value(&v);
 			if(!pred(w)) {
@@ -263,12 +221,8 @@ public:
 			throw sinsp_exception(
 			        std::string("null entry added to table: " + std::string(this->name())));
 		}
-		if(entry->dynamic_fields() != this->dynamic_fields()) {
-			throw sinsp_exception("entry with mismatching dynamic fields added to table: " +
-			                      std::string(this->name()));
-		}
 
-		auto value = dynamic_cast<TWrap*>(entry.get());
+		auto value = dynamic_cast<wrapper_t*>(entry.get());
 		if(!value) {
 			throw sinsp_exception("entry with mismatching type added to table: " +
 			                      std::string(this->name()));
@@ -291,12 +245,7 @@ public:
 	}
 
 private:
-	static inline const static_struct::field_infos* _static_fields() {
-		static const auto s_fields = TWrap{}.static_fields();
-		return &s_fields;
-	}
-
-	static inline void wrap_deleter(TWrap* v) { v->set_value(nullptr); }
+	static inline void wrap_deleter(wrapper_t* v) { v->set_value(nullptr); }
 
 	// helps us dynamically allocate a batch of wrappers, creating new ones
 	// only if we need them. Wrappers are reused for multiple entries, and
@@ -312,12 +261,12 @@ private:
 		// no wrapper is free among the allocated ones so add an extra one
 		auto& w = m_wrappers.emplace_back();
 		w.set_value(v);
-		w.set_dynamic_fields(this->dynamic_fields());
 		return std::shared_ptr<libsinsp::state::table_entry>(&w, wrap_deleter);
 	}
 
 	T& m_container;
-	std::list<TWrap> m_wrappers;  // using lists for ptr stability
+	// deque: stable element addresses across emplace_back, and we never erase.
+	std::deque<wrapper_t> m_wrappers;
 };
 
 // Simple adapter for ss_plugin_table_input that implements the base_table interface
@@ -328,7 +277,7 @@ private:
 
 public:
 	explicit table_input_adapter(ss_plugin_table_input* input):
-	        libsinsp::state::base_table(libsinsp::state::typeinfo::from(input->key_type)),
+	        libsinsp::state::base_table(input->key_type),
 	        m_input(input),
 	        m_name(input->name ? input->name : "unknown") {}
 

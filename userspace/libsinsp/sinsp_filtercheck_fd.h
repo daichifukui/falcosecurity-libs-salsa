@@ -82,14 +82,13 @@ public:
 protected:
 	bool extract_nocache(sinsp_evt*,
 	                     std::vector<extract_value_t>& values,
-	                     std::vector<extract_offset_t>*,
-	                     bool sanitize_strings = true) override;
-	uint8_t* extract_single(sinsp_evt*, uint32_t* len, bool sanitize_strings = true) override;
+	                     std::vector<extract_offset_t>*) override;
+	uint8_t* extract_single(sinsp_evt*, uint32_t* len) override;
 	bool compare_nocache(sinsp_evt*) override;
 
 private:
 	int32_t extract_arg(std::string_view fldname, std::string_view val);
-	bool extract_fdname_from_event(sinsp_evt* evt, bool sanitize_strings, bool fd_nameraw = false);
+	bool extract_fdname_from_event(sinsp_evt* evt, bool fd_nameraw = false);
 	bool extract_fd(sinsp_evt* evt);
 
 	bool compare_ip(sinsp_evt* evt);
@@ -98,7 +97,7 @@ private:
 	bool compare_domain(sinsp_evt* evt);
 
 	sinsp_threadinfo* m_tinfo;
-	sinsp_fdinfo* m_fdinfo;
+	const sinsp_fdinfo* m_fdinfo;
 	std::string m_tstr;
 	uint8_t m_tcstr[2];
 	int64_t m_argid;

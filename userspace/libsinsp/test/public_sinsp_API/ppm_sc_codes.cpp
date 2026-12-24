@@ -216,42 +216,118 @@ const libsinsp::events::set<ppm_event_code> expected_sinsp_state_event_set = {
         PPME_SYSCALL_SETREUID_E,
         PPME_SYSCALL_SETREUID_X,
         PPME_SYSCALL_SETREGID_E,
-        PPME_SYSCALL_SETREGID_X};
+        PPME_SYSCALL_SETREGID_X,
+        PPME_SYSCALL_CLOSE_RANGE_X};
 
 const libsinsp::events::set<ppm_sc_code> expected_sinsp_state_sc_set = {
-        PPM_SC_ACCEPT,         PPM_SC_ACCEPT4,      PPM_SC_BIND,          PPM_SC_CAPSET,
-        PPM_SC_CHDIR,          PPM_SC_CHROOT,       PPM_SC_CLONE,         PPM_SC_CLONE3,
-        PPM_SC_CLOSE,          PPM_SC_CONNECT,      PPM_SC_CREAT,         PPM_SC_DUP,
-        PPM_SC_DUP2,           PPM_SC_DUP3,         PPM_SC_EVENTFD,       PPM_SC_EVENTFD2,
-        PPM_SC_EXECVE,         PPM_SC_EXECVEAT,     PPM_SC_FCHDIR,        PPM_SC_FCNTL,
-        PPM_SC_FCNTL64,        PPM_SC_FORK,         PPM_SC_INOTIFY_INIT,  PPM_SC_INOTIFY_INIT1,
-        PPM_SC_IO_URING_SETUP, PPM_SC_MOUNT,        PPM_SC_OPEN,          PPM_SC_OPEN_BY_HANDLE_AT,
-        PPM_SC_OPENAT,         PPM_SC_OPENAT2,      PPM_SC_PIPE,          PPM_SC_PIPE2,
-        PPM_SC_PRLIMIT64,      PPM_SC_RECVFROM,     PPM_SC_RECVMSG,       PPM_SC_RECVMMSG,
-        PPM_SC_GETSOCKOPT,     PPM_SC_SENDMSG,      PPM_SC_SENDMMSG,      PPM_SC_SENDTO,
-        PPM_SC_SETGID,         PPM_SC_SETGID32,     PPM_SC_SETRESGID,     PPM_SC_SETREGID,
-        PPM_SC_SETRESGID32,    PPM_SC_SETRESUID,    PPM_SC_SETRESUID32,   PPM_SC_SETRLIMIT,
-        PPM_SC_SETSID,         PPM_SC_SETUID,       PPM_SC_SETUID32,      PPM_SC_SHUTDOWN,
-        PPM_SC_SIGNALFD,       PPM_SC_SIGNALFD4,    PPM_SC_SOCKET,        PPM_SC_SOCKETPAIR,
-        PPM_SC_TIMERFD_CREATE, PPM_SC_UMOUNT,       PPM_SC_UMOUNT2,       PPM_SC_USERFAULTFD,
-        PPM_SC_VFORK,          PPM_SC_EPOLL_CREATE, PPM_SC_EPOLL_CREATE1, PPM_SC_SCHED_PROCESS_EXIT,
-        PPM_SC_PRCTL,          PPM_SC_MEMFD_CREATE, PPM_SC_PIDFD_OPEN,    PPM_SC_PIDFD_GETFD,
+        PPM_SC_ACCEPT,
+        PPM_SC_ACCEPT4,
+        PPM_SC_BIND,
+        PPM_SC_CAPSET,
+        PPM_SC_CHDIR,
+        PPM_SC_CHROOT,
+        PPM_SC_CLONE,
+        PPM_SC_CLONE3,
+        PPM_SC_CLOSE,
+        PPM_SC_CLOSE_RANGE,
+        PPM_SC_CONNECT,
+        PPM_SC_CREAT,
+        PPM_SC_DUP,
+        PPM_SC_DUP2,
+        PPM_SC_DUP3,
+        PPM_SC_EVENTFD,
+        PPM_SC_EVENTFD2,
+        PPM_SC_EXECVE,
+        PPM_SC_EXECVEAT,
+        PPM_SC_FCHDIR,
+        PPM_SC_FCNTL,
+        PPM_SC_FCNTL64,
+        PPM_SC_FORK,
+        PPM_SC_INOTIFY_INIT,
+        PPM_SC_INOTIFY_INIT1,
+        PPM_SC_IO_URING_SETUP,
+        PPM_SC_MOUNT,
+        PPM_SC_OPEN,
+        PPM_SC_OPEN_BY_HANDLE_AT,
+        PPM_SC_OPENAT,
+        PPM_SC_OPENAT2,
+        PPM_SC_PIPE,
+        PPM_SC_PIPE2,
+        PPM_SC_PRLIMIT64,
+        PPM_SC_RECVFROM,
+        PPM_SC_RECVMSG,
+        PPM_SC_RECVMMSG,
+        PPM_SC_GETSOCKOPT,
+        PPM_SC_SENDMSG,
+        PPM_SC_SENDMMSG,
+        PPM_SC_SENDTO,
+        PPM_SC_SETGID,
+        PPM_SC_SETGID32,
+        PPM_SC_SETRESGID,
+        PPM_SC_SETREGID,
+        PPM_SC_SETRESGID32,
+        PPM_SC_SETRESUID,
+        PPM_SC_SETRESUID32,
+        PPM_SC_SETRLIMIT,
+        PPM_SC_SETSID,
+        PPM_SC_SETUID,
+        PPM_SC_SETUID32,
+        PPM_SC_SHUTDOWN,
+        PPM_SC_SIGNALFD,
+        PPM_SC_SIGNALFD4,
+        PPM_SC_SOCKET,
+        PPM_SC_SOCKETPAIR,
+        PPM_SC_TIMERFD_CREATE,
+        PPM_SC_UMOUNT,
+        PPM_SC_UMOUNT2,
+        PPM_SC_USERFAULTFD,
+        PPM_SC_VFORK,
+        PPM_SC_EPOLL_CREATE,
+        PPM_SC_EPOLL_CREATE1,
+        PPM_SC_SCHED_PROCESS_EXIT,
+        PPM_SC_PRCTL,
+        PPM_SC_MEMFD_CREATE,
+        PPM_SC_PIDFD_OPEN,
+        PPM_SC_PIDFD_GETFD,
         PPM_SC_SETREUID,
 };
 
 const libsinsp::events::set<ppm_event_code> expected_unknown_event_set = {
-        PPME_PROCEXIT_X,      PPME_SCHEDSWITCH_1_X,
-        PPME_SCHEDSWITCH_6_X, PPME_PROCEXIT_1_X,
-        PPME_PLUGINEVENT_X,   PPME_USER_ADDED_X,
-        PPME_USER_DELETED_X,  PPME_GROUP_ADDED_X,
-        PPME_GROUP_DELETED_X, PPME_CONTAINER_JSON_2_X,
-        PPME_PAGE_FAULT_X,    PPME_INFRASTRUCTURE_EVENT_X,
-        PPME_NOTIFICATION_X,  PPME_CONTAINER_JSON_X,
-        PPME_MESOS_X,         PPME_K8S_X,
-        PPME_TRACER_X,        PPME_CPU_HOTPLUG_X,
-        PPME_PROCINFO_X,      PPME_SIGNALDELIVER_X,
-        PPME_CONTAINER_X,     PPME_ASYNCEVENT_X,
+        PPME_PROCEXIT_X,
+        PPME_SCHEDSWITCH_1_X,
+        PPME_SCHEDSWITCH_6_X,
+        PPME_PROCEXIT_1_X,
+        PPME_PLUGINEVENT_X,
+        PPME_USER_ADDED_X,
+        PPME_USER_DELETED_X,
+        PPME_GROUP_ADDED_X,
+        PPME_GROUP_DELETED_X,
+        PPME_CONTAINER_JSON_2_X,
+        PPME_PAGE_FAULT_X,
+        PPME_INFRASTRUCTURE_EVENT_X,
+        PPME_NOTIFICATION_X,
+        PPME_CONTAINER_JSON_X,
+        PPME_MESOS_X,
+        PPME_K8S_X,
+        PPME_TRACER_X,
+        PPME_CPU_HOTPLUG_X,
+        PPME_PROCINFO_X,
+        PPME_SIGNALDELIVER_X,
+        PPME_CONTAINER_X,
+        PPME_ASYNCEVENT_X,
         PPME_SCAPEVENT_X,
+        PPME_ITER_TASK_X,
+        PPME_ITER_TASK_FILE_PIPE_X,
+        PPME_ITER_TASK_FILE_MEMFD_X,
+        PPME_ITER_TASK_FILE_REGULAR_X,
+        PPME_ITER_TASK_FILE_DIRECTORY_X,
+        PPME_ITER_TASK_FILE_SOCKET_INET_X,
+        PPME_ITER_TASK_FILE_SOCKET_INET6_X,
+        PPME_ITER_TASK_FILE_SOCKET_UNIX_X,
+        PPME_ITER_TASK_FILE_SOCKET_NETLINK_X,
+        PPME_ITER_TASK_FILE_ANON_INODE_X,
+        PPME_SYSCALL_CLOSE_RANGE_E,
+        PPME_SYSCALL_KEYCTL_E,
 };
 
 /// todo(@Andreagit97): here we miss static sets for io, proc, net groups
@@ -523,18 +599,19 @@ TEST(ppm_sc_API, AES_sc_set_AES) {
 	auto all_ppm_sc = libsinsp::events::event_set_to_sc_set(all_events);
 	ASSERT_PPM_SC_CODES_EQ(all_ppm_sc, libsinsp::events::all_sc_set());
 
-	/* We cannot recover events not related to tracepoints or syscalls like meta events or unused
-	 * ones */
+	/* We cannot recover events not related to tracepoints or syscalls like meta events, unused or
+	 * iter ones.  */
 	const auto partial_events = libsinsp::events::sc_set_to_event_set(all_ppm_sc);
 	for(int i = 0; i < PPM_EVENT_MAX; i++) {
-		if(libsinsp::events::is_unused_event((ppm_event_code)i) ||
-		   libsinsp::events::is_plugin_event((ppm_event_code)i) ||
-		   libsinsp::events::is_unknown_event((ppm_event_code)i) ||
-		   libsinsp::events::is_metaevent((ppm_event_code)i)) {
+		const auto evt_type = static_cast<ppm_event_code>(i);
+		if(libsinsp::events::is_unused_event(evt_type) ||
+		   libsinsp::events::is_plugin_event(evt_type) ||
+		   libsinsp::events::is_unknown_event(evt_type) ||
+		   libsinsp::events::is_metaevent(evt_type) || libsinsp::events::is_iter_event(evt_type)) {
 			continue;
 		}
 
-		ASSERT_TRUE(partial_events.contains((ppm_event_code)i))
+		ASSERT_TRUE(partial_events.contains(evt_type))
 		        << "\n- The event '" << g_infotables.m_event_info[i].name
 		        << "' is not present inside the event set" << std::endl;
 	}
@@ -905,14 +982,15 @@ TEST(ppm_sc_API, ASS_event_set_ASS) {
 
 	const auto all_events = libsinsp::events::sc_set_to_event_set(all_sc);
 	for(int i = 0; i < PPM_EVENT_MAX; i++) {
-		if(libsinsp::events::is_unused_event((ppm_event_code)i) ||
-		   libsinsp::events::is_plugin_event((ppm_event_code)i) ||
-		   libsinsp::events::is_unknown_event((ppm_event_code)i) ||
-		   libsinsp::events::is_metaevent((ppm_event_code)i)) {
+		const auto evt_type = static_cast<ppm_event_code>(i);
+		if(libsinsp::events::is_unused_event(evt_type) ||
+		   libsinsp::events::is_plugin_event(evt_type) ||
+		   libsinsp::events::is_unknown_event(evt_type) ||
+		   libsinsp::events::is_metaevent(evt_type) || libsinsp::events::is_iter_event(evt_type)) {
 			continue;
 		}
 
-		ASSERT_TRUE(all_events.contains((ppm_event_code)i))
+		ASSERT_TRUE(all_events.contains(evt_type))
 		        << "\n- The event '" << g_infotables.m_event_info[i].name
 		        << "' is not present inside the event set" << std::endl;
 	}

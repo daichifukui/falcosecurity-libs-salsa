@@ -1,3 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+/*
+Copyright (C) 2026 The Falco Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 #include <libsinsp/sinsp.h>
 #include <libsinsp/filter.h>
 #include <gtest/gtest.h>
@@ -60,8 +77,7 @@ public:
 
 	inline bool extract_nocache(sinsp_evt* e,
 	                            vector<extract_value_t>& v,
-	                            vector<extract_offset_t>*,
-	                            bool) override {
+	                            vector<extract_offset_t>*) override {
 		return false;
 	}
 
@@ -174,6 +190,21 @@ void test_filter_compile(std::shared_ptr<sinsp_filter_factory> factory,
 	        << "filter: " + filter_str + "\nactual warnings: " + warnings_fmt;
 }
 
+void test_filter_compile_msg(std::shared_ptr<sinsp_filter_factory> factory,
+                             const string& filter_str,
+                             const string& expected_msg) {
+	sinsp_filter_compiler compiler(factory, filter_str);
+	try {
+		auto filter = compiler.compile();
+		(void)filter;
+		FAIL() << filter_str << " -> expected failure but compilation was successful";
+	} catch(const std::exception& e) {
+		ASSERT_EQ(std::string(e.what()), expected_msg) << "filter: " << filter_str;
+	} catch(...) {
+		FAIL() << filter_str << " -> " << "UNKNOWN ERROR";
+	}
+}
+
 // In each of these test cases, we compile filter expression
 // of which we can control the truth state of each filtercheck,
 // so that we can deterministically check the result of running
@@ -252,9 +283,6 @@ TEST(sinsp_filter_compiler, supported_operators) {
 	test_filter_compile(factory, "c.buffer bstartswith 48545450");
 
 	// operators incompatibilites
-	test_filter_compile(factory, "c.buffer bstartswith g", true);
-	test_filter_compile(factory, "c.buffer bstartswith 123Z", true);
-	test_filter_compile(factory, "c.buffer bstartswith abc_1", true);
 	test_filter_compile(factory, "c.buffer bstartswith g", true);
 	test_filter_compile(factory, "c.buffer bstartswith 123Z", true);
 	test_filter_compile(factory, "c.buffer bstartswith abc_1", true);
@@ -455,6 +483,13 @@ TEST(sinsp_filter_compiler, operators_field_types_compatibility) {
 	test_filter_compile(factory, "fd.ip bstartswith 3132372e302e302e3100", true);
 	test_filter_compile(factory, "fd.ip iglob 127.0.0.1", true);
 	test_filter_compile(factory, "fd.ip regex '.*'", true);
+	// with modifier: only == and != are allowed
+	test_filter_compile(factory, "fd.ip == anyof (127.0.0.1)");
+	test_filter_compile(factory, "fd.ip == allof (127.0.0.1)");
+	test_filter_compile(factory, "fd.ip != anyof (127.0.0.1)");
+	test_filter_compile(factory, "fd.ip != allof (127.0.0.1)");
+	test_filter_compile(factory, "fd.ip contains anyof (127.0.0.1)", true);
+	test_filter_compile(factory, "fd.ip regex allof ('.*')", true);
 
 	// PT_IPNET
 	test_filter_compile(factory, "fd.net exists");
@@ -476,6 +511,13 @@ TEST(sinsp_filter_compiler, operators_field_types_compatibility) {
 	test_filter_compile(factory, "fd.net bstartswith 3132372e302e302e312f333200", true);
 	test_filter_compile(factory, "fd.net iglob 127.0.0.1/32", true);
 	test_filter_compile(factory, "fd.net regex '.*'", true);
+	// with modifier: only == and != are allowed
+	test_filter_compile(factory, "fd.net == anyof (127.0.0.1/32)");
+	test_filter_compile(factory, "fd.net == allof (127.0.0.1/32)");
+	test_filter_compile(factory, "fd.net != anyof (127.0.0.1/32)");
+	test_filter_compile(factory, "fd.net != allof (127.0.0.1/32)");
+	test_filter_compile(factory, "fd.net contains anyof (127.0.0.1/32)", true);
+	test_filter_compile(factory, "fd.net startswith allof (127.0.0.1/32)", true);
 
 	// PT_PORT
 	test_filter_compile(factory, "fd.port exists");
@@ -631,6 +673,20 @@ TEST(sinsp_filter_compiler, compilation_warnings) {
 	test_filter_compile(factory, "evt.source regex syscal[l]?", false, 0);
 }
 
+TEST(sinsp_filter_compiler, transformer_field_arg_support) {
+	sinsp inspector;
+	sinsp_filter_check_list filterlist;
+	auto factory = std::make_shared<sinsp_filter_factory>(&inspector, filterlist);
+
+	test_filter_compile_msg(factory,
+	                        R"(toupper(fd.name)[x] = foo)",
+	                        "filter error: transformer 'toupper' does not support field "
+	                        "arguments");
+	test_filter_compile_msg(factory,
+	                        R"(fd.name = val(proc.name)[x])",
+	                        "filter error: transformer 'val' does not support field arguments");
+}
+
 //////////////////////////////
 // Test filter strings against real events.
 //////////////////////////////
@@ -685,6 +741,26 @@ TEST_F(sinsp_with_test_input, filter_different_types) {
 	open_inspector();
 
 	ASSERT_FALSE(filter_compiles("syscall.type = val(evt.is_wait)"));
+}
+
+TEST_F(sinsp_with_test_input, filter_nul_byte_value) {
+	add_default_init_thread();
+	open_inspector();
+
+	ASSERT_FALSE(filter_compiles("proc.name = \"\\x00\""));
+	ASSERT_FALSE(filter_compiles("proc.name contains \"\\x00\""));
+	ASSERT_FALSE(filter_compiles("proc.name icontains \"\\x00\""));
+	ASSERT_FALSE(filter_compiles("proc.name startswith \"\\x00\""));
+	ASSERT_FALSE(filter_compiles("proc.name endswith \"\\x00\""));
+	ASSERT_FALSE(filter_compiles("proc.name pmatch (\"\\x00\")"));
+	ASSERT_FALSE(filter_compiles("proc.name glob \"\\x00?\""));
+	ASSERT_FALSE(filter_compiles("proc.name regex \"\\x00\""));
+	ASSERT_TRUE(filter_compiles("evt.buffer = \"\\x00\""));
+	// note: the following expression with `bcontains` and `bstartwidth` do no compile because
+	// `\x00` is interpreted as NUL byte, and the NUL byte does not encode any valid hexadecimal
+	// digit.
+	ASSERT_FALSE(filter_compiles("evt.buffer bcontains \"\\x00\""));
+	ASSERT_FALSE(filter_compiles("evt.buffer bstartswith \"\\x00\""));
 }
 
 TEST_F(sinsp_with_test_input, filter_not_supported_rhs_field) {
@@ -908,4 +984,184 @@ TEST_F(sinsp_with_test_input, filter_regex_operator_evaluation) {
 
 	// can't be used with field-to-field comparisons
 	EXPECT_THROW(eval_filter(evt, "evt.plugininfo regex val(evt.source)"), sinsp_exception);
+}
+
+// A cache factory that captures the m_compare.mod values passed to new_compare_cache.
+struct modifier_capturing_cache_factory : public exprstr_sinsp_filter_cache_factory {
+	std::vector<cmpop_mod> captured_modifiers;
+
+	std::shared_ptr<sinsp_filter_compare_cache> new_compare_cache(const ast_expr_t* e,
+	                                                              node_info_t& info) override {
+		captured_modifiers.push_back(info.m_compare.mod);
+		return exprstr_sinsp_filter_cache_factory::new_compare_cache(e, info);
+	}
+};
+
+TEST_F(sinsp_with_test_input, filter_str_op_modifier_compilation) {
+	add_default_init_thread();
+	open_inspector();
+
+	auto evt = generate_getcwd_failed_entry_event();
+
+	// all three modifiers with == should compile and not throw
+	EXPECT_NO_THROW(eval_filter(evt, "evt.type == oneof (getcwd, openat)"));
+	EXPECT_NO_THROW(eval_filter(evt, "evt.type == anyof (getcwd, openat)"));
+	EXPECT_NO_THROW(eval_filter(evt, "evt.type == allof (getcwd)"));
+
+	// with != operator
+	EXPECT_NO_THROW(eval_filter(evt, "evt.type != oneof (openat, execve)"));
+	EXPECT_NO_THROW(eval_filter(evt, "evt.type != anyof (openat, execve)"));
+	EXPECT_NO_THROW(eval_filter(evt, "evt.type != allof (openat)"));
+
+	// modifier in complex expressions
+	EXPECT_NO_THROW(
+	        eval_filter(evt,
+	                    "evt.type == oneof (getcwd, openat) and evt.source == oneof (syscall)"));
+	EXPECT_NO_THROW(
+	        eval_filter(evt, "not evt.type == oneof (openat) or evt.type == anyof (getcwd)"));
+
+	// modifier with transformer on LHS
+	EXPECT_NO_THROW(eval_filter(evt, "toupper(proc.name) == oneof (INIT, BASH)"));
+}
+
+TEST_F(sinsp_with_test_input, filter_str_op_modifier_node_info) {
+	add_default_init_thread();
+	open_inspector();
+
+	sinsp_filter_check_list flist;
+	auto ff = std::make_shared<sinsp_filter_factory>(&m_inspector, flist);
+	auto cf = std::make_shared<modifier_capturing_cache_factory>();
+
+	// single modifier expression: exactly one compare_cache call with the right modifier
+	{
+		sinsp_filter_compiler compiler(ff, "evt.type == oneof (getcwd, openat)", cf);
+		compiler.compile();
+		ASSERT_EQ(cf->captured_modifiers.size(), 1u);
+		EXPECT_EQ(cf->captured_modifiers[0], CMPOP_MOD_ONEOF);
+		cf->captured_modifiers.clear();
+	}
+
+	{
+		sinsp_filter_compiler compiler(ff, "evt.type == anyof (getcwd, openat)", cf);
+		compiler.compile();
+		ASSERT_EQ(cf->captured_modifiers.size(), 1u);
+		EXPECT_EQ(cf->captured_modifiers[0], CMPOP_MOD_ANYOF);
+		cf->captured_modifiers.clear();
+	}
+
+	{
+		sinsp_filter_compiler compiler(ff, "evt.type != allof (getcwd)", cf);
+		compiler.compile();
+		ASSERT_EQ(cf->captured_modifiers.size(), 1u);
+		EXPECT_EQ(cf->captured_modifiers[0], CMPOP_MOD_ALLOF);
+		cf->captured_modifiers.clear();
+	}
+
+	// plain comparison (no modifier): modifier must be none
+	{
+		sinsp_filter_compiler compiler(ff, "evt.type == getcwd", cf);
+		compiler.compile();
+		ASSERT_EQ(cf->captured_modifiers.size(), 1u);
+		EXPECT_EQ(cf->captured_modifiers[0], CMPOP_MOD_NONE);
+		cf->captured_modifiers.clear();
+	}
+
+	// list operator (no modifier): modifier must be none
+	{
+		sinsp_filter_compiler compiler(ff, "evt.type in (getcwd, openat)", cf);
+		compiler.compile();
+		ASSERT_EQ(cf->captured_modifiers.size(), 1u);
+		EXPECT_EQ(cf->captured_modifiers[0], CMPOP_MOD_NONE);
+		cf->captured_modifiers.clear();
+	}
+
+	// compound expression: each comparison produces one entry in the correct order
+	{
+		sinsp_filter_compiler compiler(
+		        ff,
+		        "evt.type == oneof (getcwd) and evt.source == anyof (syscall) and evt.type == "
+		        "getcwd",
+		        cf);
+		compiler.compile();
+		ASSERT_EQ(cf->captured_modifiers.size(), 3u);
+		EXPECT_EQ(cf->captured_modifiers[0], CMPOP_MOD_ONEOF);
+		EXPECT_EQ(cf->captured_modifiers[1], CMPOP_MOD_ANYOF);
+		EXPECT_EQ(cf->captured_modifiers[2], CMPOP_MOD_NONE);
+		cf->captured_modifiers.clear();
+	}
+}
+
+// ──────────────────────────────────────────────────────────────
+// Evaluation tests
+// ──────────────────────────────────────────────────────────────
+
+TEST_F(sinsp_with_test_input, filter_str_op_modifier_evaluation) {
+	add_default_init_thread();
+	open_inspector();
+
+	// evt.type for a getcwd entry event is "getcwd"
+	auto evt = generate_getcwd_failed_entry_event();
+
+	// oneof: true iff exactly one r ∈ R satisfies v op r.
+	EXPECT_TRUE(eval_filter(evt, "evt.type == oneof (getcwd, openat)"));
+	EXPECT_TRUE(eval_filter(evt, "evt.type == oneof (getcwd)"));
+	EXPECT_FALSE(eval_filter(evt, "evt.type == oneof (openat, execve)"));
+	EXPECT_FALSE(eval_filter(evt, "evt.type == oneof ()"));
+
+	// anyof: true iff at least one r ∈ R satisfies v op r.
+	EXPECT_TRUE(eval_filter(evt, "evt.type == anyof (getcwd, openat)"));
+	EXPECT_TRUE(eval_filter(evt, "evt.type == anyof (getcwd)"));
+	EXPECT_FALSE(eval_filter(evt, "evt.type == anyof (openat, execve)"));
+	EXPECT_FALSE(eval_filter(evt, "evt.type == anyof ()"));
+
+	// allof: true iff every r ∈ R satisfies v op r.
+	EXPECT_TRUE(eval_filter(evt, "evt.type == allof (getcwd)"));
+	EXPECT_FALSE(eval_filter(evt, "evt.type == allof (getcwd, openat)"));
+	EXPECT_FALSE(eval_filter(evt, "evt.type == allof (openat)"));
+	EXPECT_FALSE(eval_filter(evt, "evt.type == allof ()"));
+
+	// transformer on LHS
+	EXPECT_TRUE(eval_filter(evt, "toupper(evt.source) == oneof (SYSCALL, NA)"));
+	EXPECT_FALSE(eval_filter(evt, "toupper(evt.source) == oneof (UNKNOWN, NA)"));
+
+	// modifier inside a compound expression
+	EXPECT_TRUE(
+	        eval_filter(evt,
+	                    "evt.type == oneof (getcwd, openat) and evt.source == anyof (syscall)"));
+	EXPECT_FALSE(
+	        eval_filter(evt,
+	                    "evt.type == oneof (openat, execve) and evt.source == anyof (syscall)"));
+}
+
+// Verifies compare-cache correctness: running a compiled filter on the same event
+// twice, then on a different event, should produce consistent results.
+TEST_F(sinsp_with_test_input, filter_str_op_modifier_cache_consistency) {
+	add_default_init_thread();
+	open_inspector();
+	auto evt1 = generate_getcwd_failed_entry_event();
+	auto evt2 = generate_getcwd_failed_entry_event();
+
+	// Compile once with the default cache factory (exprstr_sinsp_filter_cache_factory).
+	// The compare cache is keyed by expression string, so re-running on the same event
+	// should return the cached result without re-evaluating.
+	sinsp_filter_check_list flist;
+	auto ff = std::make_shared<sinsp_filter_factory>(&m_inspector, flist);
+	{
+		sinsp_filter_compiler compiler(ff, "evt.type == oneof (getcwd, openat)");
+		auto filter = compiler.compile();
+		bool r1 = filter->run(evt1);
+		bool r2 = filter->run(evt1);  // same event → cache hit
+		bool r3 = filter->run(evt2);  // different event number → new evaluation
+		EXPECT_TRUE(r1);
+		EXPECT_EQ(r1, r2);
+		EXPECT_EQ(r1, r3);  // both events are getcwd, same result
+	}
+	{
+		sinsp_filter_compiler compiler(ff, "evt.type == anyof (openat, execve)");
+		auto filter = compiler.compile();
+		bool r1 = filter->run(evt1);
+		bool r2 = filter->run(evt1);  // cache hit
+		EXPECT_FALSE(r1);
+		EXPECT_EQ(r1, r2);
+	}
 }

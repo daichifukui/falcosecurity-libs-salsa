@@ -165,7 +165,8 @@ bool event_capture::handle_event(sinsp_evt* event) {
 		}
 	}
 	if(!res || ::testing::Test::HasNonfatalFailure()) {
-		std::cerr << "failed on event " << event->get_num() << '\n';
+		std::cerr << "failed on event " << event->get_num() << " with type " << event->get_type()
+		          << '\n';
 	}
 	return res;
 }
@@ -207,16 +208,6 @@ void event_capture::open_engine(const std::string& engine_string,
 #ifdef HAS_ENGINE_KMOD
 	else if(!engine_string.compare(KMOD_ENGINE)) {
 		m_inspector->open_kmod(s_buffer_dim, events_sc_codes);
-	}
-#endif
-#ifdef HAS_ENGINE_BPF
-	else if(!engine_string.compare(BPF_ENGINE)) {
-		if(event_capture::get_engine().empty()) {
-			std::cerr << "You must specify the path to the bpf probe if you use the 'bpf' engine"
-			          << '\n';
-			exit(EXIT_FAILURE);
-		}
-		m_inspector->open_bpf(event_capture::get_engine_path(), s_buffer_dim, events_sc_codes);
 	}
 #endif
 #ifdef HAS_ENGINE_MODERN_BPF

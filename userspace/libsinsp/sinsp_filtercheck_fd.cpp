@@ -24,26 +24,6 @@ limitations under the License.
 
 using namespace std;
 
-#define RETURN_EXTRACT_VAR(x)   \
-	do {                        \
-		*len = sizeof((x));     \
-		return (uint8_t *)&(x); \
-	} while(0)
-
-#define RETURN_EXTRACT_STRING(x)       \
-	do {                               \
-		*len = (x).size();             \
-		return (uint8_t *)(x).c_str(); \
-	} while(0)
-
-#define RETURN_EXTRACT_CSTR(x)            \
-	do {                                  \
-		if((x)) {                         \
-			*len = strlen((char *)((x))); \
-		}                                 \
-		return (uint8_t *)((x));          \
-	} while(0)
-
 static inline bool str_match_start(std::string_view val, size_t len, const char *m) {
 	return val.compare(0, len, m) == 0;
 }
@@ -375,9 +355,7 @@ int32_t sinsp_filter_check_fd::parse_field_name(std::string_view val,
 	return sinsp_filter_check::parse_field_name(val, alloc_state, needed_for_filtering);
 }
 
-bool sinsp_filter_check_fd::extract_fdname_from_event(sinsp_evt *evt,
-                                                      bool sanitize_strings,
-                                                      bool fd_nameraw) {
+bool sinsp_filter_check_fd::extract_fdname_from_event(sinsp_evt *evt, bool fd_nameraw) {
 	const char *resolved_argstr;
 	uint16_t etype = evt->get_type();
 
@@ -433,19 +411,10 @@ bool sinsp_filter_check_fd::extract_fdname_from_event(sinsp_evt *evt,
 			m_tstr = sinsp_utils::concatenate_paths(sdir, name);  // here we'd like a string
 		}
 
-		if(sanitize_strings) {
-			sanitize_string(m_tstr);
-		}
-
 		return true;
 	}
 	case PPME_SYSCALL_OPEN_BY_HANDLE_AT_X: {
 		m_tstr = evt->get_param(3)->as<std::string>();
-
-		if(sanitize_strings) {
-			sanitize_string(m_tstr);
-		}
-
 		return true;
 	}
 	default:
@@ -456,8 +425,7 @@ bool sinsp_filter_check_fd::extract_fdname_from_event(sinsp_evt *evt,
 
 bool sinsp_filter_check_fd::extract_nocache(sinsp_evt *evt,
                                             std::vector<extract_value_t> &values,
-                                            std::vector<extract_offset_t> *,
-                                            bool sanitize_strings) {
+                                            std::vector<extract_offset_t> *) {
 	values.clear();
 
 	if(!extract_fd(evt)) {
@@ -497,12 +465,10 @@ bool sinsp_filter_check_fd::extract_nocache(sinsp_evt *evt,
 		return true;
 	}
 
-	return sinsp_filter_check::extract_nocache(evt, values, nullptr, sanitize_strings);
+	return sinsp_filter_check::extract_nocache(evt, values, nullptr);
 }
 
-uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
-                                               uint32_t *len,
-                                               bool sanitize_strings) {
+uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt, uint32_t *len) {
 	*len = 0;
 	ASSERT(evt);
 
@@ -514,7 +480,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 	// TYPE_FDNUM doesn't need fdinfo
 	//
 	if(m_field_id == TYPE_FDNUM) {
-		RETURN_EXTRACT_VAR(m_tinfo->m_lastevent_fd);
+		return extract_single_val(m_tinfo->m_lastevent_fd, len);
 	}
 
 	std::string container_id;
@@ -525,7 +491,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 	case TYPE_FDNAME:
 	case TYPE_CONTAINERNAME:
 		if(m_fdinfo == NULL) {
-			if(!extract_fdname_from_event(evt, sanitize_strings)) {
+			if(!extract_fdname_from_event(evt)) {
 				return NULL;
 			}
 		} else {
@@ -537,34 +503,27 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			m_tstr = container_id + ':' + m_tstr;
 		}
 
-		if(sanitize_strings) {
-			sanitize_string(m_tstr);
-		}
-		RETURN_EXTRACT_STRING(m_tstr);
+		return extract_single_string(m_tstr, len);
 		break;
 	case TYPE_FDTYPES:
 	case TYPE_FDTYPE:
 		if(m_fdinfo == NULL) {
 			return NULL;
 		} else {
-			uint8_t *typestr = (uint8_t *)m_fdinfo->get_typestring();
-			RETURN_EXTRACT_CSTR(typestr);
+			const char *typestr = m_fdinfo->get_typestring();
+			return extract_single_cstring(typestr, len);
 		}
 		break;
 	case TYPE_DIRECTORY:
 	case TYPE_CONTAINERDIRECTORY: {
 		if(m_fdinfo == NULL) {
-			if(!extract_fdname_from_event(evt, sanitize_strings)) {
+			if(!extract_fdname_from_event(evt)) {
 				return NULL;
 			}
 		} else if(!(m_fdinfo->is_file() || m_fdinfo->is_directory())) {
 			return NULL;
 		} else {
 			m_tstr = m_fdinfo->m_name;
-		}
-
-		if(sanitize_strings) {
-			sanitize_string(m_tstr);
 		}
 
 		// It is possible that `m_fdinfo` is still NULL, but `m_tstr` is
@@ -590,7 +549,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			m_tstr = container_id + ':' + m_tstr;
 		}
 
-		RETURN_EXTRACT_STRING(m_tstr);
+		return extract_single_string(m_tstr, len);
 	} break;
 	case TYPE_FILENAME: {
 		if(m_fdinfo == NULL) {
@@ -602,9 +561,6 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		}
 
 		m_tstr = m_fdinfo->m_name;
-		if(sanitize_strings) {
-			sanitize_string(m_tstr);
-		}
 
 		size_t pos = m_tstr.rfind('/');
 		if(pos != string::npos) {
@@ -615,7 +571,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			m_tstr = "/";
 		}
 
-		RETURN_EXTRACT_STRING(m_tstr);
+		return extract_single_string(m_tstr, len);
 	} break;
 	case TYPE_FDTYPECHAR:
 		*len = 1;
@@ -638,9 +594,9 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 
 		scap_fd_type evt_type = m_fdinfo->m_type;
 		if(evt_type == SCAP_FD_IPV4_SOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip, len);
 		} else if(evt_type == SCAP_FD_IPV6_SOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip, len);
 		}
 	} break;
 	case TYPE_CLIENTIP_NAME: {
@@ -667,7 +623,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		}
 
 		if(!m_tstr.empty()) {
-			RETURN_EXTRACT_STRING(m_tstr);
+			return extract_single_string(m_tstr, len);
 		}
 	} break;
 	case TYPE_SNET:
@@ -682,13 +638,13 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 
 		scap_fd_type evt_type = m_fdinfo->m_type;
 		if(evt_type == SCAP_FD_IPV4_SOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip, len);
 		} else if(evt_type == SCAP_FD_IPV4_SERVSOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4serverinfo.m_ip);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4serverinfo.m_ip, len);
 		} else if(evt_type == SCAP_FD_IPV6_SOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip, len);
 		} else if(evt_type == SCAP_FD_IPV6_SERVSOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_ip);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_ip, len);
 		}
 	} break;
 	case TYPE_SERVERIP_NAME: {
@@ -724,7 +680,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		}
 
 		if(!m_tstr.empty()) {
-			RETURN_EXTRACT_STRING(m_tstr);
+			return extract_single_string(m_tstr, len);
 		}
 	} break;
 	case TYPE_LNET:
@@ -765,29 +721,37 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			if(is_local) {
 				if(m_field_id == TYPE_LIP || m_field_id == TYPE_LNET) {
 					if(evt_type == SCAP_FD_IPV4_SOCK) {
-						RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip);
+						return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip,
+						                          len);
 					} else {
-						RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip);
+						return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip,
+						                          len);
 					}
 				} else {
 					if(evt_type == SCAP_FD_IPV4_SOCK) {
-						RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip);
+						return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip,
+						                          len);
 					} else {
-						RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip);
+						return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip,
+						                          len);
 					}
 				}
 			} else {
 				if(m_field_id == TYPE_LIP || m_field_id == TYPE_LNET) {
 					if(evt_type == SCAP_FD_IPV4_SOCK) {
-						RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip);
+						return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip,
+						                          len);
 					} else {
-						RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip);
+						return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip,
+						                          len);
 					}
 				} else {
 					if(evt_type == SCAP_FD_IPV4_SOCK) {
-						RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip);
+						return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip,
+						                          len);
 					} else {
-						RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip);
+						return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip,
+						                          len);
 					}
 				}
 			}
@@ -848,7 +812,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			}
 
 			if(!m_tstr.empty()) {
-				RETURN_EXTRACT_STRING(m_tstr);
+				return extract_single_string(m_tstr, len);
 			}
 		}
 	}
@@ -866,9 +830,9 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		}
 
 		if(evt_type == SCAP_FD_IPV4_SOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport, len);
 		} else if(evt_type == SCAP_FD_IPV6_SOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport, len);
 		}
 	} break;
 	case TYPE_CLIENTPROTO: {
@@ -893,7 +857,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			                        m_inspector->is_hostname_and_port_resolution_enabled());
 		}
 
-		RETURN_EXTRACT_STRING(m_tstr);
+		return extract_single_string(m_tstr, len);
 	} break;
 	case TYPE_SERVERPORT: {
 		if(m_fdinfo == NULL) {
@@ -907,17 +871,17 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 				return NULL;
 			}
 
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport, len);
 		} else if(evt_type == SCAP_FD_IPV4_SERVSOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4serverinfo.m_port);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4serverinfo.m_port, len);
 		} else if(evt_type == SCAP_FD_IPV6_SOCK) {
 			if(m_fdinfo->is_role_none()) {
 				return NULL;
 			}
 
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport, len);
 		} else if(evt_type == SCAP_FD_IPV6_SERVSOCK) {
-			RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_port);
+			return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_port, len);
 		} else {
 			return NULL;
 		}
@@ -960,7 +924,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			                        m_inspector->is_hostname_and_port_resolution_enabled());
 		}
 
-		RETURN_EXTRACT_STRING(m_tstr);
+		return extract_single_string(m_tstr, len);
 	} break;
 	case TYPE_LPORT:
 	case TYPE_RPORT: {
@@ -994,29 +958,37 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		if(is_local) {
 			if(m_field_id == TYPE_LPORT || m_field_id == TYPE_LPROTO) {
 				if(evt_type == SCAP_FD_IPV4_SOCK) {
-					RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport);
+					return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport,
+					                          len);
 				} else {
-					RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport);
+					return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport,
+					                          len);
 				}
 			} else {
 				if(evt_type == SCAP_FD_IPV4_SOCK) {
-					RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport);
+					return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport,
+					                          len);
 				} else {
-					RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport);
+					return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport,
+					                          len);
 				}
 			}
 		} else {
 			if(m_field_id == TYPE_LPORT || m_field_id == TYPE_LPROTO) {
 				if(evt_type == SCAP_FD_IPV4_SOCK) {
-					RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport);
+					return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dport,
+					                          len);
 				} else {
-					RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport);
+					return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dport,
+					                          len);
 				}
 			} else {
 				if(evt_type == SCAP_FD_IPV4_SOCK) {
-					RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport);
+					return extract_single_val(m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sport,
+					                          len);
 				} else {
-					RETURN_EXTRACT_VAR(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport);
+					return extract_single_val(m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sport,
+					                          len);
 				}
 			}
 		}
@@ -1086,7 +1058,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		m_tstr = port_to_string(nport,
 		                        this->m_fdinfo->get_l4proto(),
 		                        m_inspector->is_hostname_and_port_resolution_enabled());
-		RETURN_EXTRACT_STRING(m_tstr);
+		return extract_single_string(m_tstr, len);
 	} break;
 
 	case TYPE_L4PROTO: {
@@ -1114,7 +1086,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			break;
 		}
 
-		RETURN_EXTRACT_STRING(m_tstr);
+		return extract_single_string(m_tstr, len);
 	} break;
 	case TYPE_IS_SERVER: {
 		if(m_fdinfo == NULL) {
@@ -1137,7 +1109,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 			m_val.u32 = false;
 		}
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	} break;
 	case TYPE_SOCKFAMILY: {
 		if(m_fdinfo == NULL) {
@@ -1147,10 +1119,10 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		if(m_fdinfo->m_type == SCAP_FD_IPV4_SOCK || m_fdinfo->m_type == SCAP_FD_IPV6_SOCK ||
 		   m_fdinfo->m_type == SCAP_FD_IPV4_SERVSOCK || m_fdinfo->m_type == SCAP_FD_IPV6_SERVSOCK) {
 			m_tstr = "ip";
-			RETURN_EXTRACT_STRING(m_tstr);
+			return extract_single_string(m_tstr, len);
 		} else if(m_fdinfo->m_type == SCAP_FD_UNIX_SOCK) {
 			m_tstr = "unix";
-			RETURN_EXTRACT_STRING(m_tstr);
+			return extract_single_string(m_tstr, len);
 		} else {
 			return NULL;
 		}
@@ -1161,7 +1133,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		}
 
 		m_tstr = to_string(m_tinfo->m_tid) + to_string(m_tinfo->m_lastevent_fd);
-		RETURN_EXTRACT_STRING(m_tstr);
+		return extract_single_string(m_tstr, len);
 	} break;
 	case TYPE_IS_CONNECTED: {
 		if(m_fdinfo == NULL) {
@@ -1170,7 +1142,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 
 		m_val.u32 = m_fdinfo->is_socket_connected();
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	} break;
 	case TYPE_NAME_CHANGED: {
 		if(m_fdinfo == NULL) {
@@ -1179,7 +1151,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 
 		m_val.u32 = evt->fdinfo_name_changed();
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	} break;
 	case TYPE_DEV: {
 		if(m_fdinfo == NULL) {
@@ -1188,7 +1160,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 
 		m_val.u32 = m_fdinfo->get_device();
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	} break;
 	case TYPE_DEV_MAJOR: {
 		if(m_fdinfo == NULL) {
@@ -1197,7 +1169,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 
 		m_val.u32 = m_fdinfo->get_device_major();
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	} break;
 	case TYPE_DEV_MINOR: {
 		if(m_fdinfo == NULL) {
@@ -1206,7 +1178,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 
 		m_val.u32 = m_fdinfo->get_device_minor();
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	} break;
 	case TYPE_INO: {
 		if(m_fdinfo == NULL) {
@@ -1214,18 +1186,18 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		}
 
 		m_val.u64 = m_fdinfo->get_ino();
-		RETURN_EXTRACT_VAR(m_val.u64);
+		return extract_single_val(m_val.u64, len);
 	} break;
 	case TYPE_FDNAMERAW: {
 		if(m_fdinfo == NULL) {
-			if(!extract_fdname_from_event(evt, sanitize_strings, true)) {
+			if(!extract_fdname_from_event(evt, true)) {
 				return NULL;
 			}
 		} else {
 			m_tstr = m_fdinfo->m_name_raw;
 		}
 		remove_duplicate_path_separators(m_tstr);
-		RETURN_EXTRACT_STRING(m_tstr);
+		return extract_single_string(m_tstr, len);
 	} break;
 	case TYPE_FDUPPER: {
 		if(m_fdinfo == NULL) {
@@ -1233,7 +1205,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		}
 
 		m_val.u32 = m_fdinfo->is_overlay_upper();
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	} break;
 	case TYPE_FDLOWER: {
 		if(m_fdinfo == NULL) {
@@ -1241,7 +1213,7 @@ uint8_t *sinsp_filter_check_fd::extract_single(sinsp_evt *evt,
 		}
 
 		m_val.u32 = m_fdinfo->is_overlay_lower();
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	} break;
 	default:
 		ASSERT(false);
@@ -1256,26 +1228,26 @@ bool sinsp_filter_check_fd::compare_ip(sinsp_evt *evt) {
 	}
 
 	if(m_fdinfo != NULL) {
-		if(m_cmpop == CO_EXISTS) {
+		if(m_cmp.op == CO_EXISTS) {
 			return true;
 		}
 
 		scap_fd_type evt_type = m_fdinfo->m_type;
 		if(evt_type == SCAP_FD_IPV4_SOCK) {
-			if(m_cmpop == CO_EQ || m_cmpop == CO_IN) {
-				if(compare_rhs(m_cmpop,
+			if(m_cmp.op == CO_EQ || m_cmp.op == CO_IN) {
+				if(compare_rhs(m_cmp,
 				               PT_IPV4ADDR,
 				               &m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip) ||
-				   compare_rhs(m_cmpop,
+				   compare_rhs(m_cmp,
 				               PT_IPV4ADDR,
 				               &m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip)) {
 					return true;
 				}
-			} else if(m_cmpop == CO_NE) {
-				if(compare_rhs(m_cmpop,
+			} else if(m_cmp.op == CO_NE) {
+				if(compare_rhs(m_cmp,
 				               PT_IPV4ADDR,
 				               &m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip) &&
-				   compare_rhs(m_cmpop,
+				   compare_rhs(m_cmp,
 				               PT_IPV4ADDR,
 				               &m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip)) {
 					return true;
@@ -1285,29 +1257,27 @@ bool sinsp_filter_check_fd::compare_ip(sinsp_evt *evt) {
 				        "filter error: IP filter only supports '=' and '!=' operators");
 			}
 		} else if(evt_type == SCAP_FD_IPV4_SERVSOCK) {
-			if(m_cmpop == CO_EQ || m_cmpop == CO_NE || m_cmpop == CO_IN) {
-				return compare_rhs(m_cmpop,
-				                   PT_IPV4ADDR,
-				                   &m_fdinfo->m_sockinfo.m_ipv4serverinfo.m_ip);
+			if(m_cmp.op == CO_EQ || m_cmp.op == CO_NE || m_cmp.op == CO_IN) {
+				return compare_rhs(m_cmp, PT_IPV4ADDR, &m_fdinfo->m_sockinfo.m_ipv4serverinfo.m_ip);
 			} else {
 				throw sinsp_exception(
 				        "filter error: IP filter only supports '=' and '!=' operators");
 			}
 		} else if(evt_type == SCAP_FD_IPV6_SOCK) {
-			if(m_cmpop == CO_EQ || m_cmpop == CO_IN) {
-				if(compare_rhs(m_cmpop,
+			if(m_cmp.op == CO_EQ || m_cmp.op == CO_IN) {
+				if(compare_rhs(m_cmp,
 				               PT_IPV6ADDR,
 				               &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip) ||
-				   compare_rhs(m_cmpop,
+				   compare_rhs(m_cmp,
 				               PT_IPV6ADDR,
 				               &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip)) {
 					return true;
 				}
-			} else if(m_cmpop == CO_NE) {
-				if(compare_rhs(m_cmpop,
+			} else if(m_cmp.op == CO_NE) {
+				if(compare_rhs(m_cmp,
 				               PT_IPV6ADDR,
 				               &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip) &&
-				   compare_rhs(m_cmpop,
+				   compare_rhs(m_cmp,
 				               PT_IPV6ADDR,
 				               &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip)) {
 					return true;
@@ -1317,10 +1287,8 @@ bool sinsp_filter_check_fd::compare_ip(sinsp_evt *evt) {
 				        "filter error: IP filter only supports '=' and '!=' operators");
 			}
 		} else if(evt_type == SCAP_FD_IPV6_SERVSOCK) {
-			if(m_cmpop == CO_EQ || m_cmpop == CO_NE || m_cmpop == CO_IN) {
-				return compare_rhs(m_cmpop,
-				                   PT_IPV6ADDR,
-				                   &m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_ip);
+			if(m_cmp.op == CO_EQ || m_cmp.op == CO_NE || m_cmp.op == CO_IN) {
+				return compare_rhs(m_cmp, PT_IPV6ADDR, &m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_ip);
 			} else {
 				throw sinsp_exception(
 				        "filter error: IP filter only supports '=' and '!=' operators");
@@ -1336,7 +1304,7 @@ bool sinsp_filter_check_fd::compare_net(sinsp_evt *evt) {
 		return false;
 	}
 
-	if(m_cmpop == CO_EXISTS) {
+	if(m_cmp.op == CO_EXISTS) {
 		return true;
 	}
 
@@ -1346,40 +1314,40 @@ bool sinsp_filter_check_fd::compare_net(sinsp_evt *evt) {
 	switch(m_fdinfo->m_type) {
 	case SCAP_FD_IPV4_SERVSOCK:
 		if(filter_value_len() != sizeof(ipv4net)) {
-			return m_cmpop == CO_NE;
+			return m_cmp.op == CO_NE;
 		}
-		return flt_compare_ipv4net(m_cmpop,
+		return flt_compare_ipv4net(m_cmp,
 		                           m_fdinfo->m_sockinfo.m_ipv4serverinfo.m_ip,
 		                           (ipv4net *)filter_value_p());
 
 	case SCAP_FD_IPV6_SERVSOCK:
 		if(filter_value_len() != sizeof(ipv6net)) {
-			return m_cmpop == CO_NE;
+			return m_cmp.op == CO_NE;
 		}
-		return flt_compare_ipv6net(m_cmpop,
+		return flt_compare_ipv6net(m_cmp,
 		                           &m_fdinfo->m_sockinfo.m_ipv6serverinfo.m_ip,
 		                           (ipv6net *)filter_value_p());
 
 	case SCAP_FD_IPV4_SOCK:
 		if(filter_value_len() != sizeof(ipv4net)) {
-			return m_cmpop == CO_NE;
+			return m_cmp.op == CO_NE;
 		}
-		sip_cmp = flt_compare_ipv4net(m_cmpop,
+		sip_cmp = flt_compare_ipv4net(m_cmp,
 		                              m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip,
 		                              (ipv4net *)filter_value_p());
-		dip_cmp = flt_compare_ipv4net(m_cmpop,
+		dip_cmp = flt_compare_ipv4net(m_cmp,
 		                              m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_dip,
 		                              (ipv4net *)filter_value_p());
 		break;
 
 	case SCAP_FD_IPV6_SOCK:
 		if(filter_value_len() != sizeof(ipv6net)) {
-			return m_cmpop == CO_NE;
+			return m_cmp.op == CO_NE;
 		}
-		sip_cmp = flt_compare_ipv6net(m_cmpop,
+		sip_cmp = flt_compare_ipv6net(m_cmp,
 		                              &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_sip,
 		                              (ipv6net *)filter_value_p());
-		dip_cmp = flt_compare_ipv6net(m_cmpop,
+		dip_cmp = flt_compare_ipv6net(m_cmp,
 		                              &m_fdinfo->m_sockinfo.m_ipv6info.m_fields.m_dip,
 		                              (ipv6net *)filter_value_p());
 		break;
@@ -1388,11 +1356,11 @@ bool sinsp_filter_check_fd::compare_net(sinsp_evt *evt) {
 		return false;
 	}
 
-	if(m_cmpop == CO_EQ || m_cmpop == CO_IN) {
+	if(m_cmp.op == CO_EQ || m_cmp.op == CO_IN) {
 		return sip_cmp || dip_cmp;
 	}
 
-	if(m_cmpop == CO_NE) {
+	if(m_cmp.op == CO_NE) {
 		return sip_cmp && dip_cmp;
 	}
 
@@ -1405,12 +1373,12 @@ bool sinsp_filter_check_fd::compare_port(sinsp_evt *evt) {
 	}
 
 	if(m_fdinfo != NULL) {
-		if(m_cmpop == CO_EXISTS) {
+		if(m_cmp.op == CO_EXISTS) {
 			return true;
 		}
 
-		uint16_t *sport;
-		uint16_t *dport;
+		const uint16_t *sport;
+		const uint16_t *dport;
 		scap_fd_type evt_type = m_fdinfo->m_type;
 
 		if(evt_type == SCAP_FD_IPV4_SOCK) {
@@ -1429,7 +1397,7 @@ bool sinsp_filter_check_fd::compare_port(sinsp_evt *evt) {
 			return false;
 		}
 
-		switch(m_cmpop) {
+		switch(m_cmp.op) {
 		case CO_EQ:
 			if(*sport == *(uint16_t *)filter_value_p() || *dport == *(uint16_t *)filter_value_p()) {
 				return true;
@@ -1462,8 +1430,8 @@ bool sinsp_filter_check_fd::compare_port(sinsp_evt *evt) {
 			break;
 
 		case CO_IN:
-			if(compare_rhs(m_cmpop, PT_PORT, sport, sizeof(*sport)) ||
-			   compare_rhs(m_cmpop, PT_PORT, dport, sizeof(*dport))) {
+			if(compare_rhs(m_cmp, PT_PORT, sport, sizeof(*sport)) ||
+			   compare_rhs(m_cmp, PT_PORT, dport, sizeof(*dport))) {
 				return true;
 			}
 			break;
@@ -1481,7 +1449,7 @@ bool sinsp_filter_check_fd::compare_domain(sinsp_evt *evt) {
 	}
 
 	if(m_fdinfo != NULL) {
-		if(m_cmpop == CO_EXISTS) {
+		if(m_cmp.op == CO_EXISTS) {
 			return true;
 		}
 
@@ -1494,7 +1462,7 @@ bool sinsp_filter_check_fd::compare_domain(sinsp_evt *evt) {
 			return false;
 		}
 
-		uint32_t *addr;
+		const uint32_t *addr;
 		if(m_field_id == TYPE_CLIENTIP_NAME) {
 			if(evt_type == SCAP_FD_IPV4_SOCK) {
 				addr = &m_fdinfo->m_sockinfo.m_ipv4info.m_fields.m_sip;
@@ -1554,7 +1522,7 @@ bool sinsp_filter_check_fd::compare_domain(sinsp_evt *evt) {
 
 		uint64_t ts = evt->get_ts();
 
-		if(m_cmpop == CO_IN) {
+		if(m_cmp.op == CO_IN) {
 			for(uint16_t i = 0; i < m_vals.size(); i++) {
 				if(sinsp_dns_manager::get().match(
 				           (const char *)filter_value_p(i),
@@ -1566,13 +1534,13 @@ bool sinsp_filter_check_fd::compare_domain(sinsp_evt *evt) {
 			}
 
 			return false;
-		} else if(m_cmpop == CO_EQ) {
+		} else if(m_cmp.op == CO_EQ) {
 			return sinsp_dns_manager::get().match(
 			        (const char *)filter_value_p(),
 			        (evt_type == SCAP_FD_IPV6_SOCK) ? AF_INET6 : AF_INET,
 			        addr,
 			        ts);
-		} else if(m_cmpop == CO_NE) {
+		} else if(m_cmp.op == CO_NE) {
 			return !sinsp_dns_manager::get().match(
 			        (const char *)filter_value_p(),
 			        (evt_type == SCAP_FD_IPV6_SOCK) ? AF_INET6 : AF_INET,
@@ -1632,11 +1600,11 @@ bool sinsp_filter_check_fd::compare_nocache(sinsp_evt *evt) {
 	} else if(m_field_id == TYPE_CLIENTIP_NAME || m_field_id == TYPE_SERVERIP_NAME ||
 	          m_field_id == TYPE_LIP_NAME || m_field_id == TYPE_RIP_NAME) {
 		m_extracted_values.clear();
-		if(!extract(evt, m_extracted_values, false)) {
+		if(!extract(evt, m_extracted_values)) {
 			return compare_domain(evt);
 		}
 		auto ftype = sinsp_filter_check::get_transformed_field_info()->m_type;
-		return compare_rhs(m_cmpop, ftype, m_extracted_values);
+		return compare_rhs(m_cmp, ftype, m_extracted_values);
 	}
 
 	return sinsp_filter_check::compare_nocache(evt);

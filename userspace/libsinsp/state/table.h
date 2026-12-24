@@ -16,6 +16,7 @@ limitations under the License.
 
 #include <libscap/scap_assert.h>
 #include <libsinsp/sinsp_exception.h>
+#include <libsinsp/state/extensible_struct.h>
 #include <libsinsp/state/static_struct.h>
 #include <libsinsp/state/dynamic_struct.h>
 #include <plugin/plugin_api.h>
@@ -23,43 +24,12 @@ limitations under the License.
 #include <functional>
 #include <type_traits>
 #include <memory>
-#include <list>
+#include <deque>
+#include <vector>
 
 namespace libsinsp {
 namespace state {
 class sinsp_table_owner;
-
-// wraps instances of libsinsp::state::XXX_struct::field_accessor and
-// help making them comply to the plugin API state tables definitions
-struct sinsp_field_accessor_wrapper {
-	// depending on the value of `dynamic`, one of:
-	// - libsinsp::state::static_struct::field_accessor
-	// - libsinsp::state::dynamic_struct::field_accessor
-	void* accessor = nullptr;
-	bool dynamic = false;
-	ss_plugin_state_type data_type = ss_plugin_state_type::SS_PLUGIN_ST_INT8;
-
-	inline sinsp_field_accessor_wrapper() = default;
-	~sinsp_field_accessor_wrapper();
-	inline sinsp_field_accessor_wrapper(const sinsp_field_accessor_wrapper& s) = delete;
-	inline sinsp_field_accessor_wrapper& operator=(const sinsp_field_accessor_wrapper& s) = delete;
-	sinsp_field_accessor_wrapper(sinsp_field_accessor_wrapper&& s);
-	sinsp_field_accessor_wrapper& operator=(sinsp_field_accessor_wrapper&& s);
-};
-
-/**
- * @brief Base class for entries of a state table.
- */
-struct table_entry : public static_struct, dynamic_struct {
-	table_entry(const std::shared_ptr<dynamic_struct::field_infos>& dyn_fields):
-	        static_struct(),
-	        dynamic_struct(dyn_fields) {}
-	virtual ~table_entry() = default;
-	table_entry(table_entry&&) = default;
-	table_entry& operator=(table_entry&&) = default;
-	table_entry(const table_entry& s) = default;
-	table_entry& operator=(const table_entry& s) = default;
-};
 
 template<typename KeyType>
 class table;
@@ -83,8 +53,7 @@ struct table_accessor {
 
 	void unset();
 	bool is_set() const;
-	template<typename T>
-	void set(sinsp_table_owner* p, libsinsp::state::table<T>* t);
+	void set(sinsp_table_owner* p, libsinsp::state::base_table* t);
 
 	// static functions, will be used to populate vtable functions where
 	// ss_plugin_table_t* will point to a `table_accessor` instance
@@ -129,7 +98,7 @@ struct table_accessor {
  */
 class base_table {
 public:
-	inline base_table(const typeinfo& key_info): m_key_info(key_info) {}
+	inline base_table(ss_plugin_state_type key_type): m_key_type_id(key_type) {}
 
 	virtual ~base_table() = default;
 	inline base_table(base_table&&) = default;
@@ -145,7 +114,7 @@ public:
 	/**
 	 * @brief Returns the non-null type info about the table's key.
 	 */
-	inline const typeinfo& key_info() const { return m_key_info; }
+	inline ss_plugin_state_type key_type() const { return m_key_type_id; }
 
 	virtual const ss_plugin_table_fieldinfo* list_fields(sinsp_table_owner* owner,
 	                                                     uint32_t* nfields) = 0;
@@ -192,7 +161,7 @@ public:
 	                                       const ss_plugin_state_data* in) = 0;
 
 protected:
-	typeinfo m_key_info;
+	ss_plugin_state_type m_key_type_id;
 };
 
 /**
@@ -204,7 +173,7 @@ class table : public base_table {
 	              "table key types must have a default constructor");
 
 public:
-	inline table(): base_table(typeinfo::of<KeyType>()) {}
+	inline table(): base_table(type_id_of<KeyType>()) {}
 	virtual ~table() = default;
 	inline table(table&&) = default;
 	inline table& operator=(table&&) = default;
@@ -215,45 +184,36 @@ public:
 template<typename KeyType>
 class built_in_table : public table<KeyType> {
 public:
-	inline built_in_table(const std::string& name,
-	                      const static_struct::field_infos* static_fields,
-	                      const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>&
-	                              dynamic_fields = nullptr):
-	        table<KeyType>::table(),
-	        m_this_ptr(this),
-	        m_name(name),
-	        m_static_fields(static_fields),
-	        m_dynamic_fields(dynamic_fields != nullptr
-	                                 ? dynamic_fields
-	                                 : std::make_shared<dynamic_struct::field_infos>()) {}
-	inline built_in_table(const std::string& name):
-	        table<KeyType>::table(),
-	        m_this_ptr(this),
-	        m_name(name),
-	        m_dynamic_fields(std::make_shared<dynamic_struct::field_infos>()) {}
-
-	/**
-	 * @brief Returns a pointer to the area of memory in which this table
-	 * object is allocated. Here for convenience as required in other code parts.
-	 */
-	inline const base_table* const& table_ptr() const { return m_this_ptr; }
-
-	/**
-	 * @brief Returns the offset of m_this_ptr. Here for convenience as required in other code
-	 * parts.
-	 */
-	static size_t table_ptr_offset() {
-		return OFFSETOF_STATIC_FIELD(built_in_table<KeyType>, m_this_ptr);
-	}
+	inline built_in_table(const std::string& name): table<KeyType>::table(), m_name(name) {}
 
 	const char* name() const override { return m_name.c_str(); }
 
 	/**
-	 * @brief Returns the fields metadata list for the static fields defined
-	 * for the value data type of this table. This fields will be accessible
-	 * for all the entries of this table.
+	 * @brief Returns a list of the fields present in the table, with their
+	 * name and type.
+	 *
+	 * @param out Output vector to be filled with the field info of all the
+	 * fields present in the table.
 	 */
-	virtual const static_struct::field_infos* static_fields() const { return m_static_fields; }
+	virtual void list_fields(std::vector<ss_plugin_table_fieldinfo>& out) = 0;
+
+	/**
+	 * @brief Returns an accessor for the field with the given name and type.
+	 *
+	 * @param name Name of the field to be retrieved.
+	 * @param type_id Type of the field to be retrieved.
+	 * @return The accessor for * the requested field.
+	 */
+	virtual const accessor& get_field(const char* name, ss_plugin_state_type type_id) = 0;
+
+	/**
+	 * @brief Adds a new field to the table with the given name and type.
+	 *
+	 * @param name Name of the field to be added.
+	 * @param type_id Type of the field to be added.
+	 * @return The accessor for the newly-added field.
+	 */
+	virtual const accessor& add_field(const char* name, ss_plugin_state_type type_id) = 0;
 
 	/**
 	 * @brief Returns the number of entries present in the table.
@@ -320,31 +280,6 @@ public:
 	 */
 	virtual bool foreach_entry(std::function<bool(table_entry& e)> pred) = 0;
 
-	/**
-	 * @brief Returns the fields metadata list for the dynamic fields defined
-	 * for the value data type of this table. This fields will be accessible
-	 * for all the entries of this table. The returned metadata list can
-	 * be expended at runtime by adding new dynamic fields, which will then
-	 * be allocated and accessible for all the present and future entries
-	 * present in the table.
-	 */
-	virtual const std::shared_ptr<dynamic_struct::field_infos>& dynamic_fields() const {
-		return m_dynamic_fields;
-	}
-
-	virtual void set_dynamic_fields(const std::shared_ptr<dynamic_struct::field_infos>& dynf) {
-		if(m_dynamic_fields.get() == dynf.get()) {
-			return;
-		}
-		if(!dynf) {
-			throw sinsp_exception("null definitions passed to set_dynamic_fields");
-		}
-		if(m_dynamic_fields && m_dynamic_fields.use_count() > 1) {
-			throw sinsp_exception("can't replace already in-use dynamic fields table definitions");
-		}
-		m_dynamic_fields = dynf;
-	}
-
 	uint64_t get_size(sinsp_table_owner* owner) override;
 
 	const ss_plugin_table_fieldinfo* list_fields(sinsp_table_owner* owner,
@@ -390,12 +325,79 @@ public:
 	                               const ss_plugin_state_data* in) override;
 
 private:
-	const base_table* m_this_ptr;
 	std::string m_name;
-	const static_struct::field_infos* m_static_fields;
 	std::vector<ss_plugin_table_fieldinfo> m_field_list;
-	std::unordered_map<std::string, sinsp_field_accessor_wrapper*> m_field_accessors;
-	std::shared_ptr<dynamic_struct::field_infos> m_dynamic_fields;
+	std::unordered_map<std::string, const accessor*> m_field_accessors;
+};
+
+template<typename KeyType>
+class extensible_table : public built_in_table<KeyType> {
+public:
+	template<typename T>
+	struct type_tag {
+		using type = T;
+	};
+
+	template<typename T>
+	inline extensible_table(
+	        type_tag<T>,
+	        const std::string& name,
+	        const static_field_infos* static_fields,
+	        const std::shared_ptr<libsinsp::state::dynamic_field_infos>& dynamic_fields = nullptr):
+	        built_in_table<KeyType>(name),
+	        m_static_fields(static_fields),
+	        m_dynamic_fields(dynamic_fields != nullptr ? dynamic_fields
+	                                                   : dynamic_field_infos::make<T>()) {}
+
+	template<typename T>
+	inline extensible_table(type_tag<T>, const std::string& name):
+	        built_in_table<KeyType>(name),
+	        m_dynamic_fields(dynamic_field_infos::make<T>()) {}
+
+	/**
+	 * @brief Returns the fields metadata list for the static fields defined
+	 * for the value data type of this table. This fields will be accessible
+	 * for all the entries of this table.
+	 */
+	virtual const static_field_infos* static_fields() const { return m_static_fields; }
+
+	/**
+	 * @brief Returns the fields metadata list for the dynamic fields defined
+	 * for the value data type of this table. This fields will be accessible
+	 * for all the entries of this table. The returned metadata list can
+	 * be expended at runtime by adding new dynamic fields, which will then
+	 * be allocated and accessible for all the present and future entries
+	 * present in the table.
+	 */
+	virtual const std::shared_ptr<dynamic_field_infos>& dynamic_fields() const {
+		return m_dynamic_fields;
+	}
+
+	virtual void set_dynamic_fields(const std::shared_ptr<dynamic_field_infos>& dynf) {
+		if(m_dynamic_fields.get() == dynf.get()) {
+			return;
+		}
+		if(!dynf) {
+			throw sinsp_exception("null definitions passed to set_dynamic_fields");
+		}
+		if(m_dynamic_fields && m_dynamic_fields.use_count() > 1) {
+			throw sinsp_exception("can't replace already in-use dynamic fields table definitions");
+		}
+		m_dynamic_fields = dynf;
+	}
+
+	using built_in_table<KeyType>::list_fields;
+	void list_fields(std::vector<ss_plugin_table_fieldinfo>& out) override;
+
+	using built_in_table<KeyType>::get_field;
+	const accessor& get_field(const char* name, ss_plugin_state_type type_id) override;
+
+	using built_in_table<KeyType>::add_field;
+	const accessor& add_field(const char* name, ss_plugin_state_type type_id) override;
+
+private:
+	const static_field_infos* m_static_fields = nullptr;
+	std::shared_ptr<dynamic_field_infos> m_dynamic_fields;
 };
 
 class sinsp_table_owner {
@@ -406,115 +408,81 @@ public:
 	std::string m_last_owner_err;
 
 protected:
-	std::list<std::shared_ptr<libsinsp::state::table_entry>>
-	        m_accessed_entries;  // using lists for ptr stability
-	std::list<std::unique_ptr<libsinsp::state::table_entry>>
+	std::vector<std::shared_ptr<libsinsp::state::table_entry>> m_accessed_entries;
+	std::vector<std::unique_ptr<libsinsp::state::table_entry>>
 	        m_created_entries;  // entries created but not yet added to a table
-	std::list<libsinsp::state::table_accessor>
-	        m_ephemeral_tables;  // note: lists have pointer stability
-	std::list<libsinsp::state::sinsp_field_accessor_wrapper>
-	        m_accessed_table_fields;  // note: lists have pointer stability
 
-	bool m_ephemeral_tables_clear = false;
-	bool m_accessed_entries_clear = false;
-	bool m_created_entries_clear = false;
+	// we only ever append to the deque, so existing entries keep their addresses forever
+	// (a deque does not move an element once created, unless we erase some element in the middle,
+	// which we never do)
+	std::deque<libsinsp::state::table_accessor>
+	        m_ephemeral_tables;          // pool of reusable table_accessor slots
+	size_t m_ephemeral_tables_used = 0;  // number of slots in use (reset between events)
 
-	inline void clear_ephemeral_tables() {
-		if(m_ephemeral_tables_clear) {
-			// quick break-out that prevents us from looping over the
-			// whole list in the critical path, in case of no accessed table
-			return;
-		}
-		for(auto& et : m_ephemeral_tables) {
-			et.unset();
-		}
-		m_ephemeral_tables_clear = true;
-	}
+	inline void clear_ephemeral_tables() { m_ephemeral_tables_used = 0; }
 
 	inline void clear_accessed_entries() {
-		if(m_accessed_entries_clear) {
-			// quick break-out that prevents us from looping over the
-			// whole list in the critical path
-			return;
-		}
-		for(auto& et : m_accessed_entries) {
-			if(et != nullptr) {
-				// if we get here, it means that the plugin did not
-				// release some of the entries it acquired
-				ASSERT(false);
-				et.reset();
-			};
-		}
-		m_accessed_entries_clear = true;
+		// In the normal case, the plugin released all entries already.
+		ASSERT(m_accessed_entries.empty());
+		m_accessed_entries.clear();  // safety net; keeps capacity
 	}
 
 	inline void clear_created_entries() {
-		if(m_created_entries_clear) {
-			// quick break-out that prevents us from looping over the
-			// whole list in the critical path
-			return;
-		}
-		for(auto& et : m_created_entries) {
-			if(et != nullptr) {
-				// if we get here, it means that the plugin created entries
-				// but did not add or destroy them
-				ASSERT(false);
-				et.reset();
-			};
-		}
-		m_created_entries_clear = true;
+		ASSERT(m_created_entries.empty());
+		m_created_entries.clear();  // safety net; keeps capacity
 	}
 
 public:
 	inline libsinsp::state::table_accessor& find_unset_ephemeral_table() {
-		m_ephemeral_tables_clear = false;
-		for(auto& et : m_ephemeral_tables) {
-			if(!et.is_set()) {
-				return et;
-			}
+		if(m_ephemeral_tables_used < m_ephemeral_tables.size()) {
+			// reuse an existing slot
+			return m_ephemeral_tables[m_ephemeral_tables_used++];
 		}
-		return m_ephemeral_tables.emplace_back();
+		// grow the pool — deque guarantees existing element pointers stay valid
+		m_ephemeral_tables.emplace_back();
+		m_ephemeral_tables_used++;
+		return m_ephemeral_tables.back();
 	}
 
-	inline std::shared_ptr<libsinsp::state::table_entry>* store_accessed_entry(
-	        std::shared_ptr<libsinsp::state::table_entry> entry) {
-		m_accessed_entries_clear = false;
-		for(auto& et : m_accessed_entries) {
-			if(et == nullptr) {
-				et = std::move(entry);
-				return &et;
-			}
-		}
-		return &m_accessed_entries.emplace_back(std::move(entry));
+	// O(1) — push_back reuses existing capacity after the first few events
+	inline void store_accessed_entry(std::shared_ptr<libsinsp::state::table_entry> entry) {
+		m_accessed_entries.push_back(std::move(entry));
 	}
 
+	// O(n) scan to find the element, then O(1) swap-with-back + pop_back
+	// to make room for a new item at future add (with push_back)
 	inline void release_accessed_entry(libsinsp::state::table_entry* raw) {
-		for(auto& et : m_accessed_entries) {
-			if(et.get() == raw) {
-				et.reset();
+		for(size_t i = 0; i < m_accessed_entries.size(); i++) {
+			if(m_accessed_entries[i].get() == raw) {
+				if(i != m_accessed_entries.size() - 1) {
+					m_accessed_entries[i] = std::move(m_accessed_entries.back());
+				}
+				m_accessed_entries.pop_back();
 				return;
 			}
 		}
 	}
 
+	// O(1) — push_back reuses existing capacity
 	inline libsinsp::state::table_entry* add_created_entry(
 	        std::unique_ptr<libsinsp::state::table_entry> entry) {
-		m_created_entries_clear = false;
-		// Reuse empty slots to avoid unbounded growth
-		for(auto& et : m_created_entries) {
-			if(et == nullptr) {
-				et = std::move(entry);
-				return et.get();
-			}
-		}
-		return m_created_entries.emplace_back(std::move(entry)).get();
+		libsinsp::state::table_entry* raw = entry.get();
+		m_created_entries.push_back(std::move(entry));
+		return raw;
 	}
 
+	// O(n) scan to find the element, then O(1) swap-with-back + pop_back
+	// to make room for a new item at future add (with push_back)
 	inline std::unique_ptr<libsinsp::state::table_entry> extract_created_entry(
 	        libsinsp::state::table_entry* raw) {
-		for(auto& et : m_created_entries) {
-			if(et.get() == raw) {
-				return std::move(et);  // Move out, slot becomes nullptr (reusable)
+		for(size_t i = 0; i < m_created_entries.size(); i++) {
+			if(m_created_entries[i].get() == raw) {
+				auto result = std::move(m_created_entries[i]);
+				if(i != m_created_entries.size() - 1) {
+					m_created_entries[i] = std::move(m_created_entries.back());
+				}
+				m_created_entries.pop_back();
+				return result;
 			}
 		}
 		return nullptr;

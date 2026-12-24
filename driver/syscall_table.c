@@ -575,7 +575,7 @@ const struct syscall_evt_pair g_syscall_table[SYSCALL_TABLE_SIZE] = {
 	[__NR_waitid - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_WAITID},
 	[__NR_add_key - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_ADD_KEY},
 	[__NR_request_key - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_REQUEST_KEY},
-	[__NR_keyctl - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_KEYCTL},
+	[__NR_keyctl - SYSCALL_TABLE_ID0] = { UF_USED, PPME_SYSCALL_KEYCTL_E, PPME_SYSCALL_KEYCTL_X, PPM_SC_KEYCTL },
 	[__NR_ioprio_set - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_IOPRIO_SET},
 	[__NR_ioprio_get - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_IOPRIO_GET},
 	[__NR_inotify_add_watch - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_INOTIFY_ADD_WATCH},
@@ -842,7 +842,7 @@ const struct syscall_evt_pair g_syscall_table[SYSCALL_TABLE_SIZE] = {
 	[__NR_rseq - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_RSEQ},
 #endif
 #ifdef __NR_close_range
-	[__NR_close_range - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_CLOSE_RANGE},
+	[__NR_close_range - SYSCALL_TABLE_ID0] = {UF_USED | UF_NEVER_DROP, PPME_SYSCALL_CLOSE_RANGE_E, PPME_SYSCALL_CLOSE_RANGE_X, PPM_SC_CLOSE_RANGE},
 #endif
 #ifdef __NR_get_mempolicy
 	[__NR_get_mempolicy - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_GET_MEMPOLICY},
@@ -1038,5 +1038,14 @@ const struct syscall_evt_pair g_syscall_table[SYSCALL_TABLE_SIZE] = {
 #endif
 #ifdef __NR_file_getattr
 	[__NR_file_getattr - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_FILE_GETATTR},
+#endif
+#ifdef __NR_uprobe
+	[__NR_uprobe - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_UPROBE},
+#endif
+#ifdef __NR_listns
+	[__NR_listns - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_LISTNS},
+#endif
+#ifdef __NR_rseq_slice_yield
+	[__NR_rseq_slice_yield - SYSCALL_TABLE_ID0] = {.ppm_sc = PPM_SC_RSEQ_SLICE_YIELD},
 #endif
 };

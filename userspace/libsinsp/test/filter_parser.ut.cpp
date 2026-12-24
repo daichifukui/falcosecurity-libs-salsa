@@ -1,3 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+/*
+Copyright (C) 2026 The Falco Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 #include <libsinsp/filter/parser.h>
 #include <gtest/gtest.h>
 
@@ -56,12 +73,33 @@ static void test_accept(const std::string in, ast::pos_info* out_pos = NULL) {
 
 static void test_reject(const std::string in) {
 	parser parser(in);
+	EXPECT_ANY_THROW(parser.parse()) << "filter: " << in;
+}
+
+static void test_reject_msg(const std::string& in, const std::string& msg) {
+	parser parser(in);
 	try {
-		parser.parse();
-		FAIL() << "error expected but not received -> " << in;
-	} catch(runtime_error& e) {
-		// all good
+		auto res = parser.parse();
+		(void)res;
+		FAIL() << "expected parse failure: " << in;
+	} catch(const std::runtime_error& e) {
+		EXPECT_EQ(std::string(e.what()), msg) << "filter: " << in;
 	}
+}
+
+// Regression test for the unbounded-recursion DoS in the filter parser.
+// Each recursive parse_* function instantiates a depth_guard to cap recursion
+// (default 100). The guard used to be created as an unnamed temporary, so it
+// was destroyed at the end of its own statement and never enforced the limit,
+// letting deeply nested expressions exhaust the stack and crash the process.
+// A crafted input must now be rejected with a clean error instead of crashing.
+TEST(parser, recursion_depth_limit) {
+	// A deeply nested expression must be rejected with a clean error, not
+	// crash the process via stack exhaustion.
+	test_reject_msg(std::string(100000, '('), "exceeded max depth limit of 100");
+
+	// Reasonably nested, valid expressions must still parse.
+	test_accept("((((((((((a))))))))))");
 }
 
 TEST(pos_info, equality_assignments) {
@@ -108,7 +146,8 @@ TEST(parser, supported_operators) {
 
 TEST(parser, supported_field_transformers) {
 	std::string expected_val = "val";
-	std::vector<std::string> expected = {"tolower", "toupper", "b64", "basename", "len"};
+	std::vector<std::string> expected =
+	        {"tolower", "toupper", "b64", "basename", "len", "join", "concat", "getopt"};
 
 	auto actual = parser::supported_field_transformers();
 	ASSERT_EQ(actual.size(), expected.size());
@@ -126,6 +165,103 @@ TEST(parser, supported_field_transformers) {
 			FAIL() << "expected support for field transformer: " << op;
 		}
 	}
+}
+
+TEST(parser, parse_transformer_with_arg) {
+	parser parser(R"(getopt(proc.args, "nt:")[t] = value)");
+	auto expr = parser.parse();
+	ASSERT_NE(expr, nullptr);
+	EXPECT_EQ(libsinsp::filter::ast::as_string(expr.get()), R"(getopt(proc.args,nt:)[t] = value)");
+}
+
+TEST(parser, parse_shared_field_arg_syntax) {
+	parser field_parser(R"(evt.arg[0] = value)");
+	auto field_expr = field_parser.parse();
+	ASSERT_NE(field_expr, nullptr);
+	EXPECT_EQ(libsinsp::filter::ast::as_string(field_expr.get()), R"(evt.arg[0] = value)");
+
+	parser transformer_parser(R"(getopt(proc.args, "nt:")["t"] = value)");
+	auto transformer_expr = transformer_parser.parse();
+	ASSERT_NE(transformer_expr, nullptr);
+	EXPECT_EQ(libsinsp::filter::ast::as_string(transformer_expr.get()),
+	          R"(getopt(proc.args,nt:)[t] = value)");
+}
+
+TEST(parser, parse_shared_field_arg_types) {
+	parser bare_field_parser(R"(evt.arg[key] = value)");
+	auto bare_field_expr = bare_field_parser.parse();
+	ASSERT_NE(bare_field_expr, nullptr);
+	EXPECT_EQ(libsinsp::filter::ast::as_string(bare_field_expr.get()), R"(evt.arg[key] = value)");
+
+	parser quoted_field_parser(R"(evt.arg["key with space"] = value)");
+	auto quoted_field_expr = quoted_field_parser.parse();
+	ASSERT_NE(quoted_field_expr, nullptr);
+	EXPECT_EQ(libsinsp::filter::ast::as_string(quoted_field_expr.get()),
+	          R"(evt.arg["key with space"] = value)");
+
+	parser bare_transformer_parser(R"(getopt(proc.args, "nt:")[t] = value)");
+	auto bare_transformer_expr = bare_transformer_parser.parse();
+	ASSERT_NE(bare_transformer_expr, nullptr);
+	EXPECT_EQ(libsinsp::filter::ast::as_string(bare_transformer_expr.get()),
+	          R"(getopt(proc.args,nt:)[t] = value)");
+
+	parser quoted_transformer_parser(R"(getopt(proc.args, "nt:")["t"] = value)");
+	auto quoted_transformer_expr = quoted_transformer_parser.parse();
+	ASSERT_NE(quoted_transformer_expr, nullptr);
+	EXPECT_EQ(libsinsp::filter::ast::as_string(quoted_transformer_expr.get()),
+	          R"(getopt(proc.args,nt:)[t] = value)");
+}
+
+TEST(parser, filtercheck_arg_optional) {
+	parser no_arg_parser(R"(test.str = value)");
+	auto no_arg = no_arg_parser.parse();
+	auto* no_arg_check = dynamic_cast<binary_check_expr*>(no_arg.get());
+	ASSERT_NE(no_arg_check, nullptr);
+	auto* no_arg_field = dynamic_cast<field_expr*>(no_arg_check->left.get());
+	ASSERT_NE(no_arg_field, nullptr);
+	EXPECT_FALSE(no_arg_field->arg);
+
+	parser empty_arg_parser(R"(test.str[""] = value)");
+	auto empty_arg = empty_arg_parser.parse();
+	auto* empty_arg_check = dynamic_cast<binary_check_expr*>(empty_arg.get());
+	ASSERT_NE(empty_arg_check, nullptr);
+	auto* empty_arg_field = dynamic_cast<field_expr*>(empty_arg_check->left.get());
+	ASSERT_NE(empty_arg_field, nullptr);
+	ASSERT_TRUE(empty_arg_field->arg);
+	EXPECT_EQ(*empty_arg_field->arg, "");
+
+	EXPECT_FALSE(no_arg->is_equal(empty_arg.get()));
+}
+
+TEST(parser, transformer_arg_optional) {
+	parser no_arg_parser(R"(getopt(proc.args, "nt:") = value)");
+	auto no_arg = no_arg_parser.parse();
+	auto* no_arg_check = dynamic_cast<binary_check_expr*>(no_arg.get());
+	ASSERT_NE(no_arg_check, nullptr);
+	auto* no_arg_transformer = dynamic_cast<field_transformer_expr*>(no_arg_check->left.get());
+	ASSERT_NE(no_arg_transformer, nullptr);
+	EXPECT_FALSE(no_arg_transformer->arg);
+
+	parser empty_arg_parser(R"(getopt(proc.args, "nt:")[""] = value)");
+	auto empty_arg = empty_arg_parser.parse();
+	auto* empty_arg_check = dynamic_cast<binary_check_expr*>(empty_arg.get());
+	ASSERT_NE(empty_arg_check, nullptr);
+	auto* empty_arg_transformer =
+	        dynamic_cast<field_transformer_expr*>(empty_arg_check->left.get());
+	ASSERT_NE(empty_arg_transformer, nullptr);
+	ASSERT_TRUE(empty_arg_transformer->arg);
+	EXPECT_EQ(*empty_arg_transformer->arg, "");
+
+	EXPECT_FALSE(no_arg->is_equal(empty_arg.get()));
+}
+
+TEST(parser, parse_shared_field_arg_exceptions) {
+	test_reject_msg(R"(evt.arg[] = value)",
+	                "expected a valid field argument: a quoted string or a bare string");
+	test_reject_msg(R"(evt.arg["x" = value)", "expected a ']' token");
+	test_reject_msg(R"(getopt(proc.args, "nt:")[] = value)",
+	                "expected a valid field argument: a quoted string or a bare string");
+	test_reject_msg(R"(getopt(proc.args, "nt:")["t" = value)", "expected a ']' token");
 }
 
 // Based on and extended Falco's parser smoke tests:
@@ -632,14 +768,14 @@ TEST(parser, parse_position_info) {
 // complex test case with all supported node types
 TEST(parser, expr_all_node_types) {
 	std::vector<std::unique_ptr<expr>> and_children;
-	and_children.push_back(unary_check_expr::create(field_expr::create("evt.name", ""), "exists"));
-	and_children.push_back(binary_check_expr::create(field_expr::create("evt.type", ""),
+	and_children.push_back(unary_check_expr::create(field_expr::create("evt.name"), "exists"));
+	and_children.push_back(binary_check_expr::create(field_expr::create("evt.type"),
 	                                                 "in",
 	                                                 list_expr::create({"a", "b"})));
 
 	std::vector<std::unique_ptr<expr>> or_children;
 	or_children.push_back(and_expr::create(and_children));
-	or_children.push_back(binary_check_expr::create(field_expr::create("proc.name", ""),
+	or_children.push_back(binary_check_expr::create(field_expr::create("proc.name"),
 	                                                "=",
 	                                                value_expr::create("cat")));
 
@@ -651,24 +787,23 @@ TEST(parser, expr_all_node_types) {
 TEST(parser, expr_transformers) {
 	std::vector<std::unique_ptr<expr>> and_children;
 	and_children.push_back(unary_check_expr::create(
-	        field_transformer_expr::create("b64", field_expr::create("evt.name", "")),
+	        field_transformer_expr::create("b64", field_expr::create("evt.name")),
 	        "exists"));
 	and_children.push_back(binary_check_expr::create(
 	        field_transformer_expr::create(
 	                "tolower",
-	                field_transformer_expr::create("toupper", field_expr::create("evt.type", ""))),
+	                field_transformer_expr::create("toupper", field_expr::create("evt.type"))),
 	        "in",
-	        field_transformer_expr::create("val", field_expr::create("some.field", ""))));
+	        field_transformer_expr::create("val", field_expr::create("some.field"))));
 
 	std::vector<std::unique_ptr<expr>> or_children;
 	or_children.push_back(and_expr::create(and_children));
 	or_children.push_back(binary_check_expr::create(
-	        field_expr::create("proc.name", ""),
+	        field_expr::create("proc.name"),
 	        "=",
 	        field_transformer_expr::create(
 	                "b64",
-	                field_transformer_expr::create("tolower",
-	                                               field_expr::create("some.field", "")))));
+	                field_transformer_expr::create("tolower", field_expr::create("some.field")))));
 
 	std::unique_ptr<expr> ast = or_expr::create(or_children);
 
@@ -681,14 +816,14 @@ TEST(parser, expr_transformers) {
 // complex example with parenthesis
 TEST(parser, expr_parenthesis) {
 	std::vector<std::unique_ptr<expr>> and_children;
-	and_children.push_back(unary_check_expr::create(field_expr::create("evt.name", ""), "exists"));
-	and_children.push_back(binary_check_expr::create(field_expr::create("evt.type", ""),
+	and_children.push_back(unary_check_expr::create(field_expr::create("evt.name"), "exists"));
+	and_children.push_back(binary_check_expr::create(field_expr::create("evt.type"),
 	                                                 "in",
 	                                                 list_expr::create({"a", "b"})));
 
 	std::vector<std::unique_ptr<expr>> or_children;
 	or_children.push_back(and_expr::create(and_children));
-	or_children.push_back(binary_check_expr::create(field_expr::create("proc.name", ""),
+	or_children.push_back(binary_check_expr::create(field_expr::create("proc.name"),
 	                                                "=",
 	                                                value_expr::create("cat")));
 
@@ -700,14 +835,14 @@ TEST(parser, expr_parenthesis) {
 // stressing nested negation and identifiers
 TEST(parser, expr_multi_negation) {
 	std::vector<std::unique_ptr<expr>> and_children;
-	and_children.push_back(unary_check_expr::create(field_expr::create("evt.name", ""), "exists"));
-	and_children.push_back(binary_check_expr::create(field_expr::create("evt.type", ""),
+	and_children.push_back(unary_check_expr::create(field_expr::create("evt.name"), "exists"));
+	and_children.push_back(binary_check_expr::create(field_expr::create("evt.type"),
 	                                                 "in",
 	                                                 list_expr::create({"a", "b"})));
 
 	std::vector<std::unique_ptr<expr>> or_children;
 	or_children.push_back(and_expr::create(and_children));
-	or_children.push_back(binary_check_expr::create(field_expr::create("proc.name", ""),
+	or_children.push_back(binary_check_expr::create(field_expr::create("proc.name"),
 	                                                "=",
 	                                                value_expr::create("cat")));
 
@@ -748,6 +883,11 @@ public:
 		add_pos(e->get_pos());
 	}
 
+	virtual void visit(transformer_list_expr* e) override {
+		m_str += "transformer_list";
+		add_pos(e->get_pos());
+	}
+
 	virtual void visit(unary_check_expr* e) override {
 		m_str += "unary";
 		add_pos(e->get_pos());
@@ -769,7 +909,9 @@ public:
 	virtual void visit(field_transformer_expr* e) override {
 		m_str += "transformer";
 		add_pos(e->get_pos());
-		e->value->accept(this);
+		for(auto& c : e->values) {
+			c->accept(this);
+		}
 	}
 
 	const std::string& as_string() { return m_str; };
@@ -910,7 +1052,8 @@ TEST(parser, position_complex) {
 	pos_visitor pv;
 	expr->accept(&pv);
 	EXPECT_STREQ(pv.as_string().c_str(),
-	             "or0 1 1and1 1 2binary1 1 2field1 1 2value15 1 16binary25 1 26field25 1 26list37 "
+	             "or0 1 1and1 1 2binary1 1 2field1 1 2value15 1 16binary25 1 26field25 1 "
+	             "26list37 "
 	             "1 38not59 1 60unary63 1 64field63 1 64and83 1 84binary83 1 84field83 1 84value93 "
 	             "1 94binary104 1 105field104 1 105value113 1 114");
 }
@@ -928,7 +1071,8 @@ TEST(parser, position_complex_multiline) {
 	pos_visitor pv;
 	expr->accept(&pv);
 	EXPECT_STREQ(pv.as_string().c_str(),
-	             "or0 1 1and2 2 2binary2 2 2field2 2 2value16 2 16binary31 3 10field31 3 10list43 "
+	             "or0 1 1and2 2 2binary2 2 2field2 2 2value16 2 16binary31 3 10field31 3 "
+	             "10list43 "
 	             "3 22not68 4 8unary72 4 12field72 4 12and95 5 8binary95 5 8field95 5 8value105 5 "
 	             "18binary123 6 12field123 6 12value132 6 21");
 }
@@ -944,4 +1088,462 @@ TEST(parser, position_complex_transformers) {
 	             "or0 1 1and0 1 1unary0 1 1transformer0 1 1field4 1 5binary25 1 26transformer25 1 "
 	             "26transformer33 1 34field41 1 42transformer55 1 56field59 1 60binary74 1 "
 	             "75field74 1 75transformer84 1 85transformer88 1 89field96 1 97");
+}
+
+TEST(parser, parse_transformer_list_basic) {
+	// valid transformer list with multiple fields
+	test_accept("join(\"-\", (fd.name, fd.directory)) = /tmp/test");
+	test_accept("join(\",\", (proc.name, proc.pid)) = \"myproc,123\"");
+	test_accept("join(\":\", (evt.type, evt.dir)) contains connect");
+
+	// transformer list with quoted string separator
+	test_accept("join('-', (fd.name, fd.directory)) = /tmp/test");
+	test_accept("join('-->', (fd.name, fd.directory)) = /tmp/test");
+
+	// transformer list with single element
+	test_accept("join(\"-\", (fd.name)) = /tmp/test");
+
+	// transformer list with many elements
+	test_accept("join(\"-\", (fd.name, fd.directory, proc.name, proc.pid)) = test");
+}
+
+TEST(parser, parse_transformer_list_nested_transformers) {
+	// nested transformers within transformer list
+	test_accept("join(\"-\", (tolower(fd.name), fd.directory)) = /tmp/test");
+	test_accept("join(\"-\", (toupper(fd.name), b64(fd.directory))) = /tmp/test");
+	test_accept("join(\"-\", (tolower(toupper(fd.name)), fd.directory)) = /tmp/test");
+
+	// all elements with transformers
+	test_accept("join(\"-\", (tolower(fd.name), toupper(fd.directory))) = /tmp/test");
+}
+
+TEST(parser, parse_transformer_list_with_values) {
+	// transformer list with quoted strings
+	test_accept("join(\"-\", (\"aaa\", \"bbb\")) = aaa-bbb");
+	test_accept("join(\"-\", ('aaa', 'bbb')) = aaa-bbb");
+
+	// transformer list with mixed fields and strings
+	test_accept("join(\"-\", (fd.name, \"literal\")) = /tmp-literal");
+	test_accept("join(\"-\", (\"prefix\", fd.name, \"suffix\")) = prefix-/tmp-suffix");
+
+	// transformer list with numeric values
+	test_accept("join(\"-\", (proc.pid, 123)) contains 123");
+}
+
+TEST(parser, parse_transformer_list_with_operators) {
+	// transformer list with different operators
+	test_accept("join(\"-\", (fd.name, fd.directory)) exists");
+	test_accept("join(\"-\", (fd.name, fd.directory)) = value");
+	test_accept("join(\"-\", (fd.name, fd.directory)) == value");
+	test_accept("join(\"-\", (fd.name, fd.directory)) != value");
+	test_accept("join(\"-\", (fd.name, fd.directory)) contains value");
+	test_accept("join(\"-\", (fd.name, fd.directory)) startswith value");
+	test_accept("join(\"-\", (fd.name, fd.directory)) endswith value");
+	test_accept("join(\"-\", (fd.name, fd.directory)) glob value*");
+	test_accept("join(\"-\", (fd.name, fd.directory)) in (a, b, c)");
+}
+
+TEST(parser, parse_transformer_list_in_expressions) {
+	// transformer list in complex expressions
+	test_accept("join(\"-\", (fd.name, fd.directory)) = /tmp and proc.name = cat");
+	test_accept("join(\"-\", (fd.name, fd.directory)) = /tmp or proc.name = cat");
+	test_accept("not join(\"-\", (fd.name, fd.directory)) = /tmp");
+	test_accept("(join(\"-\", (fd.name, fd.directory)) = /tmp)");
+	test_accept("proc.name = cat and join(\"-\", (fd.name, fd.directory)) = /tmp");
+
+	// multiple transformer lists
+	test_accept(
+	        "join(\"-\", (fd.name, fd.directory)) = /tmp and join(\":\", (proc.name, proc.pid)) = "
+	        "cat:123");
+}
+
+TEST(parser, parse_transformer_list_right_hand) {
+	// nested transformers on right-hand side
+	test_accept("evt.type = tolower(join(\"-\", (fd.name, fd.directory)))");
+	test_accept("evt.type = b64(join(\"-\", (fd.name, fd.directory)))");
+}
+
+TEST(parser, parse_transformer_list_with_outer_transformer) {
+	// Apply transformers on top of multivalue transformers (left-hand side)
+	test_accept("toupper(join(\"-\", (fd.name, fd.directory))) = VALUE");
+	test_accept("tolower(join(\"-\", (fd.name, fd.directory))) = value");
+	test_accept("b64(join(\"-\", (fd.name, fd.directory))) = value");
+	test_accept("len(join(\"-\", (fd.name, fd.directory))) = 10");
+	test_accept("basename(join(\"/\", (fd.name, fd.directory))) = value");
+
+	// Chain multiple transformers
+	test_accept("toupper(tolower(join(\"-\", (fd.name, fd.directory)))) = VALUE");
+	test_accept("b64(toupper(join(\"-\", (fd.name, fd.directory)))) = VALUE");
+	test_accept("len(toupper(join(\"-\", (fd.name, fd.directory)))) = 10");
+
+	// With different operators
+	test_accept("toupper(join(\"-\", (fd.name, fd.directory))) contains VALUE");
+	test_accept("toupper(join(\"-\", (fd.name, fd.directory))) startswith VALUE");
+	test_accept("len(join(\"-\", (fd.name, fd.directory))) > 5");
+	test_accept("len(join(\"-\", (fd.name, fd.directory))) >= 5");
+
+	// In expressions
+	test_accept("toupper(join(\"-\", (fd.name, fd.directory))) = VALUE and proc.name = cat");
+	test_accept("not toupper(join(\"-\", (fd.name, fd.directory))) = VALUE");
+}
+
+TEST(parser, parse_transformer_list_with_spaces) {
+	// spaces around elements
+	test_accept("join(\"-\", ( fd.name, fd.directory )) = /tmp");
+	test_accept("join(\"-\", (fd.name , fd.directory)) = /tmp");
+	test_accept("join(\"-\", ( fd.name , fd.directory )) = /tmp");
+	test_accept("join( \"-\", (fd.name, fd.directory)) = /tmp");
+	test_accept("join(\"-\" , (fd.name, fd.directory)) = /tmp");
+}
+
+TEST(parser, parse_transformer_list_empty) {
+	// empty transformer list is valid
+	test_accept("join(\"-\", ()) = /tmp");
+}
+
+TEST(parser, parse_transformer_list_invalid) {
+	// invalid transformer list syntax
+	test_reject("join(\"-\", (fd.name, fd.directory) = /tmp");  // missing closing paren
+	test_reject("join(\"-\", fd.name, fd.directory)) = /tmp");  // missing opening paren for list
+
+	// malformed lists
+	test_reject("join(\"-\", (,)) = /tmp");                      // only comma
+	test_reject("join(\"-\", (,fd.name)) = /tmp");               // leading comma
+	test_reject("join(\"-\", (fd.name,)) = /tmp");               // trailing comma
+	test_reject("join(\"-\", (fd.name,,fd.directory)) = /tmp");  // double comma
+
+	// invalid transformer list elements
+	test_reject("join(\"-\", ((fd.name))) = /tmp");   // nested parens not allowed
+	test_reject("join(\"-\", (macro)) = /tmp");       // identifiers not allowed in list
+	test_reject("join(\"-\", (barestring)) = /tmp");  // bare strings not allowed
+}
+
+TEST(parser, position_transformer_list) {
+	parser parser("join(\"-\", (fd.name, fd.directory)) = value");
+	auto expr = parser.parse();
+	pos_visitor pv;
+	expr->accept(&pv);
+	// Verify the transformer and its children have correct positions
+	EXPECT_TRUE(pv.as_string().find("transformer0 1 1") != std::string::npos);
+	EXPECT_TRUE(pv.as_string().find("transformer_list") != std::string::npos);
+}
+
+TEST(parser, parse_str_op_modifier_accept) {
+	// all three modifiers with ==
+	test_accept("proc.name == oneof (cat, nginx)");
+	test_accept("proc.name == anyof (cat, nginx)");
+	test_accept("proc.name == allof (cat, nginx)");
+
+	// with = (alias for ==)
+	test_accept("proc.name = oneof (cat, nginx)");
+	test_accept("proc.name = anyof (cat, nginx)");
+	test_accept("proc.name = allof (cat, nginx)");
+
+	// with !=
+	test_accept("proc.name != oneof (cat, nginx)");
+	test_accept("proc.name != anyof (cat, nginx)");
+	test_accept("proc.name != allof (cat, nginx)");
+
+	// single-element and empty list
+	test_accept("proc.name == oneof (cat)");
+	test_accept("proc.name == oneof ()");
+
+	// many values
+	test_accept("proc.name == oneof (cat, nginx, apache, httpd)");
+
+	// quoted values
+	test_accept("proc.name == oneof ('single-quoted')");
+	test_accept("proc.name == oneof (\"double-quoted\")");
+	test_accept("proc.name == oneof ('cat', \"nginx\", bare)");
+
+	// values with path-like special characters
+	test_accept("proc.exepath == oneof (/usr/bin/bash, /bin/sh, /usr/sbin/sshd)");
+	test_accept("fd.name == oneof (/var/log/auth.log, /etc/passwd)");
+
+	// identifier (macro reference for list)
+	test_accept("proc.name == oneof allowed_processes");
+	test_accept("proc.name != allof my_list");
+
+	// modifier keyword itself used as the identifier for the list
+	// (oneof is only reserved as a modifier; it can still name a macro)
+	test_accept("proc.name == oneof oneof");
+	test_accept("proc.name == anyof anyof");
+
+	// field with argument + modifier
+	test_accept("evt.arg[0] == oneof (connect, accept)");
+	test_accept("proc.aname[2] != oneof (bash, sh)");
+
+	// left-hand transformer + modifier
+	test_accept("tolower(proc.name) == oneof (cat, nginx)");
+	test_accept("toupper(fd.name) != anyof (/TMP/A, /TMP/B)");
+	// base64 values containing '=' must be quoted (bare strings exclude '=')
+	test_accept("b64(proc.cmdline) == allof (\"dGVzdA==\")");
+
+	// modifier as a plain quoted string value (no modifier semantics)
+	test_accept("proc.name == 'oneof'");
+	test_accept("proc.name == \"anyof\"");
+
+	// bare modifier keywords not followed by a blank are plain string values
+	test_accept("proc.name == oneof");
+	test_accept("proc.name == anyof");
+	test_accept("proc.name == allof");
+
+	// words that merely start with a modifier prefix are also plain string values
+	test_accept("proc.name == oneof_something");
+	test_accept("proc.name == anyof_extra");
+
+	// inside complex expressions (modifier with list)
+	test_accept("proc.name == oneof (cat, nginx) and fd.name exists");
+	test_accept("proc.name == oneof (cat, nginx) or fd.name exists");
+	test_accept("not proc.name == oneof (cat, nginx)");
+	test_accept("(proc.name == oneof (cat, nginx))");
+	test_accept("proc.name == oneof (cat) and proc.name == anyof (nginx, apache)");
+	test_accept("proc.name == oneof (cat) or proc.name != allof (nginx)");
+
+	// bare modifier keyword followed by a boolean conjunction is parsed as a
+	// plain string value; the conjunction is not mistaken for a list identifier
+	test_accept("proc.name == anyof and fd.name exists");
+	test_accept("proc.name == oneof or fd.name exists");
+	test_accept("proc.name == allof and fd.name exists");
+	test_accept("proc.name == anyof and proc.name == allof");
+	test_accept("proc.name == oneof and proc.name == anyof (cat)");
+
+	// bare modifier keyword followed by a closing paren is also a plain string value
+	test_accept("(proc.name == oneof)");
+	test_accept("(proc.name == anyof) and fd.name exists");
+	test_accept("(proc.name == allof) or (proc.name == oneof)");
+
+	// word-based string operators (contains, startswith, ...) also support modifiers;
+	// the trailing blank in their token is consumed by the operator lexer so the
+	// parser sees the modifier keyword immediately after
+	test_accept("proc.name contains oneof (cat, nginx)");
+	test_accept("proc.name contains anyof (cat, nginx)");
+	test_accept("proc.name contains allof (cat)");
+	test_accept("proc.name startswith oneof (/proc/, /sys/)");
+	test_accept("proc.name startswith anyof (/proc/, /sys/)");
+	test_accept("proc.name endswith allof (.so, .so.1)");
+	test_accept("proc.name glob oneof (cat*, *dog)");
+	test_accept("proc.name glob anyof (cat*, *nginx*)");
+	test_accept("proc.name iglob allof (cat*)");
+	test_accept("proc.name icontains anyof (cat, nginx)");
+	test_accept("proc.name != oneof (a) and proc.name contains anyof (x, y)");
+}
+
+TEST(parser, parse_str_op_modifier_reject) {
+	// bare modifier keywords without a following blank are parsed as plain string
+	// values, so these are valid (they compare proc.name against the string "oneof" etc.)
+	// test_accept equivalents appear in parse_str_op_modifier_accept
+
+	// malformed list: trailing / double / leading commas
+	test_reject("proc.name == oneof (cat,)");
+	test_reject("proc.name == oneof (cat,,nginx)");
+	test_reject("proc.name == oneof (,cat)");
+
+	// missing closing paren
+	test_reject("proc.name == oneof (cat, nginx");
+
+	// a space between op and modifier is required; no space means the word is
+	// parsed as a bare string value and the following "(" is leftover
+	test_reject("proc.name ==oneof (cat, nginx)");
+	test_reject("proc.name !=anyof (cat, nginx)");
+	test_reject("proc.name =allof (cat, nginx)");
+	// same rule: no space before modifier, no space before paren → also rejected
+	test_reject("proc.name ==oneof(cat, nginx)");
+	// a space between modifier and list is required; no space before the list
+	// means the modifier keyword is parsed as a plain string value and "(cat)" is leftover
+	test_reject("proc.name == oneof(cat, nginx)");
+	test_reject("proc.name == anyof(cat, nginx)");
+	test_reject("proc.name == allof(cat)");
+
+	// modifier keywords are case-sensitive; uppercase variants are not modifiers
+	// and end up parsed as bare string values, leaving "(cat)" as leftover
+	test_reject("proc.name == ONEOF (cat)");
+	test_reject("proc.name == Anyof (cat)");
+	test_reject("proc.name == ALLOF (cat)");
+
+	// a bare word starting with a modifier prefix but not followed by a space
+	// is not consumed as a modifier keyword; it's parsed as a plain string value
+	// test_accept equivalents appear in parse_str_op_modifier_accept
+
+	// numeric operators cannot use modifiers
+	test_reject("proc.num > oneof (1, 2)");
+	test_reject("proc.num <= anyof (1, 2)");
+
+	// word-based operators follow the same rules: no space before list paren →
+	// modifier keyword is parsed as a plain string value and "(...)" is leftover
+	test_reject("proc.name contains oneof(cat, nginx)");
+	test_reject("proc.name startswith anyof(cat)");
+	test_reject("proc.name endswith allof(.so)");
+
+	// modifier keywords are case-sensitive for word-based operators too
+	test_reject("proc.name contains ONEOF (cat)");
+	test_reject("proc.name startswith Anyof (cat)");
+	test_reject("proc.name endswith ALLOF (.so)");
+
+	// words that merely start with a modifier prefix ("greedy prefix") are not
+	// modifiers; they are plain string values, so a following "(...)" is leftover
+	test_reject("proc.name == oneof_something (cat)");
+	test_reject("proc.name startswith oneof_something (cat)");
+	test_reject("proc.name contains anyof_extra (cat, nginx)");
+
+	// list operators (in/intersects/pmatch) cannot use modifiers in this way;
+	// "oneof" would be parsed as an identifier (macro name) and "(a)" would be
+	// leftover, causing a parse error
+	test_reject("proc.name in oneof (cat)");
+	test_reject("proc.name intersects anyof (cat)");
+	test_reject("proc.name pmatch allof (cat)");
+}
+
+TEST(parser, parse_str_op_modifier_ast) {
+	// == oneof with list
+	{
+		auto check = binary_check_expr::create(field_expr::create("proc.name"),
+		                                       "== oneof",
+		                                       list_expr::create({"cat", "nginx"}));
+		test_equal_ast("proc.name == oneof (cat, nginx)", check.get());
+	}
+
+	// != anyof with list
+	{
+		auto check = binary_check_expr::create(field_expr::create("proc.name"),
+		                                       "!= anyof",
+		                                       list_expr::create({"cat", "nginx"}));
+		test_equal_ast("proc.name != anyof (cat, nginx)", check.get());
+	}
+
+	// = allof with single-element list
+	{
+		auto check = binary_check_expr::create(field_expr::create("proc.name"),
+		                                       "= allof",
+		                                       list_expr::create({"cat"}));
+		test_equal_ast("proc.name = allof (cat)", check.get());
+	}
+
+	// modifier with empty list
+	{
+		auto check = binary_check_expr::create(field_expr::create("proc.name"),
+		                                       "== oneof",
+		                                       list_expr::create({}));
+		test_equal_ast("proc.name == oneof ()", check.get());
+	}
+
+	// modifier with identifier (macro reference)
+	{
+		auto check = binary_check_expr::create(field_expr::create("proc.name"),
+		                                       "== oneof",
+		                                       value_expr::create("my_list"));
+		test_equal_ast("proc.name == oneof my_list", check.get());
+	}
+
+	// modifier inside a compound expression
+	{
+		std::vector<std::unique_ptr<expr>> and_children;
+		and_children.push_back(binary_check_expr::create(field_expr::create("proc.name"),
+		                                                 "== oneof",
+		                                                 list_expr::create({"cat", "nginx"})));
+		and_children.push_back(unary_check_expr::create(field_expr::create("fd.name"), "exists"));
+		test_equal_ast("proc.name == oneof (cat, nginx) and fd.name exists",
+		               and_expr::create(and_children).get());
+	}
+
+	// bare modifier keyword followed by 'and'/'or' is a plain string value, not a list reference
+	{
+		std::vector<std::unique_ptr<expr>> and_children;
+		and_children.push_back(binary_check_expr::create(field_expr::create("proc.name"),
+		                                                 "==",
+		                                                 value_expr::create("anyof")));
+		and_children.push_back(unary_check_expr::create(field_expr::create("fd.name"), "exists"));
+		test_equal_ast("proc.name == anyof and fd.name exists",
+		               and_expr::create(and_children).get());
+	}
+
+	// mixing: first condition uses modifier with list, second uses bare modifier keyword
+	{
+		std::vector<std::unique_ptr<expr>> and_children;
+		and_children.push_back(binary_check_expr::create(field_expr::create("proc.name"),
+		                                                 "== oneof",
+		                                                 list_expr::create({"cat"})));
+		and_children.push_back(binary_check_expr::create(field_expr::create("proc.name"),
+		                                                 "==",
+		                                                 value_expr::create("anyof")));
+		test_equal_ast("proc.name == oneof (cat) and proc.name == anyof",
+		               and_expr::create(and_children).get());
+	}
+
+	// word-based operator with modifier
+	{
+		auto check = binary_check_expr::create(field_expr::create("proc.name"),
+		                                       "contains oneof",
+		                                       list_expr::create({"cat", "nginx"}));
+		test_equal_ast("proc.name contains oneof (cat, nginx)", check.get());
+	}
+
+	{
+		auto check = binary_check_expr::create(field_expr::create("proc.name"),
+		                                       "startswith anyof",
+		                                       list_expr::create({"/etc/", "/tmp/"}));
+		test_equal_ast("proc.name startswith anyof (/etc/, /tmp/)", check.get());
+	}
+}
+
+TEST(parser, parse_str_op_modifier_as_string) {
+	// the as_string output round-trips through the parser
+	{
+		const string input = "proc.name == oneof (cat, nginx)";
+		parser p1(input);
+		auto e1 = p1.parse();
+		string s1 = as_string(e1.get());
+
+		parser p2(s1);
+		auto e2 = p2.parse();
+		string s2 = as_string(e2.get());
+
+		EXPECT_EQ(s1, s2);
+		EXPECT_TRUE(e1->is_equal(e2.get()));
+	}
+
+	{
+		const string input = "proc.name != anyof (cat, nginx, apache)";
+		parser p1(input);
+		auto e1 = p1.parse();
+		EXPECT_EQ(as_string(e1.get()), input);
+	}
+
+	// word-based operators with modifiers also round-trip
+	{
+		const string input = "proc.name contains oneof (cat, nginx)";
+		parser p1(input);
+		auto e1 = p1.parse();
+		EXPECT_EQ(as_string(e1.get()), input);
+	}
+
+	{
+		const string input = "proc.name startswith anyof (/etc/, /tmp/)";
+		parser p1(input);
+		auto e1 = p1.parse();
+		EXPECT_EQ(as_string(e1.get()), input);
+	}
+
+	{
+		const string input = "proc.name glob allof (cat*, *nginx*)";
+		parser p1(input);
+		auto e1 = p1.parse();
+		EXPECT_EQ(as_string(e1.get()), input);
+	}
+}
+
+TEST(parser, position_str_op_modifier) {
+	// position of the binary_check_expr starts at the beginning of the field
+	{
+		parser p("proc.name == oneof (cat)");
+		auto e = p.parse();
+		pos_visitor pv;
+		e->accept(&pv);
+		// binary node at position 0
+		EXPECT_TRUE(pv.as_string().find("binary0 1 1") != std::string::npos);
+		// field node at position 0
+		EXPECT_TRUE(pv.as_string().find("field0 1 1") != std::string::npos);
+		// list node after "proc.name == oneof " (19 chars)
+		EXPECT_TRUE(pv.as_string().find("list19 1 20") != std::string::npos);
+	}
 }

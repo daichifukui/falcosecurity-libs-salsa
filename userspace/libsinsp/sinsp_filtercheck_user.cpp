@@ -22,18 +22,6 @@ limitations under the License.
 
 using namespace std;
 
-#define RETURN_EXTRACT_VAR(x)  \
-	do {                       \
-		*len = sizeof((x));    \
-		return (uint8_t*)&(x); \
-	} while(0)
-
-#define RETURN_EXTRACT_STRING(x)      \
-	do {                              \
-		*len = (x).size();            \
-		return (uint8_t*)(x).c_str(); \
-	} while(0)
-
 static const filtercheck_field_info sinsp_filter_check_user_fields[] = {
         {PT_UINT32, EPF_NONE, PF_ID, "user.uid", "User ID", "user ID."},
         {PT_CHARBUF, EPF_NONE, PF_NA, "user.name", "User Name", "user name."},
@@ -77,9 +65,7 @@ std::unique_ptr<sinsp_filter_check> sinsp_filter_check_user::allocate_new() {
 	return std::make_unique<sinsp_filter_check_user>();
 }
 
-uint8_t* sinsp_filter_check_user::extract_single(sinsp_evt* evt,
-                                                 uint32_t* len,
-                                                 bool sanitize_strings) {
+uint8_t* sinsp_filter_check_user::extract_single(sinsp_evt* evt, uint32_t* len) {
 	*len = 0;
 	sinsp_threadinfo* tinfo = evt->get_thread_info();
 	if(tinfo == NULL) {
@@ -100,7 +86,7 @@ uint8_t* sinsp_filter_check_user::extract_single(sinsp_evt* evt,
 	   (evt->get_type() == PPME_CONTAINER_JSON_2_E || is_container_asyncevent)) {
 		m_strval = m_inspector->m_plugin_tables.get_container_user(*tinfo);
 		if(!m_strval.empty()) {
-			RETURN_EXTRACT_STRING(m_strval);
+			return extract_single_string(m_strval, len);
 		}
 	}
 
@@ -110,7 +96,7 @@ uint8_t* sinsp_filter_check_user::extract_single(sinsp_evt* evt,
 	switch(m_field_id) {
 	case TYPE_UID:
 		m_val.u32 = tinfo->m_uid;
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	case TYPE_NAME:
 		if(user) {
 			m_strval = user->name;
@@ -119,7 +105,7 @@ uint8_t* sinsp_filter_check_user::extract_single(sinsp_evt* evt,
 		} else {
 			m_strval = "<NA>";
 		}
-		RETURN_EXTRACT_STRING(m_strval);
+		return extract_single_string(m_strval, len);
 	case TYPE_HOMEDIR:
 		if(user) {
 			m_strval = user->homedir;
@@ -128,20 +114,20 @@ uint8_t* sinsp_filter_check_user::extract_single(sinsp_evt* evt,
 		} else {
 			m_strval = "<NA>";
 		}
-		RETURN_EXTRACT_STRING(m_strval);
+		return extract_single_string(m_strval, len);
 	case TYPE_SHELL:
 		if(user) {
 			m_strval = user->shell;
 		} else {
 			m_strval = "<NA>";
 		}
-		RETURN_EXTRACT_STRING(m_strval);
+		return extract_single_string(m_strval, len);
 	case TYPE_LOGINUID:
 		m_val.s64 = (int64_t)-1;
 		if(tinfo->m_loginuid < UINT32_MAX) {
 			m_val.s64 = (int64_t)tinfo->m_loginuid;
 		}
-		RETURN_EXTRACT_VAR(m_val.s64);
+		return extract_single_val(m_val.s64, len);
 	case TYPE_LOGINNAME:
 		if(loginuser) {
 			m_strval = loginuser->name;
@@ -150,7 +136,7 @@ uint8_t* sinsp_filter_check_user::extract_single(sinsp_evt* evt,
 		} else {
 			m_strval = "<NA>";
 		}
-		RETURN_EXTRACT_STRING(m_strval);
+		return extract_single_string(m_strval, len);
 	default:
 		ASSERT(false);
 		break;

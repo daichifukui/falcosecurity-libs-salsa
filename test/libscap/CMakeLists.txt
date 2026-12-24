@@ -19,8 +19,7 @@ if(NOT DEFINED DRIVER_NAME)
 	set(DRIVER_NAME "scap")
 endif()
 
-# Create a libscap_test_var.h file with some variables used by our tests for example the kmod path
-# or the bpf path.
+# Create a libscap_test_var.h file with some variables used by our tests (e.g.: the kmod path).
 configure_file(
 	"${CMAKE_CURRENT_SOURCE_DIR}/libscap_test_var.h.in"
 	"${CMAKE_CURRENT_BINARY_DIR}/libscap_test_var.h"
@@ -81,30 +80,11 @@ if(BUILD_DRIVER)
 	list(APPEND LIBSCAP_TESTS_DEPENDENCIES driver)
 endif()
 
-if(BUILD_BPF)
-	file(GLOB_RECURSE BPF_TEST_SUITE CONFIGURE_DEPENDS
-		 "${CMAKE_CURRENT_SOURCE_DIR}/test_suites/engines/bpf/*.cpp"
-	)
-	list(APPEND LIBSCAP_TESTS_SOURCES ${BPF_TEST_SUITE})
-	# Set `bpf` target as a dependency
-	list(APPEND LIBSCAP_TESTS_DEPENDENCIES bpf)
-endif()
-
 if(BUILD_LIBSCAP_MODERN_BPF)
 	file(GLOB_RECURSE MODERN_BPF_TEST_SUITE CONFIGURE_DEPENDS
 		 "${CMAKE_CURRENT_SOURCE_DIR}/test_suites/engines/modern_bpf/*.cpp"
 	)
 	list(APPEND LIBSCAP_TESTS_SOURCES ${MODERN_BPF_TEST_SUITE})
-endif()
-
-if(BUILD_LIBSCAP_GVISOR)
-	include(protobuf)
-	file(GLOB_RECURSE GVISOR_TEST_SUITE CONFIGURE_DEPENDS
-		 "${CMAKE_CURRENT_SOURCE_DIR}/test_suites/engines/gvisor/*.cpp"
-	)
-	list(APPEND LIBSCAP_TESTS_SOURCES ${GVISOR_TEST_SUITE})
-	list(APPEND LIBSCAP_TESTS_INCLUDE "${CMAKE_BINARY_DIR}/libscap/engine/gvisor"
-	)# Used for <pkg/sentry/...> includes
 endif()
 
 file(GLOB_RECURSE SAVEFILE_TEST_SUITE CONFIGURE_DEPENDS

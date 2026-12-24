@@ -283,6 +283,37 @@ static __always_inline struct inode *extract__exe_inode_from_task(struct task_st
 }
 
 /**
+ * @brief Return the `f_inode` of `file`.
+ *
+ * @param file pointer to file struct.
+ * @return `f_inode` of the file.
+ */
+static __always_inline struct inode *extract__inode_from_file(struct file *file) {
+	return BPF_CORE_READ(file, f_inode);
+}
+
+/**
+ * @brief Return the mount namespace associated with `file`.
+ *
+ * @param file pointer to file struct.
+ * @return the mount namespace associated with `file`.
+ */
+static __always_inline struct mount *extract__mount_from_file(struct file *file) {
+	struct vfsmount *vfs_mnt = BPF_CORE_READ(file, f_path.mnt);
+	return (struct mount *)container_of(vfs_mnt, struct mount, mnt);
+}
+
+/**
+ * @brief Return the dentry associated with `file`.
+ *
+ * @param file pointer to file struct.
+ * @return the dentry associated with `file`.
+ */
+static __always_inline struct dentry *extract__dentry_from_file(struct file *file) {
+	return (struct dentry *)BPF_CORE_READ(file, f_path.dentry);
+}
+
+/**
  * @brief Return the `exe_file` of task mm.
  *
  * @param task pointer to task struct.
@@ -293,14 +324,74 @@ static __always_inline struct file *extract__exe_file_from_task(struct task_stru
 }
 
 /**
- * @brief Return the `i_ino` from f_inode.
+ * @brief Return the `i_ino` from `f_inode`.
  *
- * @param mm pointer to inode struct.
- * @param ino pointer to the inode number we have to fill.
- * @return `i_ino` from f_inode.
+ * @return the inode number.
  */
-static __always_inline void extract__ino_from_inode(struct inode *f_inode, uint64_t *ino) {
-	BPF_CORE_READ_INTO(ino, f_inode, i_ino);
+static __always_inline uint64_t extract__ino_from_inode(struct inode *f_inode) {
+	return BPF_CORE_READ(f_inode, i_ino);
+}
+
+/**
+ * @brief Return the last status change time from `f_inode`.
+ *
+ * @param time pointer to the time spec we have to fill.
+ */
+static __always_inline void extract__ctime_from_inode(struct inode *f_inode,
+                                                      struct timespec64 *time) {
+	if(bpf_core_field_exists(f_inode->i_ctime)) {
+		BPF_CORE_READ_INTO(time, f_inode, i_ctime);
+		return;
+	}
+
+	struct inode___v6_6 *f_inode_v6_6 = (void *)f_inode;
+	if(bpf_core_field_exists(f_inode_v6_6->__i_ctime)) {
+		BPF_CORE_READ_INTO(time, f_inode_v6_6, __i_ctime);
+		return;
+	}
+
+	/* `BPF_CORE_READ_INTO()` reads `sizeof(*dst)` bytes, not the size of the field it names, so
+	 * `tv_nsec` cannot be the destination: it is a `long`, and reading 8 bytes at a `u32` field
+	 * takes `i_generation` along with it. */
+	struct inode___v6_11 *f_inode_v6_11 = (void *)f_inode;
+	uint32_t nsec = 0;
+	BPF_CORE_READ_INTO(&time->tv_sec, f_inode_v6_11, i_ctime_sec);
+	BPF_CORE_READ_INTO(&nsec, f_inode_v6_11, i_ctime_nsec);
+	time->tv_nsec = nsec;
+}
+
+/**
+ * @brief Return the last modification change time from `f_inode`.
+ *
+ * @param time pointer to the time spec we have to fill.
+ */
+static __always_inline void extract__mtime_from_inode(struct inode *f_inode,
+                                                      struct timespec64 *time) {
+	if(bpf_core_field_exists(f_inode->i_mtime)) {
+		BPF_CORE_READ_INTO(time, f_inode, i_mtime);
+		return;
+	}
+
+	struct inode___v6_7 *f_inode_v6_7 = (void *)f_inode;
+	if(bpf_core_field_exists(f_inode_v6_7->__i_mtime)) {
+		BPF_CORE_READ_INTO(time, f_inode_v6_7, __i_mtime);
+		return;
+	}
+
+	/* A `u32` destination, for the reason given in extract__ctime_from_inode(): here the eight
+	 * bytes would carry `i_ctime_nsec` into the high half. */
+	struct inode___v6_11 *f_inode_v6_11 = (void *)f_inode;
+	uint32_t nsec = 0;
+	BPF_CORE_READ_INTO(&time->tv_sec, f_inode_v6_11, i_mtime_sec);
+	BPF_CORE_READ_INTO(&nsec, f_inode_v6_11, i_mtime_nsec);
+	time->tv_nsec = nsec;
+}
+
+/**
+ * @brief Return the magic number of the file system to which `f_inode` belong.
+ */
+static __always_inline unsigned long extract__fs_magic_from_inode(struct inode *f_inode) {
+	return BPF_CORE_READ(f_inode, i_sb, s_magic);
 }
 
 /**
@@ -345,10 +436,10 @@ static __always_inline uint32_t extract__fmode_created_from_fd(int32_t fd) {
  * @brief Extract the fd rlimit
  *
  * @param task pointer to the task struct.
- * @param fdlimit return value passed by reference.
+ * @return the fd rlimit.
  */
-static __always_inline void extract__fdlimit(struct task_struct *task, unsigned long *fdlimit) {
-	READ_TASK_FIELD_INTO(fdlimit, task, signal, rlim[RLIMIT_NOFILE].rlim_cur);
+static __always_inline unsigned long extract__fdlimit(struct task_struct *task) {
+	return READ_TASK_FIELD(task, signal, rlim[RLIMIT_NOFILE].rlim_cur);
 }
 
 /////////////////////////
@@ -376,7 +467,6 @@ static __always_inline void extract__fdlimit(struct task_struct *task, unsigned 
 static __always_inline uint64_t extract__capability(struct task_struct *task,
                                                     enum capability_type capability_type) {
 	kernel_cap_t cap_struct;
-	unsigned long capability;
 
 	switch(capability_type) {
 	case CAP_INHERITABLE:
@@ -402,7 +492,7 @@ static __always_inline uint64_t extract__capability(struct task_struct *task,
 		return capabilities_to_scap(((unsigned long)cap_struct.cap[1] << 32) | cap_struct.cap[0]);
 	}
 	kernel_cap_t___v6_3 *new_cap = (kernel_cap_t___v6_3 *)&cap_struct;
-	return capabilities_to_scap(((unsigned long)new_cap->val));
+	return capabilities_to_scap((unsigned long)new_cap->val);
 }
 
 /////////////////////////
@@ -501,11 +591,27 @@ static __always_inline pid_t extract__task_xid_nr(struct task_struct *task, enum
 		return READ_TASK_FIELD(task, tgid);
 
 	case PIDTYPE_PGID:
-		return READ_TASK_FIELD(task, real_parent, pid);
+	case PIDTYPE_SID: {
+		struct pid *pid_struct = extract__task_pid_struct(task, type);
+		if(!pid_struct) {
+			return (pid_t)0;
+		}
+		return (pid_t)BPF_CORE_READ(pid_struct, numbers[0].nr);
+	}
 
 	default:
 		return 0;
 	}
+}
+
+/**
+ * @brief Return the `ppid` seen from the init namespace.
+ *
+ * @param task pointer to task struct.
+ * @return `ppid` seen from the init namespace.
+ */
+static __always_inline pid_t extract__task_ppid_nr(struct task_struct *task) {
+	return READ_TASK_FIELD(task, real_parent, pid);
 }
 
 /**
@@ -550,20 +656,18 @@ static __always_inline uint64_t extract__task_pidns_start_time(struct task_struc
  * @brief Extract major page fault number
  *
  * @param task pointer to task struct.
- * @param pgft_maj return value passed by reference.
  */
-static __always_inline void extract__pgft_maj(struct task_struct *task, unsigned long *pgft_maj) {
-	READ_TASK_FIELD_INTO(pgft_maj, task, maj_flt);
+static __always_inline unsigned long extract__pgft_maj(struct task_struct *task) {
+	return READ_TASK_FIELD(task, maj_flt);
 }
 
 /**
  * @brief Extract minor page fault number
  *
  * @param task pointer to task struct.
- * @param pgft_min return value passed by reference.
  */
-static __always_inline void extract__pgft_min(struct task_struct *task, unsigned long *pgft_min) {
-	READ_TASK_FIELD_INTO(pgft_min, task, min_flt);
+static __always_inline unsigned long extract__pgft_min(struct task_struct *task) {
+	return READ_TASK_FIELD(task, min_flt);
 }
 
 /**
@@ -633,7 +737,7 @@ static __always_inline unsigned long extract__vm_swap(struct mm_struct *mm) {
  * @param task pointer to task_struct.
  * @return encoded tty number
  */
-static __always_inline uint32_t exctract__tty(struct task_struct *task) {
+static __always_inline uint32_t extract__tty(struct task_struct *task) {
 	struct signal_struct *signal;
 	struct tty_struct *tty;
 	struct tty_driver *driver;
@@ -673,21 +777,23 @@ static __always_inline uint32_t exctract__tty(struct task_struct *task) {
 /**
  * @brief Extract loginuid
  *
- * @param task pointer to task struct
- * @param loginuid return value by reference
+ * @param task pointer to task struct.
+ * @return the loginuid.
  */
-static __always_inline void extract__loginuid(struct task_struct *task, uint32_t *loginuid) {
-	*loginuid = UINT32_MAX;
+static __always_inline uint32_t extract__loginuid(struct task_struct *task) {
+	uint32_t loginuid = UINT32_MAX;
 
 	if(bpf_core_field_exists(task->loginuid)) {
-		READ_TASK_FIELD_INTO(loginuid, task, loginuid.val);
+		READ_TASK_FIELD_INTO(&loginuid, task, loginuid.val);
 	} else {
 		struct task_struct___cos *task_cos = (void *)task;
 
 		if(bpf_core_field_exists(struct task_struct___cos, audit)) {
-			BPF_CORE_READ_INTO(loginuid, task_cos, audit, loginuid.val);
+			BPF_CORE_READ_INTO(&loginuid, task_cos, audit, loginuid.val);
 		}
 	}
+
+	return loginuid;
 }
 
 /////////////////////////
@@ -728,24 +834,33 @@ static __always_inline unsigned long extract__clone_flags(struct task_struct *ta
 ////////////////////////
 
 /**
- * @brief Extract euid
+ * @brief Extract the effective uid.
  *
- * @param task pointer to task struct
- * @param euid return value by reference
+ * @param task pointer to task struct.
+ * @return the effective uid in case of success, UINT32_MAX in case of failure.
  */
-static __always_inline void extract__euid(struct task_struct *task, uint32_t *euid) {
-	*euid = UINT32_MAX;
-	BPF_CORE_READ_INTO(euid, task, cred, euid.val);
+static __always_inline uint32_t extract__euid(struct task_struct *task) {
+	uint32_t euid = UINT32_MAX;
+	const int err = BPF_CORE_READ_INTO(&euid, task, cred, euid.val);
+	if(unlikely(err)) {
+		return UINT32_MAX;
+	}
+	return euid;
 }
 
 /**
- * @brief Extract egid
+ * @brief Extract the effective gid.
  *
- * @param task pointer to task struct
- * @param egid return value by reference
+ * @param task pointer to task struct.
+ * @return the effective gid in case of success, UINT32_MAX in case of failure.
  */
-static __always_inline void extract__egid(struct task_struct *task, uint32_t *egid) {
-	BPF_CORE_READ_INTO(egid, task, cred, egid.val);
+static __always_inline uint32_t extract__egid(struct task_struct *task) {
+	uint32_t egid = UINT32_MAX;
+	const int err = BPF_CORE_READ_INTO(&egid, task, cred, egid.val);
+	if(unlikely(err)) {
+		return UINT32_MAX;
+	}
+	return egid;
 }
 
 /////////////////////////
@@ -753,7 +868,7 @@ static __always_inline void extract__egid(struct task_struct *task, uint32_t *eg
 ////////////////////////
 
 static __always_inline enum ppm_overlay extract__overlay_layer(struct file *file) {
-	struct dentry *dentry = (struct dentry *)BPF_CORE_READ(file, f_path.dentry);
+	struct dentry *dentry = extract__dentry_from_file(file);
 	unsigned long sb_magic = BPF_CORE_READ(dentry, d_sb, s_magic);
 
 	if(sb_magic != PPM_OVERLAYFS_SUPER_MAGIC) {
@@ -788,7 +903,7 @@ static __always_inline enum ppm_overlay extract__overlay_layer(struct file *file
  *
  **/
 static __always_inline bool extract__exe_from_memfd(struct file *file) {
-	struct dentry *dentry = BPF_CORE_READ(file, f_path.dentry);
+	struct dentry *dentry = extract__dentry_from_file(file);
 	if(!dentry) {
 		bpf_printk("extract__exe_from_memfd(): failed to get dentry");
 		return false;
@@ -843,7 +958,7 @@ static __always_inline void extract__dev_ino_overlay_from_fd(int32_t fd,
 		return;
 	}
 
-	struct inode *i = BPF_CORE_READ(f, f_inode);
+	struct inode *i = extract__inode_from_file(f);
 	*ol = extract__overlay_layer(f);
 
 	BPF_CORE_READ_INTO(dev, i, i_sb, s_dev);
@@ -1025,7 +1140,7 @@ static __always_inline bool extract__exe_writable(struct task_struct *task, stru
  * @brief Return a socket pointer from a file pointer.
  * @param file pointer to the file struct.
  */
-static __always_inline struct socket *get_sock_from_file(struct file *file) {
+static __always_inline struct socket *extract__socket_from_file(struct file *file) {
 	if(file == NULL) {
 		return NULL;
 	}

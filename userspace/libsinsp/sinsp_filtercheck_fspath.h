@@ -37,13 +37,13 @@ public:
 	std::unique_ptr<sinsp_filter_check> allocate_new() override;
 
 protected:
-	uint8_t* extract_single(sinsp_evt*, uint32_t* len, bool sanitize_strings = true) override;
+	uint8_t* extract_single(sinsp_evt*, uint32_t* len) override;
 
 private:
 	typedef std::map<uint16_t, std::shared_ptr<sinsp_filter_check>> filtercheck_map_t;
 
 	std::shared_ptr<sinsp_filter_check> create_event_check(const char* name,
-	                                                       cmpop cop = CO_NONE,
+	                                                       comparator cmp = {},
 	                                                       const char* value = NULL);
 
 	std::shared_ptr<sinsp_filter_check> create_fd_check(const char* name);

@@ -23,6 +23,7 @@ limitations under the License.
 #include <libsinsp/sinsp_int.h>
 #include <libsinsp/plugin.h>
 #include <libsinsp/plugin_manager.h>
+#include <libsinsp/parsers.h>
 #include <libsinsp/value_parser.h>
 
 using namespace std;
@@ -30,26 +31,6 @@ using namespace std;
 extern sinsp_evttables g_infotables;
 
 #define UESTORAGE_INITIAL_BUFSIZE 256
-
-#define RETURN_EXTRACT_VAR(x)  \
-	do {                       \
-		*len = sizeof((x));    \
-		return (uint8_t*)&(x); \
-	} while(0)
-
-#define RETURN_EXTRACT_STRING(x)      \
-	do {                              \
-		*len = (x).size();            \
-		return (uint8_t*)(x).c_str(); \
-	} while(0)
-
-#define RETURN_EXTRACT_CSTR(x)           \
-	do {                                 \
-		if((x)) {                        \
-			*len = strlen((char*)((x))); \
-		}                                \
-		return (uint8_t*)((x));          \
-	} while(0)
 
 static inline bool str_match_start(std::string_view val, size_t len, const char* m) {
 	return val.compare(0, len, m) == 0;
@@ -645,7 +626,7 @@ void sinsp_filter_check_event::validate_filter_value(const char* str, uint32_t l
 
 		throw sinsp_exception("unknown event type " + stype);
 	} else if(m_field_id == TYPE_AROUND) {
-		if(m_cmpop != CO_EQ) {
+		if(m_cmp.op != CO_EQ) {
 			throw sinsp_exception("evt.around supports only '=' comparison operator");
 		}
 
@@ -713,7 +694,7 @@ uint8_t* sinsp_filter_check_event::extract_abspath(sinsp_evt* evt, uint32_t* len
 			//
 			m_strstorage = sinsp_utils::concatenate_paths("", evt->get_param(3)->as<std::string>());
 
-			RETURN_EXTRACT_STRING(m_strstorage);
+			return extract_single_string(m_strstorage, len);
 		}
 	} else if(etype == PPME_SYSCALL_LINKAT_2_X) {
 		if(m_argid == 0 || m_argid == 1) {
@@ -767,36 +748,18 @@ uint8_t* sinsp_filter_check_event::extract_abspath(sinsp_evt* evt, uint32_t* len
 	const auto dirfd = dirfd_param->as<int64_t>();
 	const auto path = path_param->as<std::string_view>();
 
-	string sdir;
-
-	bool is_absolute = (path[0] == '/');
-	if(is_absolute) {
-		//
-		// The path is absolute.
-		// Some processes (e.g. irqbalance) actually do this: they pass an invalid fd and
-		// and absolute path, and openat succeeds.
-		//
-		sdir = ".";
-	} else if(dirfd == PPM_AT_FDCWD) {
-		sdir = evt->get_tinfo()->get_cwd();
-	} else {
-		evt->set_fd_info(evt->get_tinfo()->get_fd(dirfd));
-
-		if(evt->get_fd_info() == nullptr) {
-			ASSERT(false);
-			sdir = "<UNKNOWN>/";
-		} else {
-			if(evt->get_fd_info()->m_name[evt->get_fd_info()->m_name.length()] == '/') {
-				sdir = evt->get_fd_info()->m_name;
-			} else {
-				sdir = evt->get_fd_info()->m_name + '/';
-			}
-		}
+	// The same dirfd resolution the parser and the fspath check use. Its result is a
+	// prefix for concatenate_paths(), which inserts no separator of its own, so make
+	// sure it ends with one: parse_dirfd() omits it for its "<UNKNOWN>" answer, and
+	// every other answer already carries it.
+	std::string sdir = sinsp_parser::parse_dirfd(*evt, path, dirfd);
+	if(!sdir.empty() && sdir.back() != '/') {
+		sdir += '/';
 	}
 
 	m_strstorage = sinsp_utils::concatenate_paths(sdir, path);
 
-	RETURN_EXTRACT_STRING(m_strstorage);
+	return extract_single_string(m_strstorage, len);
 }
 
 inline uint8_t* sinsp_filter_check_event::extract_buflen(sinsp_evt* evt, uint32_t* len) {
@@ -807,7 +770,7 @@ inline uint8_t* sinsp_filter_check_event::extract_buflen(sinsp_evt* evt, uint32_
 		m_val.s64 = evt->get_syscall_return_value();
 
 		if(m_val.s64 >= 0) {
-			RETURN_EXTRACT_VAR(m_val.s64);
+			return extract_single_val(m_val.s64, len);
 		}
 	}
 
@@ -848,12 +811,10 @@ uint8_t* sinsp_filter_check_event::extract_error_count(sinsp_evt* evt, uint32_t*
 	if(evt->get_syscall_return_value() < 0) {
 		m_val.u32 = 1;
 	}
-	RETURN_EXTRACT_VAR(m_val.u32);
+	return extract_single_val(m_val.u32, len);
 }
 
-uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
-                                                  uint32_t* len,
-                                                  bool sanitize_strings) {
+uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt, uint32_t* len) {
 	*len = 0;
 	switch(m_field_id) {
 	case TYPE_LATENCY:
@@ -864,13 +825,13 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		// Hardcoded value to 0 for now to avoid breaking changes.
 		// TODO(irozzo): get rid of this once the deprecated fields are removed.
 		m_val.u64 = 0;
-		RETURN_EXTRACT_VAR(m_val.u64);
+		return extract_single_val(m_val.u64, len);
 	}
 	case TYPE_LATENCY_HUMAN: {
 		// Hardcoded value to "0ns" for now to avoid breaking changes.
 		// TODO(irozzo): get rid of this once the deprecated fields are removed.
 		m_strstorage = "0ns";
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	}
 	case TYPE_DELTA:
 	case TYPE_DELTA_S:
@@ -892,7 +853,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			m_val.u64 = tts;
 		}
 
-		RETURN_EXTRACT_VAR(m_tsdelta);
+		return extract_single_val(m_tsdelta, len);
 	}
 	case TYPE_RUNTIME_TIME_OUTPUT_FORMAT: {
 		char timebuffer[100];
@@ -900,13 +861,13 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		switch(m_inspector->get_time_output_mode()) {
 		case 'h':
 			sinsp_utils::ts_to_string(evt->get_ts(), &m_strstorage, false, true);
-			RETURN_EXTRACT_STRING(m_strstorage);
+			return extract_single_string(m_strstorage, len);
 
 		case 'a':
 			m_strstorage += to_string(evt->get_ts() / ONE_SECOND_IN_NS);
 			m_strstorage += ".";
 			m_strstorage += to_string(evt->get_ts() % ONE_SECOND_IN_NS);
-			RETURN_EXTRACT_STRING(m_strstorage);
+			return extract_single_string(m_strstorage, len);
 
 		case 'r':
 			m_strstorage +=
@@ -917,11 +878,11 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			         "%09llu",
 			         (evt->get_ts() - m_inspector->m_firstevent_ts) % ONE_SECOND_IN_NS);
 			m_strstorage += string(timebuffer);
-			RETURN_EXTRACT_STRING(m_strstorage);
+			return extract_single_string(m_strstorage, len);
 
 		case 'd': {
 			m_strstorage = "0.000000000";
-			RETURN_EXTRACT_STRING(m_strstorage);
+			return extract_single_string(m_strstorage, len);
 		}
 
 		case 'D':
@@ -942,15 +903,11 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			m_tsdelta = (tts - m_val.u64) % ONE_SECOND_IN_NS;
 
 			m_val.u64 = tts;
-			RETURN_EXTRACT_STRING(m_strstorage);
+			return extract_single_string(m_strstorage, len);
 		}
 	}
 	case TYPE_DIR:
-		if(PPME_IS_ENTER(evt->get_type())) {
-			RETURN_EXTRACT_CSTR(">");
-		} else {
-			RETURN_EXTRACT_CSTR("<");
-		}
+		return extract_single_cstring(PPME_IS_ENTER(evt->get_type()) ? ">" : "<", len);
 	case TYPE_TYPE: {
 		// TODO(ekoops): from each case, remove the following const_casts once the method signature
 		//   is updated to return a pointer to a const buffer.
@@ -985,7 +942,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		}
 		}
 
-		RETURN_EXTRACT_CSTR(evt_name);
+		return extract_single_cstring(evt_name, len);
 	} break;
 	case TYPE_TYPE_IS: {
 		uint16_t etype = evt->get_scap_evt()->type;
@@ -996,7 +953,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			m_val.u32 = 0;
 		}
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	} break;
 	case TYPE_SYSCALL_TYPE: {
 		const auto etype = static_cast<ppm_event_code>(evt->get_scap_evt()->type);
@@ -1026,7 +983,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			evt_name = const_cast<char*>(evt->get_name());
 		}
 
-		RETURN_EXTRACT_CSTR(evt_name);
+		return extract_single_cstring(evt_name, len);
 	} break;
 	case TYPE_CATEGORY:
 		sinsp_evt::category cat;
@@ -1122,10 +1079,10 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			break;
 		}
 
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	case TYPE_CPU:
 		m_val.u16 = evt->get_cpuid();
-		RETURN_EXTRACT_VAR(m_val.u16);
+		return extract_single_val(m_val.u16, len);
 	case TYPE_ARGRAW:
 		return extract_argraw(evt, len, m_argname.c_str());
 		break;
@@ -1149,9 +1106,9 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		}
 
 		if(resolved_argstr != NULL && resolved_argstr[0] != 0) {
-			RETURN_EXTRACT_CSTR(resolved_argstr);
+			return extract_single_cstring(resolved_argstr, len);
 		} else {
-			RETURN_EXTRACT_CSTR(argstr);
+			return extract_single_cstring(argstr, len);
 		}
 	} break;
 	case TYPE_INFO: {
@@ -1162,7 +1119,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 	case TYPE_ARGS: {
 		if(evt->get_type() == PPME_GENERIC_X) {
 			// Don't print the arguments for generic events: they have only internal use.
-			RETURN_EXTRACT_CSTR("");
+			return extract_single_cstring("", len);
 		}
 
 		const char* resolved_argstr = NULL;
@@ -1191,7 +1148,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		if(!m_strstorage.empty()) {
 			m_strstorage.pop_back();
 		}
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	} break;
 	case TYPE_BUFFER: {
 		if(m_is_compare) {
@@ -1218,7 +1175,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		}
 
 		m_val.s64 = evt->get_syscall_return_value();
-		RETURN_EXTRACT_VAR(m_val.s64);
+		return extract_single_val(m_val.s64, len);
 	case TYPE_RESSTR: {
 		if(!evt->has_return_value()) {
 			return NULL;
@@ -1226,7 +1183,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 
 		int64_t res = evt->get_syscall_return_value();
 		if(res >= 0) {
-			RETURN_EXTRACT_CSTR("SUCCESS");
+			return extract_single_cstring("SUCCESS", len);
 		}
 
 		// todo!: we should check if a failed syscall can return something that is not an errno.
@@ -1235,7 +1192,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		//
 		// m_strstorage = sinsp_utils::errno_to_str((int32_t)res);
 		m_strstorage = evt->get_param_value_str(0, true);
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	} break;
 	case TYPE_ISIO: {
 		ppm_event_flags eflags = evt->get_info_flags();
@@ -1246,7 +1203,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		}
 	}
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	case TYPE_ISIO_READ: {
 		ppm_event_flags eflags = evt->get_info_flags();
 		if(eflags & EF_READS_FROM_FD) {
@@ -1255,7 +1212,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			m_val.u32 = 0;
 		}
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	}
 	case TYPE_ISIO_WRITE: {
 		ppm_event_flags eflags = evt->get_info_flags();
@@ -1265,7 +1222,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			m_val.u32 = 0;
 		}
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	}
 	case TYPE_IODIR: {
 		ppm_event_flags eflags = evt->get_info_flags();
@@ -1277,7 +1234,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			return NULL;
 		}
 
-		RETURN_EXTRACT_STRING(m_strstorage);
+		return extract_single_string(m_strstorage, len);
 	}
 	case TYPE_ISWAIT: {
 		ppm_event_flags eflags = evt->get_info_flags();
@@ -1288,29 +1245,29 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		}
 	}
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	case TYPE_ISSYSLOG: {
 		m_val.u32 = 0;
 
 		ppm_event_flags eflags = evt->get_info_flags();
 		if(eflags & EF_WRITES_TO_FD) {
-			sinsp_fdinfo* fdinfo = evt->get_fd_info();
+			const sinsp_fdinfo* fdinfo = evt->get_fd_info();
 
 			if(fdinfo != NULL && fdinfo->is_syslog()) {
 				m_val.u32 = 1;
 			}
 		}
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	}
 	case TYPE_COUNT:
 		m_val.u32 = 1;
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	case TYPE_FAILED:
 	case TYPE_COUNT_ERROR:
 		return extract_error_count(evt, len);
 	case TYPE_COUNT_ERROR_FILE: {
-		sinsp_fdinfo* fdinfo = evt->get_fd_info();
+		const sinsp_fdinfo* fdinfo = evt->get_fd_info();
 
 		if(fdinfo != NULL) {
 			if(fdinfo->m_type == SCAP_FD_FILE || fdinfo->m_type == SCAP_FD_FILE_V2 ||
@@ -1329,7 +1286,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		return NULL;
 	}
 	case TYPE_COUNT_ERROR_NET: {
-		sinsp_fdinfo* fdinfo = evt->get_fd_info();
+		const sinsp_fdinfo* fdinfo = evt->get_fd_info();
 
 		if(fdinfo != NULL) {
 			if(fdinfo->m_type == SCAP_FD_IPV4_SOCK || fdinfo->m_type == SCAP_FD_IPV6_SOCK ||
@@ -1356,7 +1313,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 		}
 	}
 	case TYPE_COUNT_ERROR_OTHER: {
-		sinsp_fdinfo* fdinfo = evt->get_fd_info();
+		const sinsp_fdinfo* fdinfo = evt->get_fd_info();
 
 		if(fdinfo != NULL) {
 			if(!(fdinfo->m_type == SCAP_FD_FILE || fdinfo->m_type == SCAP_FD_FILE_V2 ||
@@ -1381,7 +1338,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 	case TYPE_COUNT_EXIT:
 		if(PPME_IS_EXIT(evt->get_type())) {
 			m_val.u32 = 1;
-			RETURN_EXTRACT_VAR(m_val.u32);
+			return extract_single_val(m_val.u32, len);
 		} else {
 			return NULL;
 		}
@@ -1389,7 +1346,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 	case TYPE_COUNT_THREADINFO: {
 		m_val.u32 = 0;
 		if(evt->get_type() != PPME_PROCINFO_E) {
-			RETURN_EXTRACT_VAR(m_val.u32);
+			return extract_single_val(m_val.u32, len);
 		}
 
 		if(m_field_id == TYPE_COUNT_THREADINFO) {
@@ -1400,7 +1357,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 				m_val.u32 = 1;
 			}
 		}
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	}
 	case TYPE_ABSPATH:
 		return extract_abspath(evt, len);
@@ -1535,7 +1492,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 			m_val.u32 = (mode_bits & is_exec_mask) ? 1 : 0;
 		}
 
-		RETURN_EXTRACT_VAR(m_val.u32);
+		return extract_single_val(m_val.u32, len);
 	}
 
 	break;
@@ -1556,7 +1513,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 						vector<string> subelements = sinsp_split(e, ':');
 						ASSERT(subelements.size() == 2);
 						m_strstorage = trim(subelements[1]);
-						RETURN_EXTRACT_STRING(m_strstorage);
+						return extract_single_string(m_strstorage, len);
 					}
 				} else if(m_field_id == TYPE_INFRA_DOCKER_CONTAINER_ID) {
 					if(e.substr(0, sizeof("ID") - 1) == "ID") {
@@ -1566,14 +1523,14 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 						if(m_strstorage.length() > 12) {
 							m_strstorage = m_strstorage.substr(0, 12);
 						}
-						RETURN_EXTRACT_STRING(m_strstorage);
+						return extract_single_string(m_strstorage, len);
 					}
 				} else if(m_field_id == TYPE_INFRA_DOCKER_CONTAINER_NAME) {
 					if(e.substr(0, sizeof("name") - 1) == "name") {
 						vector<string> subelements = sinsp_split(e, ':');
 						ASSERT(subelements.size() == 2);
 						m_strstorage = trim(subelements[1]);
-						RETURN_EXTRACT_STRING(m_strstorage);
+						return extract_single_string(m_strstorage, len);
 					}
 				} else if(m_field_id == TYPE_INFRA_DOCKER_CONTAINER_IMAGE) {
 					if(e.substr(0, sizeof("Image") - 1) == "Image") {
@@ -1587,7 +1544,7 @@ uint8_t* sinsp_filter_check_event::extract_single(sinsp_evt* evt,
 							m_strstorage = e.substr(e.find(":") + 1);
 						}
 						m_strstorage = trim(m_strstorage);
-						RETURN_EXTRACT_STRING(m_strstorage);
+						return extract_single_string(m_strstorage, len);
 					}
 				}
 			}
@@ -1608,10 +1565,9 @@ bool sinsp_filter_check_event::compare_nocache(sinsp_evt* evt) {
 
 	if(m_field_id == TYPE_ARGRAW) {
 		uint32_t len;
-		bool sanitize_strings = false;
 		// note: this uses the single-value extract because this filtercheck
 		// class does not support multi-valued extraction
-		uint8_t* extracted_val = extract_single(evt, &len, sanitize_strings);
+		uint8_t* extracted_val = extract_single(evt, &len);
 
 		if(extracted_val == NULL || len == 0) {
 			return false;
@@ -1619,7 +1575,7 @@ bool sinsp_filter_check_event::compare_nocache(sinsp_evt* evt) {
 
 		ASSERT(m_arginfo != NULL);
 
-		res = compare_rhs(m_cmpop, m_arginfo->type, extracted_val);
+		res = compare_rhs(m_cmp, m_arginfo->type, extracted_val);
 	} else if(m_field_id == TYPE_AROUND) {
 		uint64_t ts = evt->get_ts();
 		uint64_t t1 = ts - m_tsdelta;
