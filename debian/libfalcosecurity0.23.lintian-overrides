@@ -1,2 +1,7 @@
 package-name-doesnt-match-sonames
 no-symbols-control-file
+# False positives: on some architectures the compiler stores short strings
+# such as "User Name" and "container_id" as immediates in the code, which
+# strings(1) splits into "User Nam" and "containe"
+spelling-error-in-binary Nam Name [usr/lib/*/libsinsp.so.*]
+[amd64]: spelling-error-in-binary containe contained [usr/lib/*/libsinsp.so.*]
