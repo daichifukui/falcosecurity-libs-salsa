@@ -1,6 +1,5 @@
 Source: falcosecurity-libs
 Section: libdevel
-Priority: optional
 Maintainer: Debian Security Tools <team+pkg-security@tracker.debian.org>
 Uploaders: Dima Kogan <dkogan@debian.org>
 Build-Depends: debhelper-compat (= 14),
