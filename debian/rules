@@ -54,4 +54,3 @@ endif
 # don't do it
 override_dh_compress:
 	dh_compress -X.c -X.h -XCMakeLists.txt -XREADME
-
