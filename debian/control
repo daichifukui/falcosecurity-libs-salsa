@@ -26,8 +26,7 @@ Package: libfalcosecurity0.23
 Replaces: libfalcosecurity0t64 (<< 0.23.2-6~)
 Breaks: libfalcosecurity0t64 (<< 0.23.2-6~)
 Section: libs
-# Disabling i386 builds for now; broken upstream. See: https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1067619
-Architecture: amd64 arm64 armel armhf mips64el ppc64el riscv64 s390x
+Architecture: amd64 arm64 armel armhf i386 mips64el ppc64el riscv64 s390x
 Multi-Arch: same
 Pre-Depends: ${misc:Pre-Depends}
 Depends: ${misc:Depends}, ${shlibs:Depends}
@@ -42,8 +41,7 @@ Description: Core libraries for Falco and Sysdig
  driver.
 
 Package: libfalcosecurity0-dev
-# Disabling i386 builds for now; broken upstream. See: https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1067619
-Architecture: amd64 arm64 armel armhf mips64el ppc64el riscv64 s390x
+Architecture: amd64 arm64 armel armhf i386 mips64el ppc64el riscv64 s390x
 Multi-Arch: same
 Depends: libelf-dev,
          libfalcosecurity0.23 (= ${binary:Version}),
