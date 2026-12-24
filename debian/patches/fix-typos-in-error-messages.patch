@@ -1,0 +1,44 @@
+From: Fukui Daichi <a.dog.will.talk@akane.waseda.jp>
+Subject: Fix typos in libsinsp error messages
+
+Spotted by Lintian (spelling-error-in-binary): "unknwon" and
+"defintions" end up in libsinsp.so.
+
+Forwarded: https://github.com/falcosecurity/libs/pull/3207
+Last-Update: 2026-12-17
+---
+ userspace/libsinsp/plugin.cpp             |    4 ++--
+ userspace/libsinsp/state/dynamic_struct.h |    2 +-
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+--- a/userspace/libsinsp/plugin.cpp
++++ b/userspace/libsinsp/plugin.cpp
+@@ -1208,7 +1208,7 @@ ss_plugin_rc sinsp_plugin::handle_plugin
+ 		return SS_PLUGIN_FAILURE;
+ 	} catch(...) {
+ 		if(err) {
+-			strlcpy(err, "unknwon error in pushing async event", PLUGIN_MAX_ERRLEN);
++			strlcpy(err, "unknown error in pushing async event", PLUGIN_MAX_ERRLEN);
+ 		}
+ 		return SS_PLUGIN_FAILURE;
+ 	}
+@@ -1332,7 +1332,7 @@ bool sinsp_plugin::dump_state(sinsp_dump
+ 			return SS_PLUGIN_FAILURE;
+ 		} catch(...) {
+ 			if(err) {
+-				strlcpy(err, "unknwon error in dumping async event", PLUGIN_MAX_ERRLEN);
++				strlcpy(err, "unknown error in dumping async event", PLUGIN_MAX_ERRLEN);
+ 			}
+ 			return SS_PLUGIN_FAILURE;
+ 		}
+--- a/userspace/libsinsp/state/dynamic_struct.h
++++ b/userspace/libsinsp/state/dynamic_struct.h
+@@ -293,7 +293,7 @@ public:
+ 			return;
+ 		}
+ 		if(m_dynamic_fields && m_dynamic_fields.use_count() > 1) {
+-			throw sinsp_exception("dynamic struct defintions set twice");
++			throw sinsp_exception("dynamic struct definitions set twice");
+ 		}
+ 		if(!defs) {
+ 			throw sinsp_exception("dynamic struct constructed with null field definitions");
