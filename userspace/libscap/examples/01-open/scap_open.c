@@ -25,12 +25,12 @@ limitations under the License.
 #include <sys/time.h>
 #include <libscap/strl.h>
 #include <libscap/scap_engines.h>
+#include <libscap/scap_print.h>
 
 #define SYSCALL_NAME_MAX_LEN 40
 
 /* SCAP SOURCES */
 #define KMOD_OPTION "--kmod"
-#define BPF_OPTION "--bpf"
 #define MODERN_BPF_OPTION "--modern_bpf"
 #define SCAP_FILE_OPTION "--scap_file"
 
@@ -53,7 +53,6 @@ extern const struct ppm_event_info g_event_info[PPM_EVENT_MAX];
 extern const struct syscall_evt_pair g_syscall_table[SYSCALL_TABLE_SIZE];
 
 /* Engine params */
-static struct scap_bpf_engine_params bpf_params = {};
 static struct scap_kmod_engine_params kmod_params = {};
 static struct scap_modern_bpf_engine_params modern_bpf_params = {};
 static struct scap_savefile_engine_params savefile_params = {};
@@ -269,7 +268,6 @@ void print_help() {
 	printf("\n------------------------------ MENU ------------------------------\n");
 	printf("------> SCAP SOURCES\n");
 	printf("'%s': enable the kernel module.\n", KMOD_OPTION);
-	printf("'%s <probe_path>': enable the BPF probe.\n", BPF_OPTION);
 	printf("'%s': enable modern BPF probe.\n", MODERN_BPF_OPTION);
 	printf("'%s <file.scap>': read events from scap file.\n", SCAP_FILE_OPTION);
 	printf("\n------> CONFIGURATIONS OPTIONS\n");
@@ -309,12 +307,6 @@ void print_scap_source() {
 		printf("* Kernel module.\n");
 	}
 #endif
-#ifdef HAS_ENGINE_BPF
-	else if(vtable == &scap_bpf_engine) {
-		struct scap_bpf_engine_params* params = oargs.engine_params;
-		printf("* BPF probe: '%s'\n", params->bpf_probe);
-	}
-#endif
 #ifdef HAS_ENGINE_MODERN_BPF
 	else if(vtable == &scap_modern_bpf_engine) {
 		struct scap_modern_bpf_engine_params* params = oargs.engine_params;
@@ -350,11 +342,6 @@ void print_start_capture() {
 		printf("* OK! Kernel module correctly loaded.\n");
 	}
 #endif
-#ifdef HAS_ENGINE_BPF
-	else if(vtable == &scap_bpf_engine) {
-		printf("* OK! BPF probe correctly loaded: NO VERIFIER ISSUES :)\n");
-	}
-#endif
 #ifdef HAS_ENGINE_MODERN_BPF
 	else if(vtable == &scap_modern_bpf_engine) {
 		printf("* OK! modern BPF probe correctly loaded: NO VERIFIER ISSUES :)\n");
@@ -386,24 +373,13 @@ void parse_CLI_options(int argc, char** argv) {
 			oargs.engine_params = &kmod_params;
 		}
 #endif
-#ifdef HAS_ENGINE_BPF
-		if(!strcmp(argv[i], BPF_OPTION)) {
-			if(!(i + 1 < argc)) {
-				printf("\nYou need to specify also the BPF probe path! Bye!\n");
-				exit(EXIT_FAILURE);
-			}
-			vtable = &scap_bpf_engine;
-			bpf_params.bpf_probe = argv[++i];
-			bpf_params.buffer_bytes_dim = buffer_bytes_dim;
-			oargs.engine_params = &bpf_params;
-		}
-#endif
 #ifdef HAS_ENGINE_MODERN_BPF
 		if(!strcmp(argv[i], MODERN_BPF_OPTION)) {
 			vtable = &scap_modern_bpf_engine;
 			modern_bpf_params.buffer_bytes_dim = buffer_bytes_dim;
 			modern_bpf_params.cpus_for_each_buffer = DEFAULT_CPU_FOR_EACH_BUFFER;
 			modern_bpf_params.allocate_online_only = true;
+			modern_bpf_params.disable_iterators = false;
 			oargs.engine_params = &modern_bpf_params;
 		}
 #endif
@@ -430,7 +406,6 @@ void parse_CLI_options(int argc, char** argv) {
 			}
 			buffer_bytes_dim = strtoul(argv[++i], NULL, 10);
 			kmod_params.buffer_bytes_dim = buffer_bytes_dim;
-			bpf_params.buffer_bytes_dim = buffer_bytes_dim;
 			modern_bpf_params.buffer_bytes_dim = buffer_bytes_dim;
 		}
 		if(!strcmp(argv[i], PPM_SC_OPTION)) {
@@ -511,11 +486,6 @@ void parse_CLI_options(int argc, char** argv) {
 }
 
 static inline bool engine_uses_bpf() {
-#ifdef HAS_ENGINE_BPF
-	if(vtable == &scap_bpf_engine) {
-		return true;
-	}
-#endif
 #ifdef HAS_ENGINE_MODERN_BPF
 	if(vtable == &scap_modern_bpf_engine) {
 		return true;
@@ -558,7 +528,7 @@ void print_stats() {
 	gettimeofday(&tval_end, NULL);
 	timersub(&tval_end, &tval_start, &tval_result);
 	uint32_t flags = METRICS_V2_KERNEL_COUNTERS | METRICS_V2_LIBBPF_STATS |
-	                 METRICS_V2_KERNEL_COUNTERS_PER_CPU;
+	                 METRICS_V2_KERNEL_COUNTERS_PER_CPU | METRICS_V2_KERNEL_ITER_COUNTERS;
 	uint32_t nstats;
 	int32_t rc;
 	const metrics_v2* stats_v2;
@@ -566,12 +536,13 @@ void print_stats() {
 	uint64_t engine_flags = scap_get_engine_flags(g_h);
 	uint64_t n_evts = 0;
 	if(stats_v2 && nstats > 0) {
-		for(int stat = 0; stat < nstats; stat++) {
-			if((strncmp(stats_v2[stat].name, "n_evts", 6) == 0) &&
-			   stats_v2[0].type == METRIC_VALUE_TYPE_U64) {
-				n_evts = stats_v2[stat].value.u64;
-				break;
-			}
+		const char* stat_name = (char*)stats_v2[0].name;
+		const size_t stat_name_len = strlen(stat_name);
+		const char n_evts_stat_name[] = "n_evts";
+		const size_t n_evts_stat_len = sizeof(n_evts_stat_name) - 1;
+		if(stats_v2[0].type == METRIC_VALUE_TYPE_U64 && stat_name_len == n_evts_stat_len &&
+		   strncmp(stat_name, n_evts_stat_name, n_evts_stat_len) == 0) {
+			n_evts = stats_v2[0].value.u64;
 		}
 	}
 
@@ -745,8 +716,8 @@ int main(int argc, char** argv) {
 		} else if(res == SCAP_EOF) {
 			break;
 		} else if(res != SCAP_SUCCESS) {
-			scap_close(g_h);
 			fprintf(stderr, "%s (%d)\n", scap_getlasterr(g_h), res);
+			scap_close(g_h);
 			return -1;
 		}
 

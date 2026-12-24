@@ -116,27 +116,23 @@ int BPF_PROG(sched_p_fork, struct task_struct *parent, struct task_struct *child
 	auxmap__store_s64_param(auxmap, tgid);
 
 	/* Parameter 6: ptid (type: PT_PID) */
-	/* this is called `ptid` but it is the `pgid`. */
-	int64_t pgid = (int64_t)extract__task_xid_nr(child, PIDTYPE_PGID);
-	auxmap__store_s64_param(auxmap, pgid);
+	pid_t ppid = extract__task_ppid_nr(child);
+	auxmap__store_s64_param(auxmap, (int64_t)ppid);
 
 	/* Parameter 7: cwd (type: PT_CHARBUF) */
 	/// TODO: right now we leave the current working directory empty like in the old probe.
 	auxmap__store_empty_param(auxmap);
 
 	/* Parameter 8: fdlimit (type: PT_UINT64) */
-	unsigned long fdlimit = 0;
-	extract__fdlimit(child, &fdlimit);
+	unsigned long fdlimit = extract__fdlimit(child);
 	auxmap__store_u64_param(auxmap, fdlimit);
 
 	/* Parameter 9: pgft_maj (type: PT_UINT64) */
-	unsigned long pgft_maj = 0;
-	extract__pgft_maj(child, &pgft_maj);
+	unsigned long pgft_maj = extract__pgft_maj(task);
 	auxmap__store_u64_param(auxmap, pgft_maj);
 
 	/* Parameter 10: pgft_min (type: PT_UINT64) */
-	unsigned long pgft_min = 0;
-	extract__pgft_min(child, &pgft_min);
+	unsigned long pgft_min = extract__pgft_min(task);
 	auxmap__store_u64_param(auxmap, pgft_min);
 
 	struct mm_struct *mm = NULL;
@@ -160,12 +156,13 @@ int BPF_PROG(sched_p_fork, struct task_struct *parent, struct task_struct *child
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	bpf_tail_call(ctx, &extra_sched_proc_fork_calls, T1_SCHED_PROC_FORK);
+	auxmap__put(auxmap);
 	return 0;
 }
 
 SEC("tp_btf/sched_process_fork")
 int BPF_PROG(t1_sched_p_fork, struct task_struct *parent, struct task_struct *child) {
-	struct auxiliary_map *auxmap = auxmap__get();
+	struct auxiliary_map *auxmap = auxmap__resume();
 	if(!auxmap) {
 		return 0;
 	}
@@ -215,13 +212,11 @@ int BPF_PROG(t1_sched_p_fork, struct task_struct *parent, struct task_struct *ch
 	auxmap__store_u32_param(auxmap, flags);
 
 	/* Parameter 17: uid (type: PT_UINT32) */
-	uint32_t euid = 0;
-	extract__euid(child, &euid);
+	uint32_t euid = extract__euid(child);
 	auxmap__store_u32_param(auxmap, euid);
 
 	/* Parameter 18: gid (type: PT_UINT32) */
-	uint32_t egid = 0;
-	extract__egid(child, &egid);
+	uint32_t egid = extract__egid(child);
 	auxmap__store_u32_param(auxmap, egid);
 
 	/* Parameter 19: vtid (type: PT_PID) */
@@ -238,12 +233,13 @@ int BPF_PROG(t1_sched_p_fork, struct task_struct *parent, struct task_struct *ch
 	 * for the verifier (limit 1000000 instructions).
 	 */
 	bpf_tail_call(ctx, &extra_sched_proc_fork_calls, T2_SCHED_PROC_FORK);
+	auxmap__put(auxmap);
 	return 0;
 }
 
 SEC("tp_btf/sched_process_fork")
 int BPF_PROG(t2_sched_p_fork, struct task_struct *parent, struct task_struct *child) {
-	struct auxiliary_map *auxmap = auxmap__get();
+	struct auxiliary_map *auxmap = auxmap__resume();
 	if(!auxmap) {
 		return 0;
 	}

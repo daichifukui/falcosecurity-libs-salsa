@@ -17,10 +17,15 @@ limitations under the License.
 #include <stdio.h>
 #include <libscap/scap.h>
 #include <libscap/scap-int.h>
+#include <libscap/scap_print.h>
 #if defined(_WIN32)
 #include <Ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#endif
+
+#ifndef INET6_ADDRSTRLEN
+#define INET6_ADDRSTRLEN 46
 #endif
 
 static void print_ipv4(int starting_index, char *valptr) {
@@ -48,6 +53,33 @@ static void print_port(int starting_index, char *valptr) {
 	uint16_t port;
 	memcpy(&port, valptr + starting_index, sizeof(port));
 	printf("- port: %d\n", port);
+}
+
+static void print_ipv4_addr_param(const int16_t num_param, const char *valptr) {
+	uint8_t ipv4[4];
+	memcpy(ipv4, valptr, sizeof(ipv4));
+	printf("PARAM %" PRIi16 ": %" PRIu8 ".%" PRIu8 ".%" PRIu8 ".%" PRIu8 "\n",
+	       num_param,
+	       ipv4[0],
+	       ipv4[1],
+	       ipv4[2],
+	       ipv4[3]);
+}
+
+static void print_ipv6_addr_param(const int16_t num_param, const char *valptr) {
+	uint32_t ipv6[4];
+	memcpy(ipv6, valptr, sizeof(ipv6));
+	char ipv6_string[INET6_ADDRSTRLEN];
+	if(!inet_ntop(AF_INET6, ipv6, ipv6_string, sizeof(ipv6_string))) {
+		snprintf(ipv6_string, sizeof(ipv6_string), "<INVALID ADDRESS>");
+	}
+	printf("PARAM %" PRIi16 ": %s\n", num_param, ipv6_string);
+}
+
+static void print_port_param(const int16_t num_param, const char *valptr) {
+	uint16_t port;
+	memcpy(&port, valptr, sizeof(port));
+	printf("PARAM %" PRIi16 ": %" PRIu16 "\n", num_param, port);
 }
 
 static void print_parameter(int16_t num_param, scap_evt *ev, uint16_t offset) {
@@ -93,6 +125,18 @@ static void print_parameter(int16_t num_param, scap_evt *ev, uint16_t offset) {
 		break;
 	}
 
+	case PT_PORT:
+		print_port_param(num_param, valptr);
+		break;
+
+	case PT_IPV4ADDR:
+		print_ipv4_addr_param(num_param, valptr);
+		break;
+
+	case PT_IPV6ADDR:
+		print_ipv6_addr_param(num_param, valptr);
+		break;
+
 	case PT_UINT64:
 	case PT_RELTIME:
 	case PT_ABSTIME: {
@@ -114,7 +158,9 @@ static void print_parameter(int16_t num_param, scap_evt *ev, uint16_t offset) {
 	}
 
 	case PT_INT32:
-	case PT_FD: {
+	case PT_FD:
+	case PT_FD32:
+	case PT_PID32: {
 		int32_t val;
 		memcpy(&val, valptr, sizeof(val));
 		printf("PARAM %d: %d\n", num_param, val);
@@ -274,7 +320,7 @@ static void scap_print_params(scap_evt *ev) {
 	printf("-----------------------\n");
 }
 
-void scap_print_event(scap_evt *ev, scap_print_info i) {
+void scap_print_event(scap_evt *ev, scap_print_evt_info i) {
 	switch(i) {
 	case PRINT_HEADER:
 		scap_print_event_header(ev);

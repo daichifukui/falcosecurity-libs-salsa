@@ -18,24 +18,23 @@ limitations under the License.
 #include <cstdio>
 #include <cinttypes>
 #include <iostream>
+#include <fstream>
 #include <chrono>
-#ifndef _WIN32
-#include <getopt.h>
-#endif  // _WIN32
+#include <cxxopts.hpp>
 #include <csignal>
+#include <vector>
 #include <libsinsp/sinsp.h>
 #include <libscap/scap_engines.h>
+#include <libscap/scap_savefile.h>
 #include <functional>
-#include <memory>
 #include "util.h"
 
 #include <iomanip>
 #include <libsinsp/filter/ppm_codes.h>
 #include <libsinsp/state/table_registry.h>
-#include <unordered_set>
-#include <memory>
 #include <thread>
 #include <json/json.h>
+#include <zlib.h>
 
 #ifndef _WIN32
 extern "C" {
@@ -51,6 +50,8 @@ using namespace std;
 #if __linux__
 #include "perftest.h"
 #endif  // __linux__
+
+#include "platform.h"
 
 // Functions used for dumping to stdout
 void raw_dump(sinsp&, sinsp_evt* ev);
@@ -70,11 +71,28 @@ static string table_mode = "";
 static string engine_string;
 static string filter_string = "";
 static string file_path = "";
-static string bpf_path = "";
-static string gvisor_config_path = "/etc/docker/runsc_falco_config.json";
+// Backing storage for the raw_block engine. These must outlive the capture, so
+// the buffer pointer and size are kept here and handed to open_raw_block().
+static std::vector<uint8_t> raw_block_buffer;
+static uint8_t* raw_block_buffer_ptr = nullptr;
+static uint64_t raw_block_buffer_size = 0;
+// How the raw_block engine is fed the capture:
+// - WHOLE_FILE: the entire capture is exposed to the engine at once.
+// - INCREMENTAL_REPLACE (default): fed one chunk at a time; each time next() returns
+//   SCAP_EOF we point the window at the next chunk and rewind the reader with fseek(0),
+//   reusing the buffer rather than growing it.
+// - INCREMENTAL_APPEND: fed one chunk at a time; each time next() returns SCAP_EOF we grow
+//   the visible window to reveal the next chunk. The reader continues from where it left
+//   off, so no rewind is needed.
+// Both incremental modes exercise the ability to keep feeding the inspector after an EOF.
+// raw_block_next_offset is the offset of the next chunk to feed.
+enum class raw_block_feed_mode { WHOLE_FILE, INCREMENTAL_REPLACE, INCREMENTAL_APPEND };
+static raw_block_feed_mode raw_block_mode = raw_block_feed_mode::INCREMENTAL_REPLACE;
+static uint64_t raw_block_next_offset = 0;
 static unsigned long buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM;
 static uint16_t cpus_for_each_buffer = DEFAULT_CPU_FOR_EACH_BUFFER;
 static bool all_cpus = false;
+static bool disable_iterators = false;
 static uint64_t max_events = UINT64_MAX;
 static std::shared_ptr<sinsp_plugin> plugin;
 static std::string open_params;  // for source plugins, its open params
@@ -119,7 +137,8 @@ void print_all_tables(sinsp& inspector) {
 	std::cout << "Available tables (" << tables.size() << "):\n\n";
 	for(const auto& [table_name, table] : tables) {
 		std::cout << "Table: " << table_name << "\n";
-		std::cout << "  Key type: " << table->key_info().name() << std::endl;
+		std::string name = libsinsp::state::type_name(table->key_type());
+		std::cout << "  Key type: " << name << std::endl;
 
 		// Create a temporary owner to call list_fields
 		libsinsp::state::sinsp_table_owner owner;
@@ -314,39 +333,6 @@ static void sigint_handler(int signum) {
 	g_interrupted = true;
 }
 
-static void usage() {
-	string usage = R"(Usage: sinsp-example [options]
-
-Overview: Goal of sinsp-example binary is to test and debug sinsp functionality and print events to STDOUT. All drivers are supported.
-
-Options:
-  -h, --help                                 Print this page.
-  -f <filter>, --filter <filter>             Filter string for events (see https://falco.org/docs/rules/supported-fields/ for supported fields).
-  -j, --json                                 Use JSON as the output format.
-  -a, --all-threads                          Output information about all threads, not just the main one.
-  -b <path>, --bpf <path>                    eBPF probe.
-  -m, --modern_bpf                           Modern eBPF probe.
-  -k, --kmod                                 Kernel module
-  -G <config_path>, --gvisor <config_path>   Gvisor engine
-  -s <path>, --scap_file <path>              Scap file
-  -p <path>, --plugin <path>                 Plugin. Path can follow the pattern "filepath.so|init_cfg|open_params". Must come after the "-s" option when reading events from a file.
-  -d <dim>, --buffer_dim <dim>               Dimension in bytes that every buffer will have.
-  -c <num>, --cpus-for-each-buffer <num>     (modern eBPF probe only) Allocate a ring buffer every <num> CPU(s) (default: 1).
-  -A, --all-cpus                             (modern eBPF probe only) Allocate ring buffers for all available CPUs (default: allocate ring buffers for online CPU(s) only).
-  -o <fields>, --output-fields <fields>      Output fields string (see <filter> for supported display fields) that overwrites default output fields for all events. * at the beginning prints JSON keys with null values, else no null fields are printed.
-  -E, --exclude-users                        Don't create the user/group tables
-  -n, --num-events                           Number of events to be retrieved (no limit by default)
-  -z, --ppm-sc-modifies-state                Select ppm sc codes from filter AST plus enforce sinsp state ppm sc codes via `sinsp_state_sc_set`, requires valid filter expression.
-  -x, --ppm-sc-repair-state                  Select ppm sc codes from filter AST plus enforce sinsp state ppm sc codes via `sinsp_repair_state_sc_set`, requires valid filter expression.
-  -q, --remove-io-sc-state                   Remove ppm sc codes belonging to `io_sc_set` from `sinsp_state_sc_set` sinsp state enforcement, defaults to false and only applies when choosing `-z` option, used for e2e testing of sinsp state.
-  -g, --enable-glogger                       Enable libs g_logger, set to SEV_DEBUG. For a different severity adjust the test binary source and re-compile.
-  -r, --raw                                  raw event ouput
-  -t, --perftest                             Run in performance test mode
-  -T, --tables                               -T or -Tbrief print tables descriptions. -Tlist print table entries, if -n is specified, print only the first n entries.
-)";
-	cout << usage << endl;
-}
-
 static void select_engine(const char* select) {
 	if(!engine_string.empty()) {
 		std::cerr << "While selecting " << select
@@ -356,51 +342,103 @@ static void select_engine(const char* select) {
 	engine_string = select;
 }
 
-#ifndef _WIN32
 // Parse CLI options.
 void parse_CLI_options(sinsp& inspector, int argc, char** argv) {
-	static struct option long_options[] = {
-	        {"help", no_argument, nullptr, 'h'},
-	        {"filter", required_argument, nullptr, 'f'},
-	        {"json", no_argument, nullptr, 'j'},
-	        {"all-threads", no_argument, nullptr, 'a'},
-	        {"bpf", required_argument, nullptr, 'b'},
-	        {"modern_bpf", no_argument, nullptr, 'm'},
-	        {"kmod", no_argument, nullptr, 'k'},
-	        {"scap_file", required_argument, nullptr, 's'},
-	        {"plugin", required_argument, nullptr, 'p'},
-	        {"buffer_dim", required_argument, nullptr, 'd'},
-	        {"cpus-for-each-buffer", required_argument, nullptr, 'c'},
-	        {"all-cpus", no_argument, nullptr, 'A'},
-	        {"output-fields", required_argument, nullptr, 'o'},
-	        {"exclude-users", no_argument, nullptr, 'E'},
-	        {"num-events", required_argument, nullptr, 'n'},
-	        {"ppm-sc-modifies-state", no_argument, nullptr, 'z'},
-	        {"ppm-sc-repair-state", no_argument, nullptr, 'x'},
-	        {"remove-io-sc-state", no_argument, nullptr, 'q'},
-	        {"enable-glogger", no_argument, nullptr, 'g'},
-	        {"raw", no_argument, nullptr, 'r'},
-	        {"gvisor", optional_argument, nullptr, 'G'},
-	        {"perftest", no_argument, nullptr, 't'},
-	        {"tables", optional_argument, nullptr, 'T'},
-	        {nullptr, 0, nullptr, 0}};
+	cxxopts::Options options(
+	        "sinsp-example",
+	        "Goal of sinsp-example binary is to test and debug sinsp functionality and print "
+	        "events to STDOUT. All drivers are supported.");
 
-	bool format_set = false;
-	int op;
-	int long_index = 0;
-	while((op = getopt_long(argc,
-	                        argv,
-	                        "hf:jab:mks:p:d:c:Ao:En:zxqgrtT::G::",
-	                        long_options,
-	                        &long_index)) != -1) {
-		switch(op) {
-		case 'h':
-			usage();
+	// clang-format off
+	options.add_options()
+		("h,help", "Print this page.")
+		("f,filter",
+			"Filter string for events (see "
+			"https://falco.org/docs/rules/supported-fields/ "
+			"for supported fields).",
+			cxxopts::value<std::string>())
+		("j,json", "Use JSON as the output format.")
+		("a,all-threads",
+			"Output information about all threads, not just the main one.")
+		("m,modern_bpf", "Modern eBPF probe.")
+		("k,kmod", "Kernel module.")
+		("s,scap_file",
+			"Scap file",
+			cxxopts::value<std::string>())
+		("R,raw_block",
+			"Raw block engine. Reads the scap file specified by the \"-s\" option "
+			"fully into memory and replays its blocks through the raw_block engine.")
+		("raw_block_mode",
+			"(raw_block engine only) How to feed the capture to the engine: \"whole_file\" "
+			"exposes the whole capture at once; \"incremental_replace\" (default) feeds one "
+			"chunk at a time, replacing the buffer and rewinding the reader after each "
+			"SCAP_EOF; \"incremental_append\" feeds one chunk at a time, growing the buffer "
+			"after each SCAP_EOF.",
+			cxxopts::value<std::string>())
+		("p,plugin",
+			"Plugin. Path can follow the pattern \"filepath.so|init_cfg|open_params\". "
+			"Must come after the \"-s\" option when reading events from a file.",
+			cxxopts::value<std::string>())
+		("d,buffer_dim",
+			"Dimension in bytes that every buffer will have.",
+			cxxopts::value<unsigned long>())
+		("c,cpus-for-each-buffer",
+			"(modern eBPF probe only) Allocate a ring buffer every <num> CPU(s) "
+			"(default: 1).",
+			cxxopts::value<uint16_t>())
+		("A,all-cpus",
+			"(modern eBPF probe only) Allocate ring buffers for all available CPUs "
+			"(default: allocate ring buffers for online CPU(s) only).")
+	("i,disable-iterators",
+		"(modern eBPF probe only) Disable BPF iterator support (default: enable support).")
+		("o,output-fields",
+			"Output fields string (see <filter> for supported display fields) that "
+			"overwrites default output fields for all events. * at the beginning "
+			"prints JSON keys with null values, else no null fields are printed.",
+			cxxopts::value<std::string>())
+		("E,exclude-users", "Don't create the user/group tables.")
+		("n,num-events",
+			"Number of events to be retrieved (no limit by default).",
+			cxxopts::value<uint64_t>())
+		("z,ppm-sc-modifies-state",
+			"Select ppm sc codes from filter AST plus enforce sinsp state ppm sc codes"
+			" via `sinsp_state_sc_set`, requires valid filter expression.")
+		("x,ppm-sc-repair-state",
+			"Select ppm sc codes from filter AST plus enforce sinsp state ppm sc codes "
+			"via `sinsp_repair_state_sc_set`, requires valid filter expression.")
+		("q,remove-io-sc-state",
+			"Remove ppm sc codes belonging to `io_sc_set` from `sinsp_state_sc_set` "
+			"sinsp state enforcement, defaults to false and only applies when choosing "
+			"the `-z` option, used for e2e testing of sinsp state.")
+		("g,enable-glogger",
+			"Enable libs g_logger, set to SEV_DEBUG. For a different severity adjust "
+			"the test binary source and re-compile.")
+		("r,raw", "Raw event output.")
+		("t,perftest", "Run in performance test mode.")
+		("T,tables",
+			"-T or -Tbrief print tables descriptions. -Tlist print table entries, if "
+			"-n is specified, print only the first n entries.",
+			cxxopts::value<std::string>()->implicit_value("brief")
+	);
+	// clang-format on
+
+	add_platform_test_options(options);
+
+	try {
+		auto result = options.parse(argc, argv);
+
+		if(result.count("help")) {
+			std::cout << options.help() << std::endl;
 			exit(EXIT_SUCCESS);
-		case 'f':
-			filter_string = optarg;
-			break;
-		case 'j':
+		}
+
+		bool format_set = false;
+
+		if(result.count("filter")) {
+			filter_string = result["filter"].as<std::string>();
+		}
+
+		if(result.count("json")) {
 			dump = formatted_dump;
 			if(!format_set) {
 				default_output = DEFAULT_OUTPUT_STR;
@@ -409,32 +447,47 @@ void parse_CLI_options(sinsp& inspector, int argc, char** argv) {
 				plugin_output = PLUGIN_DEFAULTS;
 			}
 			inspector.set_buffer_format(sinsp_evt::PF_JSON);
-			break;
-		case 'a':
+		}
+
+		if(result.count("all-threads")) {
 			g_all_threads = true;
-			break;
-		case 'b':
-			select_engine(BPF_ENGINE);
-			bpf_path = optarg;
-			break;
-		case 'G':
-			engine_string = GVISOR_ENGINE;
-			if(optarg != nullptr) {
-				gvisor_config_path = optarg;
-			}
-			break;
-		case 'm':
+		}
+
+		if(result.count("modern_bpf")) {
 			select_engine(MODERN_BPF_ENGINE);
-			break;
-		case 'k':
+		}
+
+		if(result.count("kmod")) {
 			select_engine(KMOD_ENGINE);
-			break;
-		case 's':
-			select_engine(SAVEFILE_ENGINE);
-			file_path = optarg;
-			break;
-		case 'p': {
-			std::string pluginpath = optarg;
+		}
+
+		if(result.count("scap_file")) {
+			file_path = result["scap_file"].as<std::string>();
+			// -R reads the same scap file through the raw_block engine instead of savefile.
+			select_engine(result.count("raw_block") ? RAW_BLOCK_ENGINE : SAVEFILE_ENGINE);
+		} else if(result.count("raw_block")) {
+			std::cerr << "The --raw_block option requires a scap file (-s)." << std::endl;
+			exit(EXIT_FAILURE);
+		}
+
+		if(result.count("raw_block_mode")) {
+			const auto mode = result["raw_block_mode"].as<std::string>();
+			if(mode == "whole_file") {
+				raw_block_mode = raw_block_feed_mode::WHOLE_FILE;
+			} else if(mode == "incremental_replace") {
+				raw_block_mode = raw_block_feed_mode::INCREMENTAL_REPLACE;
+			} else if(mode == "incremental_append") {
+				raw_block_mode = raw_block_feed_mode::INCREMENTAL_APPEND;
+			} else {
+				std::cerr << "Invalid raw_block_mode: " << mode
+				          << ". Use 'whole_file', 'incremental_replace', or 'incremental_append'."
+				          << std::endl;
+				exit(EXIT_FAILURE);
+			}
+		}
+
+		if(result.count("plugin")) {
+			std::string pluginpath = result["plugin"].as<std::string>();
 			size_t cpos = pluginpath.find('|');
 			std::string init_config;
 			// Extract init config from string if present
@@ -461,69 +514,81 @@ void parse_CLI_options(sinsp& inspector, int argc, char** argv) {
 			if(plugin->caps() & CAP_EXTRACTION) {
 				filter_list->add_filter_check(sinsp_plugin::new_filtercheck(plugin));
 			}
-			break;
 		}
-		case 'd':
-			buffer_bytes_dim = strtoul(optarg, nullptr, 10);
-			break;
-		case 'c': {
-			const auto value = strtoul(optarg, nullptr, 10);
-			if(value > UINT16_MAX) {
-				std::cerr << "The number of CPUs for each ring buffer cannot be greater than "
-				          << UINT16_MAX << std::endl;
-				exit(EXIT_FAILURE);
-			}
-			cpus_for_each_buffer = static_cast<uint16_t>(value);
-			break;
+
+		if(result.count("buffer_dim")) {
+			buffer_bytes_dim = result["buffer_dim"].as<unsigned long>();
 		}
-		case 'A':
+
+		if(result.count("cpus-for-each-buffer")) {
+			const auto value = result["cpus-for-each-buffer"].as<uint16_t>();
+			cpus_for_each_buffer = value;
+		}
+
+		if(result.count("all-cpus")) {
 			all_cpus = true;
-			break;
-		case 'o':
-			default_output = optarg;
-			process_output = optarg;
-			net_output = optarg;
-			plugin_output = optarg;
+		}
+
+		if(result.count("disable-iterators")) {
+			disable_iterators = true;
+		}
+
+		if(result.count("output-fields")) {
+			auto output_fields = result["output-fields"].as<std::string>();
+			default_output = output_fields;
+			process_output = output_fields;
+			net_output = output_fields;
+			plugin_output = output_fields;
 			format_set = true;
-			break;
-		case 'E':
+		}
+
+		if(result.count("exclude-users")) {
 			inspector.set_import_users(false);
-			break;
-		case 'n':
-			max_events = std::atol(optarg);
-			break;
-		case 'z':
+		}
+
+		if(result.count("num-events")) {
+			max_events = result["num-events"].as<uint64_t>();
+		}
+
+		if(result.count("ppm-sc-modifies-state")) {
 			ppm_sc_modifies_state = true;
-			break;
-		case 'x':
+		}
+
+		if(result.count("ppm-sc-repair-state")) {
 			ppm_sc_repair_state = true;
-			break;
-		case 'q':
+		}
+
+		if(result.count("remove-io-sc-state")) {
 			ppm_sc_state_remove_io_sc = true;
-			break;
-		case 'g':
+		}
+
+		if(result.count("enable-glogger")) {
 			enable_glogger = true;
-			break;
-		case 'r':
+		}
+
+		if(result.count("raw")) {
 			dump = raw_dump;
-			break;
-		case 't':
+		}
+
+		if(result.count("perftest")) {
 			perftest = true;
-			break;
-		case 'T':
-			table_mode = optarg ? optarg : "brief";
+		}
+
+		if(result.count("tables")) {
+			table_mode = result["tables"].as<std::string>();
 			if(table_mode != "brief" && table_mode != "list") {
 				std::cerr << "Invalid table mode: " << table_mode << ". Use 'brief' or 'list'."
 				          << std::endl;
 				exit(EXIT_FAILURE);
 			}
-			break;
-		default:
-			break;
 		}
+
+		parse_platform_test_options(result);
+	} catch(const cxxopts::exceptions::exception& e) {
+		std::cerr << "Error parsing options: " << e.what() << std::endl;
+		exit(EXIT_FAILURE);
 	}
 }
-#endif  // _WIN32
 
 libsinsp::events::set<ppm_sc_code> extract_filter_sc_codes(sinsp& inspector) {
 	auto ast = inspector.get_filter_ast();
@@ -532,6 +597,152 @@ libsinsp::events::set<ppm_sc_code> extract_filter_sc_codes(sinsp& inspector) {
 	}
 
 	return {};
+}
+
+// Load a scap file fully into `raw_block_buffer` so it can be replayed through the
+// raw_block engine. The engine consumes raw (uncompressed) scap blocks, so gzip-compressed
+// scap files are transparently inflated here.
+static void load_raw_block_file(const std::string& path) {
+	std::ifstream file(path, std::ios::binary | std::ios::ate);
+	if(!file) {
+		std::cerr << "Unable to open file: " << path << std::endl;
+		exit(EXIT_FAILURE);
+	}
+	const std::streamsize size = file.tellg();
+	if(size < 0) {
+		std::cerr << "Unable to determine file size: " << path << std::endl;
+		exit(EXIT_FAILURE);
+	}
+	file.seekg(0, std::ios::beg);
+	std::vector<uint8_t> file_data(static_cast<size_t>(size));
+	if(size > 0 && !file.read(reinterpret_cast<char*>(file_data.data()), size)) {
+		std::cerr << "Unable to read file: " << path << std::endl;
+		exit(EXIT_FAILURE);
+	}
+
+	// The gzip magic number is 0x1f8b.
+	const bool is_gzip = file_data.size() >= 2 && file_data[0] == 0x1f && file_data[1] == 0x8b;
+	if(!is_gzip) {
+		raw_block_buffer = std::move(file_data);
+		return;
+	}
+
+	z_stream strm{};
+	// 16 + MAX_WBITS selects gzip decoding.
+	if(inflateInit2(&strm, 16 + MAX_WBITS) != Z_OK) {
+		std::cerr << "Unable to initialize zlib for: " << path << std::endl;
+		exit(EXIT_FAILURE);
+	}
+	strm.next_in = file_data.data();
+	strm.avail_in = static_cast<uInt>(file_data.size());
+
+	raw_block_buffer.clear();
+	std::vector<uint8_t> chunk(1 << 16);
+	int ret = Z_OK;
+	do {
+		strm.next_out = chunk.data();
+		strm.avail_out = static_cast<uInt>(chunk.size());
+		ret = inflate(&strm, Z_NO_FLUSH);
+		if(ret != Z_OK && ret != Z_STREAM_END) {
+			inflateEnd(&strm);
+			std::cerr << "Unable to decompress file: " << path << std::endl;
+			exit(EXIT_FAILURE);
+		}
+		raw_block_buffer.insert(raw_block_buffer.end(),
+		                        chunk.data(),
+		                        chunk.data() + (chunk.size() - strm.avail_out));
+	} while(ret != Z_STREAM_END);
+	inflateEnd(&strm);
+}
+
+static bool is_event_block_type(uint32_t block_type) {
+	switch(block_type) {
+	case EV_BLOCK_TYPE:
+	case EV_BLOCK_TYPE_INT:
+	case EV_BLOCK_TYPE_V2:
+	case EV_BLOCK_TYPE_V2_LARGE:
+	case EVF_BLOCK_TYPE:
+	case EVF_BLOCK_TYPE_V2:
+	case EVF_BLOCK_TYPE_V2_LARGE:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// Walk the pcapng block sequence and return the offset of the first event block, i.e. the
+// end of the section header + metadata blocks. This is where we split the file so the
+// raw_block engine can be opened with the header blocks and fed the events separately.
+static size_t find_first_event_block_offset(const std::vector<uint8_t>& data) {
+	size_t offset = 0;
+	while(offset + sizeof(block_header) <= data.size()) {
+		block_header bh;
+		memcpy(&bh, data.data() + offset, sizeof(bh));
+		if(is_event_block_type(bh.block_type)) {
+			return offset;
+		}
+		if(bh.block_total_length < sizeof(block_header) + sizeof(uint32_t)) {
+			std::cerr << "Corrupt block with length " << bh.block_total_length << " at offset "
+			          << offset << std::endl;
+			exit(EXIT_FAILURE);
+		}
+		offset += bh.block_total_length;
+	}
+	// No event block found; the whole file is header/metadata.
+	return data.size();
+}
+
+// Feed the next chunk of blocks to the raw_block engine, in either incremental mode. The
+// whole file already lives in raw_block_buffer; a chunk is exposed by pointing the (ptr,
+// size) window at it:
+// - INCREMENTAL_REPLACE: point the window at the chunk and rewind the reader with fseek(0),
+//   so from the engine's point of view the buffer is replaced with a fresh block sequence.
+// - INCREMENTAL_APPEND: grow the window to include the chunk, leaving the reader offset
+//   where it was so it continues into the newly revealed bytes.
+//
+// Event blocks are fed one at a time (to exercise feeding after each SCAP_EOF). A run of
+// non-event blocks is fed as a single chunk: in a concatenated scap file the next capture's
+// section header + metadata blocks must reach the engine's read_init together, since it
+// parses the section header and all following metadata in one pass. Returns false once the
+// whole file has been fed.
+static bool raw_block_feed_next_chunk(sinsp& inspector) {
+	const size_t start = raw_block_next_offset;
+	if(start + sizeof(block_header) > raw_block_buffer.size()) {
+		return false;
+	}
+
+	block_header bh;
+	memcpy(&bh, raw_block_buffer.data() + start, sizeof(bh));
+	size_t offset = start;
+	if(is_event_block_type(bh.block_type)) {
+		offset += bh.block_total_length;
+	} else {
+		// Feed the whole run of header/metadata blocks up to the next event block.
+		while(offset + sizeof(block_header) <= raw_block_buffer.size()) {
+			memcpy(&bh, raw_block_buffer.data() + offset, sizeof(bh));
+			if(is_event_block_type(bh.block_type)) {
+				break;
+			}
+			offset += bh.block_total_length;
+		}
+	}
+	if(offset > raw_block_buffer.size()) {
+		// Truncated trailing block; feed whatever is left and let the engine report it.
+		offset = raw_block_buffer.size();
+	}
+
+	if(raw_block_mode == raw_block_feed_mode::INCREMENTAL_APPEND) {
+		// Grow the window to reveal the chunk; the reader continues where it left off.
+		raw_block_buffer_ptr = raw_block_buffer.data();
+		raw_block_buffer_size = static_cast<uint64_t>(offset);
+	} else {
+		// Replace the window with the chunk and rewind the reader to its start.
+		raw_block_buffer_ptr = raw_block_buffer.data() + start;
+		raw_block_buffer_size = static_cast<uint64_t>(offset - start);
+		inspector.fseek(0);
+	}
+	raw_block_next_offset = offset;
+	return true;
 }
 
 void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_codes) {
@@ -548,8 +759,7 @@ void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_
 		ppm_sc = libsinsp::events::sinsp_repair_state_sc_set(events_sc_codes);
 		if(!ppm_sc.empty()) {
 			auto events_sc_names = libsinsp::events::sc_set_to_sc_names(ppm_sc);
-			printf("-- Activated (%" PRIu64
-			       ") ppm sc names in kernel using `sinsp_repair_state_sc_set` "
+			printf("-- Activated (%zu) ppm sc names in kernel using `sinsp_repair_state_sc_set` "
 			       "enforcement: %s\n",
 			       events_sc_names.size(),
 			       concat_set_in_order(events_sc_names).c_str());
@@ -566,8 +776,7 @@ void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_
 		ppm_sc = ppm_sc.merge(events_sc_codes);
 		if(!ppm_sc.empty()) {
 			auto events_sc_names = libsinsp::events::sc_set_to_sc_names(ppm_sc);
-			printf("-- Activated (%" PRIu64
-			       ") ppm sc names in kernel using `sinsp_state_sc_set` "
+			printf("-- Activated (%zu) ppm sc names in kernel using `sinsp_state_sc_set` "
 			       "enforcement: %s\n",
 			       events_sc_names.size(),
 			       concat_set_in_order(events_sc_names).c_str());
@@ -579,18 +788,6 @@ void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_
 #ifdef HAS_ENGINE_KMOD
 	else if(!engine_string.compare(KMOD_ENGINE)) {
 		inspector.open_kmod(buffer_bytes_dim, ppm_sc);
-	}
-#endif
-#ifdef HAS_ENGINE_BPF
-	else if(!engine_string.compare(BPF_ENGINE)) {
-		if(bpf_path.empty()) {
-			std::cerr << "You must specify the path to the bpf probe if you use the 'bpf' engine"
-			          << std::endl;
-			exit(EXIT_FAILURE);
-		} else {
-			std::cerr << bpf_path << std::endl;
-		}
-		inspector.open_bpf(bpf_path.c_str(), buffer_bytes_dim, ppm_sc);
 	}
 #endif
 #ifdef HAS_ENGINE_SAVEFILE
@@ -605,7 +802,38 @@ void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_
 #endif
 #ifdef HAS_ENGINE_MODERN_BPF
 	else if(!engine_string.compare(MODERN_BPF_ENGINE)) {
-		inspector.open_modern_bpf(buffer_bytes_dim, cpus_for_each_buffer, !all_cpus, ppm_sc);
+		inspector.open_modern_bpf(buffer_bytes_dim,
+		                          cpus_for_each_buffer,
+		                          !all_cpus,
+		                          ppm_sc,
+		                          disable_iterators);
+	}
+#endif
+#ifdef HAS_ENGINE_RAW_BLOCK
+	else if(!engine_string.compare(RAW_BLOCK_ENGINE)) {
+		if(file_path.empty()) {
+			std::cerr << "You must specify the path to the file if you use the 'raw_block' engine"
+			          << std::endl;
+			exit(EXIT_FAILURE);
+		}
+		load_raw_block_file(file_path);
+		raw_block_buffer_ptr = raw_block_buffer.data();
+
+		if(raw_block_mode == raw_block_feed_mode::WHOLE_FILE) {
+			// Whole-file mode: the entire capture is visible at once, like the savefile engine.
+			raw_block_buffer_size = static_cast<uint64_t>(raw_block_buffer.size());
+			inspector.open_raw_block(&raw_block_buffer_ptr, &raw_block_buffer_size);
+		} else {
+			// Incremental modes: open the engine with only the section header + metadata blocks
+			// in the buffer. The event blocks are then fed one at a time from the capture loop,
+			// which keeps feeding the inspector after each SCAP_EOF (see
+			// raw_block_feed_next_chunk).
+			const size_t events_offset = find_first_event_block_offset(raw_block_buffer);
+			raw_block_buffer_size = static_cast<uint64_t>(events_offset);
+			inspector.open_raw_block(&raw_block_buffer_ptr, &raw_block_buffer_size);
+			// Feeding continues with the blocks right after the metadata.
+			raw_block_next_offset = static_cast<uint64_t>(events_offset);
+		}
 	}
 #endif
 #ifdef HAS_ENGINE_SOURCE_PLUGIN
@@ -614,11 +842,6 @@ void open_engine(sinsp& inspector, libsinsp::events::set<ppm_sc_code> events_sc_
 		                      "",
 		                      plugin->id() == 0 ? sinsp_plugin_platform::SINSP_PLATFORM_FULL
 		                                        : sinsp_plugin_platform::SINSP_PLATFORM_HOSTINFO);
-	}
-#endif
-#ifdef HAS_ENGINE_GVISOR
-	else if(!engine_string.compare(GVISOR_ENGINE)) {
-		inspector.open_gvisor(gvisor_config_path, "", false, -1);
 	}
 #endif
 	else {
@@ -715,7 +938,6 @@ int main(int argc, char** argv) {
 	filter_list.reset(new sinsp_filter_check_list());
 	filter_factory.reset(new sinsp_filter_factory(&inspector, *filter_list.get()));
 
-#ifndef _WIN32
 	parse_CLI_options(inspector, argc, argv);
 	if(engine_string.empty()) {
 		// Default for backward compat
@@ -730,6 +952,7 @@ int main(int argc, char** argv) {
 	}
 #endif  // __linux__
 
+#ifndef _WIN32
 	signal(SIGPIPE, sigint_handler);
 #endif  // _WIN32
 
@@ -755,7 +978,7 @@ int main(int argc, char** argv) {
 	auto events_sc_codes = extract_filter_sc_codes(inspector);
 	if(!events_sc_codes.empty()) {
 		auto events_sc_names = libsinsp::events::sc_set_to_sc_names(events_sc_codes);
-		printf("-- Filter AST (%" PRIu64 ") ppm sc names: %s\n",
+		printf("-- Filter AST (%zu) ppm sc names: %s\n",
 		       events_sc_codes.size(),
 		       concat_set_in_order(events_sc_names).c_str());
 	}
@@ -776,6 +999,12 @@ int main(int argc, char** argv) {
 	}
 
 	open_engine(inspector, events_sc_codes);
+
+#ifdef __linux__
+	if(should_run_linux_platform_fetch_api_tests()) {
+		return run_linux_platform_fetch_api_tests(inspector);
+	}
+#endif  // __linux__
 
 	if(table_mode == "brief") {
 		print_all_tables(inspector);
@@ -930,6 +1159,14 @@ sinsp_evt* get_event(sinsp& inspector, std::function<void(const std::string&)> h
 		return ev;
 	}
 	if(res == SCAP_EOF) {
+		// In a raw_block incremental mode (the default is incremental_replace), SCAP_EOF means
+		// the current buffer has been consumed. Feed the next chunk and keep going; only stop
+		// once the whole file has been fed. This verifies we can keep feeding after a SCAP_EOF.
+		if(raw_block_mode != raw_block_feed_mode::WHOLE_FILE &&
+		   inspector.check_current_engine(RAW_BLOCK_ENGINE) &&
+		   raw_block_feed_next_chunk(inspector)) {
+			return nullptr;
+		}
 		std::cout << "-- EOF" << std::endl;
 		g_interrupted = true;
 		return nullptr;

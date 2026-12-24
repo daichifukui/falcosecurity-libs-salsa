@@ -20,6 +20,7 @@ limitations under the License.
 
 #define DEFAULT_EXPIRED_CHILDREN_THRESHOLD 10
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <set>
@@ -35,20 +36,16 @@ limitations under the License.
 #include <libsinsp/timestamper.h>
 
 class sinsp_observer;
-class sinsp_usergroup_manager;
 
 ///////////////////////////////////////////////////////////////////////////////
 // This class manages the thread table
 ///////////////////////////////////////////////////////////////////////////////
-class SINSP_PUBLIC sinsp_thread_manager : public libsinsp::state::built_in_table<int64_t>,
+class SINSP_PUBLIC sinsp_thread_manager : public libsinsp::state::extensible_table<int64_t>,
                                           public libsinsp::state::sinsp_table_owner {
 public:
 	sinsp_thread_manager(
-	        const sinsp_mode& sinsp_mode,
 	        const sinsp_threadinfo_factory& threadinfo_factory,
 	        sinsp_observer* const& observer,
-	        const std::shared_ptr<const sinsp_plugin>& input_plugin,
-	        const bool& large_envs_enabled,
 	        const timestamper& timestamper,
 	        const int64_t& sinsp_pid,
 	        const uint64_t& threads_purging_scan_time_ns,
@@ -56,21 +53,48 @@ public:
 	        const std::shared_ptr<sinsp_stats_v2>& sinsp_stats_v2,
 	        scap_platform* const& scap_platform,
 	        scap_t* const& scap_handle,
-	        const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>&
-	                thread_manager_dyn_fields,
-	        const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>& fdtable_dyn_fields,
-	        const std::shared_ptr<sinsp_usergroup_manager>& usergroup_manager);
+	        const std::shared_ptr<libsinsp::state::dynamic_field_infos>& thread_manager_dyn_fields,
+	        const std::shared_ptr<libsinsp::state::dynamic_field_infos>& fdtable_dyn_fields);
 	void clear();
 
 	const threadinfo_map_t::ptr_t& add_thread(std::unique_ptr<sinsp_threadinfo> threadinfo,
-	                                          bool from_scap_proctable);
+	                                          bool must_create_thread_dependencies);
 
 	sinsp_threadinfo* find_new_reaper(sinsp_threadinfo*);
 	void remove_thread(int64_t tid);
+
+	/*!
+	  \brief Record a TID that was removed due to a procexit event.
+	  This is used to prevent the caller's clone exit handler from
+	  re-adding a child that has already exited.
+
+	  \param tid the thread ID being removed.
+	  \param ptid the parent thread ID of the removed thread.
+	  \param ts the event timestamp of the removal.
+	*/
+	void record_recently_exited(int64_t tid, int64_t ptid, uint64_t ts);
+
+	/*!
+	  \brief Check if a TID was recently removed due to a procexit event.
+	  Uses a composite (ptid, tid) key to avoid false positives from TID
+	  recycling. Only matches entries recorded within the last 2 seconds.
+
+	  \param tid the thread ID to check.
+	  \param ptid the expected parent thread ID of the child.
+	  \param ts the current event timestamp.
+	*/
+	bool has_recently_exited(int64_t tid, int64_t ptid, uint64_t ts) const;
+
 	// Returns true if the table is actually scanned
 	// NOTE: this is implemented in sinsp.cpp so we can inline it from there
 	inline bool remove_inactive_threads();
 	void fix_sockets_coming_from_proc(bool resolve_hostname_and_port);
+
+	// Shares content-identical fd entries between the tables built by the
+	// initial /proc scan (fork-inherited fds appear once per process there);
+	// copy-on-write covers any later divergence. Only meaningful right after
+	// the initial scan.
+	void deduplicate_fd_tables();
 
 	void reset_child_dependencies();
 	void create_thread_dependencies_after_proc_scan();
@@ -194,7 +218,7 @@ public:
 		}
 		entry.release();
 		tinfo->m_tid = key;
-		return add_thread(std::unique_ptr<sinsp_threadinfo>(tinfo), false);
+		return add_thread(std::unique_ptr<sinsp_threadinfo>(tinfo), true);
 	}
 
 	bool erase_entry(const int64_t& key) override {
@@ -207,15 +231,6 @@ public:
 			return true;
 		}
 		return false;
-	}
-
-	const libsinsp::state::dynamic_struct::field_accessor<std::string>* get_field_accessor(
-	        const std::string& field) const {
-		if(auto it = m_foreign_fields_accessors.find(field);
-		   it != m_foreign_fields_accessors.end()) {
-			return &it->second;
-		}
-		return nullptr;
 	}
 
 	inline sinsp_table<std::string>* get_table(std::string table) {
@@ -277,28 +292,9 @@ private:
 	void free_dump_fdinfos(std::vector<scap_fdinfo*>* fdinfos_to_free);
 	void remove_main_thread_fdtable(sinsp_threadinfo* main_thread) const;
 
-	bool is_syscall_plugin_enabled() const {
-		return m_sinsp_mode.is_plugin() && m_input_plugin->id() == 0;
-	}
-
-	bool is_large_envs_enabled() const {
-		return (m_sinsp_mode.is_live() || is_syscall_plugin_enabled()) && m_large_envs_enabled;
-	}
-
-	bool must_notify_thread_user_update() const {
-		return m_sinsp_mode.is_live() || is_syscall_plugin_enabled();
-	}
-
-	bool must_notify_thread_group_update() const {
-		return m_sinsp_mode.is_live() || is_syscall_plugin_enabled();
-	}
-
 	// The following fields are externally provided and access to them is expected to be read-only.
-	const sinsp_mode& m_sinsp_mode;
 	const sinsp_threadinfo_factory& m_threadinfo_factory;
 	sinsp_observer* const& m_observer;
-	const std::shared_ptr<const sinsp_plugin>& m_input_plugin;
-	const bool& m_large_envs_enabled;
 	const timestamper& m_timestamper;
 	const int64_t& m_sinsp_pid;
 	const uint64_t& m_threads_purging_scan_time_ns;
@@ -309,7 +305,7 @@ private:
 	std::shared_ptr<sinsp_stats_v2> m_sinsp_stats_v2;
 	scap_platform* const& m_scap_platform;
 	scap_t* const& m_scap_handle;
-	const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos> m_fdtable_dyn_fields;
+	const std::shared_ptr<libsinsp::state::dynamic_field_infos> m_fdtable_dyn_fields;
 
 	/* the key is the pid of the group, and the value is a shared pointer to the thread_group_info
 	 */
@@ -335,13 +331,27 @@ private:
 	const std::shared_ptr<thread_group_info>
 	        m_nullptr_tginfo_ret;  // needed for returning a reference
 
-	std::shared_ptr<sinsp_usergroup_manager> m_usergroup_manager;
-
 	// State table API field accessors to foreign keys written by plugins.
-	std::map<std::string, libsinsp::state::dynamic_struct::field_accessor<std::string>>
+	std::map<std::string, libsinsp::state::accessor::typed_ptr<std::string>>
 	        m_foreign_fields_accessors;
 	// State tables exposed by plugins
 	std::map<std::string, sinsp_table<std::string>> m_foreign_tables;
+
+	// Ring buffer of recently-exited TIDs (from procexit events).
+	// Used to prevent the caller's clone exit handler from re-adding
+	// children that have already exited. Each entry stores a composite
+	// key of (ptid, tid) packed into a uint64_t (upper 32 bits = ptid,
+	// lower 32 bits = tid) alongside a timestamp for stale-entry
+	// detection. The composite key avoids false positives from TID
+	// recycling — both parent and child TIDs would need to be recycled
+	// simultaneously for a collision to occur.
+	struct recently_exited_entry {
+		uint64_t key = 0;  // ((uint32_t)ptid << 32) | (uint32_t)tid
+		uint64_t ts = 0;
+	};
+	static constexpr size_t RECENTLY_EXITED_RING_SIZE = 8192;
+	std::array<recently_exited_entry, RECENTLY_EXITED_RING_SIZE> m_recently_exited_tids{};
+	size_t m_recently_exited_write_idx = 0;
 
 	// Tables and fields names.
 	constexpr static auto s_thread_table_name = "threads";

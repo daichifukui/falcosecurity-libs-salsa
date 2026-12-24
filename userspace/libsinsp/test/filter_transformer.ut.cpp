@@ -21,6 +21,8 @@ limitations under the License.
 #include <set>
 #include <libsinsp/utils.h>
 #include <libsinsp/sinsp_filter_transformers.h>
+#include <libsinsp/sinsp_filtercheck_multivalue_transformer.h>
+#include <libsinsp/sinsp_filtercheck_rawstring.h>
 #include <sinsp_with_test_input.h>
 
 static std::set<ppm_param_type> all_param_types() {
@@ -405,4 +407,507 @@ TEST_F(sinsp_with_test_input, len_transformer) {
 	                           (uint32_t)0);
 
 	EXPECT_TRUE(eval_filter(evt, "len(evt.arg.data) == 6"));
+}
+
+TEST_F(sinsp_with_test_input, multivalue_transformer_join) {
+	add_default_init_thread();
+	open_inspector();
+
+	sinsp_evt* evt;
+
+	int64_t dirfd = 3;
+	const char* file_to_run = "/tmp/file_to_run";
+
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_OPEN_X,
+	                           6,
+	                           dirfd,
+	                           file_to_run,
+	                           0,
+	                           0,
+	                           0,
+	                           (uint64_t)0);
+
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        "join(fd.name, (fd.name,fd.directory)) = /tmp/file_to_run/tmp/file_to_run/tmp"));
+	EXPECT_TRUE(eval_filter(evt, "join(\"-\", (fd.name,fd.directory)) = /tmp/file_to_run-/tmp"));
+	EXPECT_TRUE(eval_filter(evt, "join(\"-\", (\"aaa\",\"bbb\")) = aaa-bbb"));
+	EXPECT_TRUE(eval_filter(evt, "join(\"->\", (\"aaa\",\"bbb\")) = aaa->bbb"));
+	EXPECT_TRUE(eval_filter(evt, "join(\"->\", (\"aaa\")) = aaa"));
+	EXPECT_TRUE(eval_filter(evt, "join(\"->\", (fd.name, \"aaa\")) = /tmp/file_to_run->aaa"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        "join(\"->\", (fd.name, \"aaa\", fd.directory)) = /tmp/file_to_run->aaa->/tmp"));
+	EXPECT_TRUE(
+	        eval_filter(evt, "join(\"->\", (toupper(fd.name), \"aaa\")) = /TMP/FILE_TO_RUN->aaa"));
+	EXPECT_TRUE(
+	        eval_filter(evt, "join(\"->\", ( \"aaa\", toupper(fd.name))) = aaa->/TMP/FILE_TO_RUN"));
+	EXPECT_TRUE(eval_filter(evt,
+	                        "join(\"-\", (fd.directory, join(\"->\", ( \"aaa\", "
+	                        "toupper(fd.name))))) = /tmp-aaa->/TMP/FILE_TO_RUN"));
+	EXPECT_TRUE(eval_filter(evt, "join(\",\", (\"aaa\",\"bbb\")) = \"aaa,bbb\""));
+	EXPECT_FALSE(eval_filter(evt, "join(\",\", (\"aaa\",\"bbb\")) = \"aaa-bbb\""));
+	EXPECT_TRUE(eval_filter(evt, "join(\",\", (evt.num, evt.num)) = \"1,1\""));
+	EXPECT_TRUE(eval_filter(evt, "join(\",\", ()) = \"\""));
+	EXPECT_FALSE(eval_filter(evt, "join(\",\", ()) = \",\""));
+
+	// Validation error tests
+	// join() requires exactly 2 arguments
+	EXPECT_THROW(eval_filter(evt, "join() = foo"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, "join(\"-\") = foo"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, "join(\"-\", \"a\", \"b\") = foo"), sinsp_exception);
+	// join() first argument (separator) must not be a list
+	EXPECT_THROW(eval_filter(evt, "join(fd.types, (\"a\", \"b\")) = foo"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, "join((\"a\", \"b\"), (\"a\", \"b\")) = foo"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, "join((\"a\", \"b\"), \"a\") = foo"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, "join(\"a\", \"b\") = foo"), sinsp_exception);
+}
+
+TEST_F(sinsp_with_test_input, multivalue_transformer_concat) {
+	add_default_init_thread();
+	open_inspector();
+
+	sinsp_evt* evt;
+
+	int64_t dirfd = 3;
+	const char* file_to_run = "/tmp/file_to_run";
+
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_OPEN_X,
+	                           6,
+	                           dirfd,
+	                           file_to_run,
+	                           0,
+	                           0,
+	                           0,
+	                           (uint64_t)0);
+
+	EXPECT_TRUE(eval_filter(evt, "concat(fd.name, fd.directory) = /tmp/file_to_run/tmp"));
+	EXPECT_TRUE(eval_filter(evt, "concat(\"aaa\", \"bbb\") = aaabbb"));
+	EXPECT_TRUE(eval_filter(evt, "concat(\"aaa\", \"bbb\", \"ccc\") = aaabbbccc"));
+	EXPECT_TRUE(eval_filter(evt, "concat(fd.name, \"aaa\") = /tmp/file_to_runaaa"));
+	EXPECT_TRUE(
+	        eval_filter(evt, "concat(fd.name, \"aaa\", fd.directory) = /tmp/file_to_runaaa/tmp"));
+	EXPECT_TRUE(eval_filter(evt, "concat(toupper(fd.name), \"aaa\") = /TMP/FILE_TO_RUNaaa"));
+	EXPECT_TRUE(eval_filter(evt, "concat(\"aaa\", toupper(fd.name)) = aaa/TMP/FILE_TO_RUN"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        "concat(fd.directory, concat(\"aaa\", toupper(fd.name))) = /tmpaaa/TMP/FILE_TO_RUN"));
+	EXPECT_TRUE(eval_filter(evt, "concat(\"aaa\", \"bbb\") = \"aaabbb\""));
+	EXPECT_FALSE(eval_filter(evt, "concat(\"aaa\", \"bbb\") = \"aaa-bbb\""));
+
+	// Validation error tests
+	// concat() requires at least 2 arguments
+	EXPECT_THROW(eval_filter(evt, "concat() = foo"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, "concat(\"aaa\") = foo"), sinsp_exception);
+	// concat() arguments must be strings (not lists)
+	EXPECT_THROW(eval_filter(evt, "concat(fd.types, \"a\") = foo"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, "concat((\"a\", \"b\"), \"a\") = foo"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, "concat(\"a\", (\"a\", \"b\")) = foo"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, "concat((\"a\", \"b\"), (\"a\", \"b\")) = foo"), sinsp_exception);
+}
+
+TEST_F(sinsp_with_test_input, multivalue_transformer_with_outer_transformer) {
+	add_default_init_thread();
+	open_inspector();
+
+	sinsp_evt* evt;
+
+	int64_t dirfd = 3;
+	const char* file_to_run = "/tmp/file_to_run";
+
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_OPEN_X,
+	                           6,
+	                           dirfd,
+	                           file_to_run,
+	                           0,
+	                           0,
+	                           0,
+	                           (uint64_t)0);
+
+	// Apply toupper to join result
+	EXPECT_TRUE(
+	        eval_filter(evt,
+	                    "toupper(join(\"-\", (fd.name, fd.directory))) = /TMP/FILE_TO_RUN-/TMP"));
+	EXPECT_TRUE(eval_filter(evt, "toupper(join(\"-\", (\"aaa\", \"bbb\"))) = AAA-BBB"));
+
+	// Apply tolower to join result
+	EXPECT_TRUE(
+	        eval_filter(evt,
+	                    "tolower(join(\"-\", (fd.name, fd.directory))) = /tmp/file_to_run-/tmp"));
+	EXPECT_TRUE(eval_filter(evt, "tolower(join(\"-\", (\"AAA\", \"BBB\"))) = aaa-bbb"));
+
+	// Apply len to join result
+	// fd.name = /tmp/file_to_run (16 chars), fd.directory = /tmp (4 chars), separator = - (1 char)
+	// Total = 16 + 1 + 4 = 21
+	EXPECT_TRUE(eval_filter(evt, "len(join(\"-\", (fd.name, fd.directory))) = 21"));
+	EXPECT_TRUE(eval_filter(evt, "len(join(\"-\", (\"aaa\", \"bbb\"))) = 7"));
+
+	// Apply b64 to join result
+	// "aaa-bbb" in base64 is "YWFhLWJiYg=="
+	EXPECT_TRUE(eval_filter(evt, "join(\"-\", (\"aaa\", \"bbb\")) = \"aaa-bbb\""));
+	EXPECT_TRUE(eval_filter(evt, "b64(join(\"W\", (\"YWFhL\", \"JiYg\"))) = \"aaa-bbb\""));
+
+	// Chain multiple transformers on join result
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        "toupper(tolower(join(\"-\", (fd.name, fd.directory)))) = /TMP/FILE_TO_RUN-/TMP"));
+
+	//// Combine with comparison operators
+	EXPECT_TRUE(eval_filter(evt, "toupper(join(\"-\", (fd.name, fd.directory))) contains /TMP"));
+	EXPECT_TRUE(eval_filter(evt, "toupper(join(\"-\", (fd.name, fd.directory))) startswith /TMP"));
+	EXPECT_TRUE(eval_filter(evt, "len(join(\"-\", (fd.name, fd.directory))) > 20"));
+	EXPECT_TRUE(eval_filter(evt, "len(join(\"-\", (fd.name, fd.directory))) >= 21"));
+	EXPECT_TRUE(eval_filter(evt, "len(join(\"-\", (fd.name, fd.directory))) < 22"));
+
+	// Apply toupper to concat result
+	EXPECT_TRUE(eval_filter(evt, "toupper(concat(fd.name, fd.directory)) = /TMP/FILE_TO_RUN/TMP"));
+	EXPECT_TRUE(eval_filter(evt, "toupper(concat(\"aaa\", \"bbb\")) = AAABBB"));
+
+	// Apply tolower to concat result
+	EXPECT_TRUE(eval_filter(evt, "tolower(concat(fd.name, fd.directory)) = /tmp/file_to_run/tmp"));
+	EXPECT_TRUE(eval_filter(evt, "tolower(concat(\"AAA\", \"BBB\")) = aaabbb"));
+
+	// Apply len to concat result
+	// fd.name = /tmp/file_to_run (16 chars), fd.directory = /tmp (4 chars)
+	// Total = 16 + 4 = 20
+	EXPECT_TRUE(eval_filter(evt, "len(concat(fd.name, fd.directory)) = 20"));
+	EXPECT_TRUE(eval_filter(evt, "len(concat(\"aaa\", \"bbb\")) = 6"));
+
+	// Apply b64 to concat result
+	// "aaabbb" in base64 is "YWFhYmJi"
+	EXPECT_TRUE(eval_filter(evt, "concat(\"aaa\", \"bbb\") = \"aaabbb\""));
+	EXPECT_TRUE(eval_filter(evt, "b64(concat(\"YWFh\", \"YmJi\")) = \"aaabbb\""));
+
+	// Chain multiple transformers on concat result
+	EXPECT_TRUE(
+	        eval_filter(evt,
+	                    "toupper(tolower(concat(fd.name, fd.directory))) = /TMP/FILE_TO_RUN/TMP"));
+
+	// Combine with comparison operators
+	EXPECT_TRUE(eval_filter(evt, "toupper(concat(fd.name, fd.directory)) contains /TMP"));
+	EXPECT_TRUE(eval_filter(evt, "toupper(concat(fd.name, fd.directory)) startswith /TMP"));
+	EXPECT_TRUE(eval_filter(evt, "len(concat(fd.name, fd.directory)) > 19"));
+	EXPECT_TRUE(eval_filter(evt, "len(concat(fd.name, fd.directory)) >= 20"));
+	EXPECT_TRUE(eval_filter(evt, "len(concat(fd.name, fd.directory)) < 21"));
+}
+
+TEST(multivalue_transformer, argument_types) {
+	// Create arguments for join: separator (string) and list
+	std::vector<std::unique_ptr<sinsp_filter_check>> args;
+
+	// First argument: a single string (separator)
+	args.push_back(std::make_unique<rawstring_check>("-"));
+
+	// Second argument: a list of strings
+	std::vector<std::string> list_values = {"a", "b", "c"};
+	args.push_back(std::make_unique<list_check>(list_values));
+
+	// Create the join transformer
+	sinsp_filter_multivalue_transformer_join join_transformer(std::move(args));
+
+	// Test argument_types()
+	const auto& arg_types = join_transformer.argument_types();
+
+	ASSERT_EQ(arg_types.size(), 2);
+
+	// First argument should be PT_CHARBUF and not a list
+	EXPECT_EQ(arg_types[0].type, PT_CHARBUF);
+	EXPECT_FALSE(arg_types[0].is_list);
+
+	// Second argument should be PT_CHARBUF and a list
+	EXPECT_EQ(arg_types[1].type, PT_CHARBUF);
+	EXPECT_TRUE(arg_types[1].is_list);
+}
+
+TEST(multivalue_transformer, argument_types_with_mixed_types) {
+	// Test with numeric values in the list
+	std::vector<std::unique_ptr<sinsp_filter_check>> args;
+
+	// Separator
+	args.push_back(std::make_unique<rawstring_check>(","));
+
+	// List with mixed elements (still strings at the filtercheck level)
+	std::vector<std::string> list_values = {"1", "2", "3"};
+	args.push_back(std::make_unique<list_check>(list_values));
+
+	sinsp_filter_multivalue_transformer_join join_transformer(std::move(args));
+
+	const auto& arg_types = join_transformer.argument_types();
+
+	ASSERT_EQ(arg_types.size(), 2);
+	EXPECT_EQ(arg_types[0].type, PT_CHARBUF);
+	EXPECT_FALSE(arg_types[0].is_list);
+	EXPECT_EQ(arg_types[1].type, PT_CHARBUF);
+	EXPECT_TRUE(arg_types[1].is_list);
+}
+
+TEST(multivalue_transformer, result_type) {
+	std::vector<std::unique_ptr<sinsp_filter_check>> args;
+	args.push_back(std::make_unique<rawstring_check>("-"));
+	std::vector<std::string> list_values = {"a", "b"};
+	args.push_back(std::make_unique<list_check>(list_values));
+
+	sinsp_filter_multivalue_transformer_join join_transformer(std::move(args));
+
+	// join should return PT_CHARBUF and not a list
+	auto result = join_transformer.result_type();
+	EXPECT_EQ(result.type, PT_CHARBUF);
+	EXPECT_FALSE(result.is_list);
+}
+
+TEST(multivalue_transformer_concat, argument_types) {
+	// Create arguments for concat: multiple strings
+	std::vector<std::unique_ptr<sinsp_filter_check>> args;
+
+	// First argument: a string
+	args.push_back(std::make_unique<rawstring_check>("aaa"));
+
+	// Second argument: another string
+	args.push_back(std::make_unique<rawstring_check>("bbb"));
+
+	// Third argument: another string
+	args.push_back(std::make_unique<rawstring_check>("ccc"));
+
+	// Create the concat transformer
+	sinsp_filter_multivalue_transformer_concat concat_transformer(std::move(args));
+
+	// Test argument_types()
+	const auto& arg_types = concat_transformer.argument_types();
+
+	ASSERT_EQ(arg_types.size(), 3);
+
+	// All arguments should be PT_CHARBUF and not lists
+	for(size_t i = 0; i < arg_types.size(); i++) {
+		EXPECT_EQ(arg_types[i].type, PT_CHARBUF);
+		EXPECT_FALSE(arg_types[i].is_list);
+	}
+}
+
+TEST(multivalue_transformer_concat, result_type) {
+	std::vector<std::unique_ptr<sinsp_filter_check>> args;
+	args.push_back(std::make_unique<rawstring_check>("aaa"));
+	args.push_back(std::make_unique<rawstring_check>("bbb"));
+
+	sinsp_filter_multivalue_transformer_concat concat_transformer(std::move(args));
+
+	// concat should return PT_CHARBUF and not a list
+	auto result = concat_transformer.result_type();
+	EXPECT_EQ(result.type, PT_CHARBUF);
+	EXPECT_FALSE(result.is_list);
+}
+
+TEST_F(sinsp_with_test_input, multivalue_transformer_getopt) {
+	add_default_init_thread();
+	open_inspector();
+
+	sinsp_evt* evt;
+
+	// Use a simple event - we're testing the transformer logic, not event extraction
+	int64_t dirfd = 3;
+	const char* file_to_run = "/tmp/file_to_run";
+
+	evt = add_event_advance_ts(increasing_ts(),
+	                           1,
+	                           PPME_SYSCALL_OPEN_X,
+	                           6,
+	                           dirfd,
+	                           file_to_run,
+	                           0,
+	                           0,
+	                           0,
+	                           (uint64_t)0);
+
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-n",""), "n") intersects ("n"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t", "hello"), "t:") intersects ("t", "hello"))"));
+	EXPECT_TRUE(
+	        eval_filter(evt, R"(getopt(("-nt", "hello"), "nt:") intersects ("n", "t", "hello"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-thello"), "t:") intersects ("t", "hello"))"));
+	EXPECT_TRUE(
+	        eval_filter(evt,
+	                    R"(getopt(("-n", "-t", "hello"), "nt:") intersects ("n", "t", "hello"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-n"), "n") intersects ("t"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-n", "--", "-t"), "nt:") intersects ("n"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-n", "--", "-t"), "nt:") intersects ("t"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-x", "-n"), "n") intersects ("?", "n"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-x", "-n"), "n") intersects ("x"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-l", "-p", "8080", "-e", "/bin/sh"), "lp:e:") intersects ("l", "p", "e", "8080", "/bin/sh"))"));
+	// With optstring "lp:e:", -l is parsed, then p (takes arg) consumes "e"
+	// as its argument value. The string "e" matches via intersects but is p's
+	// argument, not the -e option.
+	EXPECT_TRUE(
+	        eval_filter(evt, R"(getopt(("-lpe", "/bin/sh"), "lp:e:") intersects ("l","p","e"))"));
+	// With optstring "lpe:", -l, -p are no-arg options, then e (takes arg)
+	// consumes "/bin/sh" from the next token.
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-lpe", "/bin/sh"), "lpe:") intersects ("/bin/sh"))"));
+
+	EXPECT_THROW(eval_filter(evt, R"(getopt() intersects ("n"))"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, R"(getopt(("a")) intersects ("n"))"), sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, R"(getopt(("a"), "n", "extra") intersects ("n"))"),
+	             sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, R"(getopt("not_a_list", "n") intersects ("n"))"),
+	             sinsp_exception);
+	EXPECT_THROW(eval_filter(evt, R"(getopt(("-n"), ("n")) intersects ("n"))"), sinsp_exception);
+
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-n", "-t"), "") intersects ("n"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-n", "-t"), "") intersects ("t"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt((""), "n") intersects ("n"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("arg1", "arg2", "arg3"), "n") intersects ("n"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("arg1", "-n", "arg2"), "n") intersects ("n"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-", "-n"), "n") intersects ("n"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-"), "n") intersects ("n"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t"), "t:") intersects (""))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-t"), "t:") intersects ("?"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-t"), "t:") intersects ("t"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t"), ":t:") intersects (""))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-t"), ":t:") intersects (":"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-n", "--", "--"), "n") intersects ("n"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("--", "-n"), "n") intersects ("n"))"));
+	EXPECT_TRUE(
+	        eval_filter(evt, R"(getopt(("-nat", "hello"), "na:t") intersects ("n", "a", "t"))"));
+	EXPECT_TRUE(
+	        eval_filter(evt,
+	                    R"(getopt(("-abcvalue"), "abc:") intersects ("a", "b", "c", "value"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-abc", "value"), "abc:") intersects ("a", "b", "c", "value"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-n", "-n", "-n"), "n") intersects ("n"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-v", "-v", "-v"), "v") intersects ("v"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-t", "val1", "-t", "val2"), "t:") intersects ("t", "val1", "val2"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-p", "8080"), "p:") intersects ("p", "8080"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-p8080"), "p:") intersects ("p", "8080"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-n", "42"), "n:") intersects ("n", "42"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t", "-123"), "t:") intersects ("t", "-123"))"));
+	EXPECT_TRUE(
+	        eval_filter(evt,
+	                    R"(getopt(("-f", "/etc/passwd"), "f:") intersects ("f", "/etc/passwd"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-f", "./relative/path"), "f:") intersects ("f", "./relative/path"))"));
+
+	// Options with URLs as arguments
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-u", "http://example.com:8080/path"), "u:") intersects ("u", "http://example.com:8080/path"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t", ""), "t:") intersects ("t", ""))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-p", "22", "-i", "keyfile", "user@host"), "p:i:") intersects ("p", "22", "i", "keyfile"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-xzf", "file.tar.gz"), "xzf:") intersects ("x", "z", "f", "file.tar.gz"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-X", "POST", "-H", "header", "-d", "data", "url"), "X:H:d:") intersects ("X", "POST", "H", "header", "d", "data"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-e", "/bin/sh", "attacker.com", "4444"), "e:") intersects ("e", "/bin/sh"))"));
+	EXPECT_TRUE(
+	        eval_filter(evt, R"(getopt(("-rn", "pattern", "/path"), "rn") intersects ("r", "n"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-it", "-p", "8080:80", "-v", "/host:/container", "image"), "itp:v:") intersects ("i", "t", "p", "8080:80", "v", "/host:/container"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-a", "1", "-b", "2", "-c", "3"), "a:b:c:") intersects ("a", "1", "b", "2", "c", "3"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-abc"), "abc") intersects ("a", "b", "c"))"));
+	EXPECT_TRUE(
+	        eval_filter(evt, R"(getopt(("-a", "val", "-b"), "a:b") intersects ("a", "val", "b"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-abcdefg"), "abcdefg") intersects ("a", "b", "c", "d", "e", "f", "g"))"));
+	EXPECT_TRUE(
+	        eval_filter(evt, R"(getopt(("-1", "-2", "-3"), "123") intersects ("1", "2", "3"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-a1b2c3"), "a1b2c3") intersects ("a", "1", "b", "2", "c", "3"))"));
+	EXPECT_FALSE(eval_filter(
+	        evt,
+	        R"(getopt(("regular_file", "-f", "another_file"), "f:") intersects ("f", "another_file"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-f", "another_file", "regular_file"), "f:") intersects ("f", "another_file"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t", " "), "t:") intersects ("t", " "))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("", "-n", ""), "n") intersects ("n"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-@", "-+"), "@+") intersects ("@", "+"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-nx"), "n") intersects ("n", "?"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-n", "-t", "hello"), "nt:")[t] = hello)"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-n", "-t", "hello"), "nt:")[t] = n)"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-n", "-t", "hello"), "nt:")[n] = n)"));
+	EXPECT_THROW(eval_filter(evt, R"(getopt(("-n"), "n")[""] = n)"), sinsp_exception);
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t", "v1", "-t", "v2"), "t:")[t] = v2)"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t?"), "t:")[t] = ?)"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t:"), ":t:")[t] = :)"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-t"), "t:")[t] != "")"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t"), "t:")[t] = "")"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-t"), "t:")[t] = ?)"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-t"), ":t:")[t] = :)"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-n"), "nt:")[t] != "")"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-t", "v1", "-t"), "t:")[t] = v1)"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-t", "v1", "-t"), "t:")[t] = "")"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("--exec"), "e:") intersects ("?"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("--exec"), "e:") intersects ("e"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("--exec", "-n"), "n") intersects ("n"))"));
+	EXPECT_TRUE(eval_filter(evt, R"(getopt(("-n", "file", "-t"), "nt") intersects ("n"))"));
+	EXPECT_FALSE(eval_filter(evt, R"(getopt(("-n", "file", "-t"), "nt") intersects ("t"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-abcdefghijklmnopqrstuvwxyz"), "abcdefghijklmnopqrstuvwxyz") intersects ("a", "b", "c", "z"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-a", "-b", "-c", "-d", "-e", "-f"), "abcdef") intersects ("a", "b", "c", "d", "e", "f"))"));
+	EXPECT_TRUE(eval_filter(
+	        evt,
+	        R"(getopt(("-t", "this_is_a_very_long_argument_value_that_might_test_buffer_handling"), "t:") intersects ("t", "this_is_a_very_long_argument_value_that_might_test_buffer_handling"))"));
+}
+
+TEST(multivalue_transformer_getopt, argument_types) {
+	// Create arguments for getopt: args list and optstring
+	std::vector<std::unique_ptr<sinsp_filter_check>> args;
+
+	// First argument: a list of strings
+	std::vector<std::string> list_values = {"-n", "-t", "value"};
+	args.push_back(std::make_unique<list_check>(list_values));
+
+	// Second argument: optstring
+	args.push_back(std::make_unique<rawstring_check>("nt:"));
+
+	// Create the getopt transformer
+	sinsp_filter_multivalue_transformer_getopt getopt_transformer(std::move(args));
+
+	// Test argument_types()
+	const auto& arg_types = getopt_transformer.argument_types();
+
+	ASSERT_EQ(arg_types.size(), 2);
+
+	// First argument should be PT_CHARBUF and a list
+	EXPECT_EQ(arg_types[0].type, PT_CHARBUF);
+	EXPECT_TRUE(arg_types[0].is_list);
+
+	// Second argument should be PT_CHARBUF and not a list
+	EXPECT_EQ(arg_types[1].type, PT_CHARBUF);
+	EXPECT_FALSE(arg_types[1].is_list);
+}
+
+TEST(multivalue_transformer_getopt, result_type) {
+	std::vector<std::unique_ptr<sinsp_filter_check>> args;
+	std::vector<std::string> list_values = {"-n", "-t", "value"};
+	args.push_back(std::make_unique<list_check>(list_values));
+	args.push_back(std::make_unique<rawstring_check>("nt:"));
+
+	sinsp_filter_multivalue_transformer_getopt getopt_transformer(std::move(args));
+
+	// getopt should return PT_CHARBUF as a list
+	auto result = getopt_transformer.result_type();
+	EXPECT_EQ(result.type, PT_CHARBUF);
+	EXPECT_TRUE(result.is_list);
 }

@@ -1,0 +1,10 @@
+parallel: 6
+vm_configs:
+    - v5.10.258
+    - v5.15.209
+    - v6.1.140
+    - v6.6.95
+    - v6.12.30
+    - v6.15
+    - kernel_version: v7.0
+      vng_args: "--memory 4G"

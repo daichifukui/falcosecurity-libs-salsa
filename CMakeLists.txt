@@ -58,8 +58,10 @@ option(USE_BUNDLED_DRIVER
 	   "Use the driver/ subdirectory in the build process (only available in Linux)" ON
 )
 option(ENABLE_E2E_TESTS "Enable e2e tests" OFF)
-option(ENABLE_DRIVERS_TESTS "Enable driver tests (bpf, kernel module, modern bpf)" OFF)
+option(ENABLE_DRIVERS_TESTS "Enable driver tests (kernel module, modern bpf)" OFF)
 option(ENABLE_LIBSCAP_TESTS "Enable libscap unit tests" OFF)
+option(ENABLE_LIBSCAP_FUZZERS "Enable libscap fuzz targets" OFF)
+option(ENABLE_LIBSCAP_FUZZ_TOOLS "Enable libscap fuzz helper tools" OFF)
 option(ENABLE_LIBSINSP_E2E_TESTS "Enable libsinsp e2e tests" OFF)
 option(BUILD_SHARED_LIBS "Build libscap and libsinsp as shared libraries" OFF)
 option(USE_ASAN "Build with AddressSanitizer" OFF)
@@ -67,11 +69,6 @@ option(USE_UBSAN "Build with UndefinedBehaviorSanitizer" OFF)
 option(USE_TSAN "Build with ThreadSanitizer" OFF)
 option(ENABLE_COVERAGE "Build with code coverage" OFF)
 option(UBSAN_HALT_ON_ERROR "Halt on error when building with UBSan" ON)
-
-if(${CMAKE_VERSION} VERSION_LESS "3.1.0" AND BUILD_SHARED_LIBS)
-	# scap_engine_savefile uses target_sources
-	message(FATAL_ERROR "Shared libraries requires CMake 3.1 or later.")
-endif()
 
 include(GNUInstallDirs)
 
@@ -121,6 +118,10 @@ endif()
 include(libscap)
 include(libsinsp)
 
+if(ENABLE_LIBSCAP_FUZZ_TOOLS)
+	add_subdirectory(test/libscap/fuzz/tools)
+endif()
+
 if(CREATE_TEST_TARGETS)
 	# Add command to run all unit tests at once via the make system. This is preferred vs using
 	# ctest's add_test because it will build the code and output to stdout.
@@ -136,6 +137,10 @@ if(CREATE_TEST_TARGETS)
 
 	if(ENABLE_LIBSCAP_TESTS)
 		add_subdirectory(test/libscap)
+	endif()
+
+	if(ENABLE_LIBSCAP_FUZZERS)
+		add_subdirectory(test/libscap/fuzz)
 	endif()
 
 	if(ENABLE_LIBSINSP_E2E_TESTS)

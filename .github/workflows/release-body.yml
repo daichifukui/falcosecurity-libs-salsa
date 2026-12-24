@@ -16,7 +16,7 @@ jobs:
       is_latest_libs: ${{ steps.get_settings.outputs.is_latest_libs }}
     steps:
       - name: Get latest drivers release
-        uses: ekoops/actions-github-release@cdb90ce3211f19887bb83331ffca296da32b63b7 # 0.1.0
+        uses: rez0n/actions-github-release@05fabbd6b2b3ce3383299555ea518faea69b736d # v2.1
         id: latest_drivers_release
         env:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -25,7 +25,7 @@ jobs:
           filter: '^.*\+driver$' # Only include drivers releases.
 
       - name: Get latest libs release
-        uses: ekoops/actions-github-release@cdb90ce3211f19887bb83331ffca296da32b63b7 # 0.1.0
+        uses: rez0n/actions-github-release@05fabbd6b2b3ce3383299555ea518faea69b736d # v2.1
         id: latest_libs_release
         env:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -61,8 +61,9 @@ jobs:
           print(f'tag name: {tag_name}')
           print(f'latest drivers release: {latest_drivers_release}')
           print(f'latest libs release: {latest_libs_release}')
+          print(f'is pre-release: {is_prerelease}')
           print(f'is latest drivers release: {is_latest_drivers}')
-          print(f'is latest libs release: {is_latest_drivers}')
+          print(f'is latest libs release: {is_latest_libs}')
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as ofp:
             print(f'is_latest_drivers={is_latest_drivers}'.lower(), file=ofp)
@@ -73,10 +74,11 @@ jobs:
     if: ${{ needs.release-settings.outputs.is_latest_libs == 'true' }} # Only for latest libs releases.
     permissions:
       contents: write
+      pull-requests: read # rn2md lists the merged PRs
     runs-on: ubuntu-24.04
     steps:
       - name: Clone repo
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Create release body file
         run: |
@@ -102,7 +104,7 @@ jobs:
           echo "" >> release-body.md
 
       - name: Generate release notes
-        uses: leodido/rn2md@9c351d81278644c0e17b1ca68edbdba305276c73
+        uses: ekoops/rn2md@a30974f3c228cbca9409a3bb5b6eb17a2eeb9f71 # leodido/rn2md#15, until it is merged upstream
         with:
           milestone: ${{ github.event.release.tag_name }}
           output: ./notes.md
@@ -116,7 +118,7 @@ jobs:
           echo "#### Release Manager @${{ github.event.release.author.login }}" >> release-body.md
 
       - name: Release
-        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           body_path: ./release-body.md
           tag_name: ${{ github.event.release.tag_name }}
@@ -135,10 +137,11 @@ jobs:
     if: ${{ needs.release-settings.outputs.is_latest_drivers == 'true' }} # Only for latest drivers releases.
     permissions:
       contents: write
+      pull-requests: read # rn2md lists the merged PRs
     runs-on: ubuntu-24.04
     steps:
       - name: Clone libs repo
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Create release body file
         run: |
@@ -175,7 +178,7 @@ jobs:
           echo "" >> release-body.md
 
       - name: Download matrix X64
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: matrix_X64
 
@@ -183,7 +186,7 @@ jobs:
         run: mv matrix.md matrix_X64.md
 
       - name: Download matrix ARM64
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: matrix_ARM64
 
@@ -207,7 +210,7 @@ jobs:
           cat matrix_X64.md matrix_ARM64.md >> release-body.md
 
       - name: Generate release notes
-        uses: leodido/rn2md@9c351d81278644c0e17b1ca68edbdba305276c73 # main
+        uses: ekoops/rn2md@a30974f3c228cbca9409a3bb5b6eb17a2eeb9f71 # leodido/rn2md#15, until it is merged upstream
         with:
           milestone: ${{ github.event.release.tag_name }}
           output: ./notes.md
@@ -221,7 +224,7 @@ jobs:
           echo "#### Release Manager @${{ github.event.release.author.login }}" >> release-body.md
 
       - name: Release
-        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           body_path: ./release-body.md
           tag_name: ${{ github.event.release.tag_name }}

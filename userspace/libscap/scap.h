@@ -78,11 +78,10 @@ struct scap_vtable;
 #include <libscap/scap_cgroup_set.h>
 
 /* Include engine-specific params. */
-#include <libscap/engine/bpf/bpf_public.h>
-#include <libscap/engine/gvisor/gvisor_public.h>
 #include <libscap/engine/kmod/kmod_public.h>
 #include <libscap/engine/modern_bpf/modern_bpf_public.h>
 #include <libscap/engine/nodriver/nodriver_public.h>
+#include <libscap/engine/raw_block/raw_block_public.h>
 #include <libscap/engine/savefile/savefile_public.h>
 #include <libscap/engine/source_plugin/source_plugin_public.h>
 #include <libscap/engine/test_input/test_input_public.h>
@@ -94,15 +93,15 @@ struct scap_vtable;
 // cannot or does not want to work around.
 //
 // Note: adding new events or event fields should not need a version bump
-// here, since libscap has to suport old event formats anyway (for capture
+// here, since libscap has to support old event formats anyway (for capture
 // files).
 //
 // If a consumer relies on events or APIs added in a new version, it should
 // call `scap_get_driver_api_version()` and/or `scap_get_driver_schema_version()`
 // and handle the result
 //
-#define SCAP_MINIMUM_DRIVER_API_VERSION PPM_API_VERSION(8, 0, 0)
-#define SCAP_MINIMUM_DRIVER_SCHEMA_VERSION PPM_API_VERSION(4, 1, 0)
+#define SCAP_MINIMUM_DRIVER_API_VERSION PPM_API_VERSION(11, 0, 0)
+#define SCAP_MINIMUM_DRIVER_SCHEMA_VERSION PPM_API_VERSION(4, 3, 0)
 
 //
 // This is the dimension we used before introducing the variable buffer size.
@@ -621,7 +620,8 @@ uint64_t scap_event_get_num(scap_t* handle);
 
   \param e pointer to an event returned by \ref scap_next.
 
-  \return The pointer to the the event table entry for the given event.
+  \return The pointer to the the event table entry for the given event,
+    or NULL if the event type is invalid (>= PPM_EVENT_MAX).
 */
 const struct ppm_event_info* scap_event_getinfo(const scap_evt* e);
 
@@ -941,12 +941,6 @@ scap_evt* scap_create_event_v(char* error,
                               const scap_empty_params_set* empty_params_set,
                               uint32_t n,
                               va_list args);
-typedef enum scap_print_info {
-	PRINT_HEADER = 0,
-	PRINT_HEADER_LENGTHS,
-	PRINT_FULL,
-} scap_print_info;
-void scap_print_event(scap_evt* ev, scap_print_info i);
 int get_enter_event_fd_location(ppm_event_code etype);
 int get_exit_event_fd_location(ppm_event_code etype);
 /*@}*/

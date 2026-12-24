@@ -13,17 +13,23 @@
 # the License.
 #
 
+include(cxxopts)
 include(jsoncpp)
+include(zlib)
 
-set(sources util.cpp test.cpp)
+set(sources util.cpp platform.cpp test.cpp)
 
 if(CMAKE_SYSTEM_NAME MATCHES "Linux")
-	set(sources ${sources} perftest.cpp)
+	list(APPEND sources perftest.cpp)
+elseif(CMAKE_SYSTEM_NAME MATCHES "Windows")
+	list(APPEND sources sinsp-example.manifest)
 endif()
 
 add_executable(sinsp-example ${sources})
 
-target_link_libraries(sinsp-example sinsp "${JSONCPP_LIB}")
+add_dependencies(sinsp-example cxxopts)
+target_include_directories(sinsp-example PRIVATE "${CXXOPTS_INCLUDE_DIR}" "${ZLIB_INCLUDE}")
+target_link_libraries(sinsp-example sinsp "${JSONCPP_LIB}" "${ZLIB_LIB}")
 
 if(EMSCRIPTEN)
 	target_compile_options(sinsp-example PRIVATE "-sDISABLE_EXCEPTION_CATCHING=0")

@@ -32,6 +32,8 @@ limitations under the License.
 #include <libscap/strl.h>
 #include <libscap/scap-int.h>
 
+#include <unordered_set>
+
 #ifndef _WIN32
 #include <unistd.h>
 #include <poll.h>
@@ -166,9 +168,8 @@ sinsp::sinsp(bool with_metrics):
         m_evt(this),
         m_timestamper{0},
         m_host_root(scap_get_host_root()),
-        m_thread_manager_dyn_fields{
-                std::make_shared<libsinsp::state::dynamic_struct::field_infos>()},
-        m_fdtable_dyn_fields{std::make_shared<libsinsp::state::dynamic_struct::field_infos>()},
+        m_thread_manager_dyn_fields{libsinsp::state::dynamic_field_infos::make<sinsp_threadinfo>()},
+        m_fdtable_dyn_fields{libsinsp::state::dynamic_field_infos::make<sinsp_fdinfo>()},
         m_fdinfo_factory{this, &m_external_event_processor, m_fdtable_dyn_fields},
         m_fdtable_ctor_params{std::make_shared<sinsp_fdtable::ctor_params>(
                 sinsp_fdtable::ctor_params{m_mode,
@@ -186,28 +187,26 @@ sinsp::sinsp(bool with_metrics):
                 sinsp_threadinfo::ctor_params{m_network_interfaces,
                                               m_fdinfo_factory,
                                               m_fdtable_factory,
-                                              m_thread_manager_dyn_fields})},
+                                              m_thread_manager_dyn_fields,
+                                              m_platform,
+                                              m_platform_lasterr})},
         m_threadinfo_factory{
                 m_threadinfo_ctor_params,
                 m_external_event_processor,
                 m_fdtable_dyn_fields,
         },
-        m_thread_manager_factory{m_mode,
-                                 m_threadinfo_factory,
-                                 m_observer,
-                                 m_input_plugin,
-                                 m_large_envs_enabled,
-                                 m_timestamper,
-                                 m_self_pid,
-                                 m_threads_purging_scan_time_ns,
-                                 m_thread_timeout_ns,
-                                 m_sinsp_stats_v2,
-                                 m_platform,
-                                 m_h,
-                                 m_thread_manager_dyn_fields,
-                                 m_fdtable_dyn_fields,
-                                 m_usergroup_manager
-
+        m_thread_manager_factory{
+                m_threadinfo_factory,
+                m_observer,
+                m_timestamper,
+                m_self_pid,
+                m_threads_purging_scan_time_ns,
+                m_thread_timeout_ns,
+                m_sinsp_stats_v2,
+                m_platform,
+                m_h,
+                m_thread_manager_dyn_fields,
+                m_fdtable_dyn_fields,
         },
         m_table_registry{std::make_shared<libsinsp::state::table_registry>()},
         m_async_events_queue(DEFAULT_ASYNC_EVENT_QUEUE_SIZE),
@@ -375,13 +374,17 @@ void sinsp::init() {
 
 	import_user_list();
 
-	/* Create parent/child dependencies */
-	m_thread_manager->create_thread_dependencies_after_proc_scan();
-
 	//
 	// Scan the list to fix the direction of the sockets
 	//
 	m_thread_manager->fix_sockets_coming_from_proc(m_hostname_and_port_resolution_enabled);
+
+	//
+	// Share content-identical fd entries between the scanned tables:
+	// fork-inherited fds appear once per process in /proc, so the scan
+	// materializes duplicates the live fork path no longer creates.
+	//
+	m_thread_manager->deduplicate_fd_tables();
 
 	//
 	// Load state table API field accessors and tables
@@ -437,10 +440,31 @@ void sinsp::set_import_users(bool import_users) {
 
 /*=============================== OPEN METHODS ===============================*/
 
+void sinsp::try_open_common(scap_open_args* oargs,
+                            const scap_vtable* vtable,
+                            scap_platform* platform,
+                            const sinsp_mode_t mode) {
+	try {
+		open_common(oargs, vtable, platform, mode);
+	} catch(...) {
+		// note: platform is allocated into the caller, while the scap handle is allocated inside
+		// `open_common()`.
+		scap_platform_close(platform);
+		scap_platform_free(platform);
+		m_platform = nullptr;
+		if(m_h != nullptr) {
+			scap_close(m_h);
+			m_h = nullptr;
+		}
+		m_mode = SINSP_MODE_NONE;
+		throw;
+	}
+}
+
 void sinsp::open_common(scap_open_args* oargs,
                         const scap_vtable* vtable,
                         scap_platform* platform,
-                        sinsp_mode_t mode) {
+                        const sinsp_mode_t mode) {
 	libsinsp_logger()->log("Trying to open the right engine!");
 
 	/* Reset the thread manager */
@@ -461,13 +485,7 @@ void sinsp::open_common(scap_open_args* oargs,
 
 	int32_t scap_rc = scap_init(m_h, oargs, vtable);
 	if(scap_rc != SCAP_SUCCESS) {
-		scap_platform_close(platform);
-		scap_platform_free(platform);
-		m_platform = nullptr;
-
 		std::string error = scap_getlasterr(m_h);
-		scap_close(m_h);
-		m_h = nullptr;
 		if(error.empty()) {
 			error = "Initialization issues during scap_init";
 		}
@@ -489,13 +507,6 @@ void sinsp::open_common(scap_open_args* oargs,
 	m_platform = platform;
 	scap_rc = scap_platform_init(platform, m_platform_lasterr, m_h->m_engine, oargs);
 	if(scap_rc != SCAP_SUCCESS) {
-		scap_platform_close(platform);
-		scap_platform_free(platform);
-		m_platform = nullptr;
-
-		scap_close(m_h);
-		m_h = nullptr;
-
 		throw scap_open_exception(m_platform_lasterr, scap_rc);
 	}
 
@@ -546,6 +557,7 @@ void sinsp::mark_ppm_sc_of_interest(ppm_sc_code ppm_sc, bool enable) {
 	}
 }
 
+#if defined(HAS_ENGINE_KMOD) || defined(HAS_ENGINE_MODERN_BPF)
 static void fill_ppm_sc_of_interest(scap_open_args* oargs,
                                     const libsinsp::events::set<ppm_sc_code>& ppm_sc_of_interest) {
 	for(int i = 0; i < PPM_SC_MAX; i++) {
@@ -557,6 +569,7 @@ static void fill_ppm_sc_of_interest(scap_open_args* oargs,
 		}
 	}
 }
+#endif
 
 void sinsp::open_kmod(unsigned long driver_buffer_bytes_dim,
                       const libsinsp::events::set<ppm_sc_code>& ppm_sc_of_interest) {
@@ -580,41 +593,9 @@ void sinsp::open_kmod(unsigned long driver_buffer_bytes_dim,
 		linux_plat->m_linux_vtable = &scap_kmod_linux_vtable;
 	}
 
-	open_common(&oargs, &scap_kmod_engine, platform, SINSP_MODE_LIVE);
+	try_open_common(&oargs, &scap_kmod_engine, platform, SINSP_MODE_LIVE);
 #else
 	throw sinsp_exception("KMOD engine is not supported in this build");
-#endif
-}
-
-void sinsp::open_bpf(const std::string& bpf_path,
-                     unsigned long driver_buffer_bytes_dim,
-                     const libsinsp::events::set<ppm_sc_code>& ppm_sc_of_interest) {
-#ifdef HAS_ENGINE_BPF
-	/* Validate the BPF path. */
-	if(bpf_path.empty()) {
-		throw sinsp_exception(
-		        "When you use the 'BPF' engine you need to provide a path to the bpf object "
-		        "file.");
-	}
-
-	scap_open_args oargs{};
-
-	/* Set interesting syscalls and tracepoints. */
-	fill_ppm_sc_of_interest(&oargs, ppm_sc_of_interest);
-
-	/* Engine-specific args. */
-	scap_bpf_engine_params params;
-	params.buffer_bytes_dim = driver_buffer_bytes_dim;
-	params.bpf_probe = bpf_path.data();
-	oargs.engine_params = &params;
-
-	scap_platform* platform = scap_linux_alloc_platform({::on_proc_table_refresh_start,
-	                                                     ::on_proc_table_refresh_end,
-	                                                     ::on_new_entry_from_proc,
-	                                                     this});
-	open_common(&oargs, &scap_bpf_engine, platform, SINSP_MODE_LIVE);
-#else
-	throw sinsp_exception("BPF engine is not supported in this build");
 #endif
 }
 
@@ -638,7 +619,7 @@ void sinsp::open_nodriver(bool full_proc_scan) {
 		                                        this});
 	}
 
-	open_common(&oargs, &scap_nodriver_engine, platform, SINSP_MODE_NODRIVER);
+	try_open_common(&oargs, &scap_nodriver_engine, platform, SINSP_MODE_NODRIVER);
 #else
 	throw sinsp_exception("NODRIVER engine is not supported in this build");
 #endif
@@ -682,9 +663,8 @@ void sinsp::open_savefile(const std::string& filename, int fd) {
 	                                                        ::on_proc_table_refresh_end,
 	                                                        ::on_new_entry_from_proc,
 	                                                        this});
-	;
 	params.platform = platform;
-	open_common(&oargs, &scap_savefile_engine, platform, SINSP_MODE_CAPTURE);
+	try_open_common(&oargs, &scap_savefile_engine, platform, SINSP_MODE_CAPTURE);
 #else
 	throw sinsp_exception("SAVEFILE engine is not supported in this build");
 #endif
@@ -726,51 +706,17 @@ void sinsp::open_plugin(const std::string& plugin_name,
 	default:
 		throw sinsp_exception("Unsupported mode for SOURCE_PLUGIN engine");
 	}
-	open_common(&oargs, &scap_source_plugin_engine, platform, mode);
+	try_open_common(&oargs, &scap_source_plugin_engine, platform, mode);
 #else
 	throw sinsp_exception("SOURCE_PLUGIN engine is not supported in this build");
-#endif
-}
-
-void sinsp::open_gvisor(const std::string& config_path,
-                        const std::string& root_path,
-                        bool no_events,
-                        int epoll_timeout) {
-#ifdef HAS_ENGINE_GVISOR
-	if(config_path.empty()) {
-		throw sinsp_exception(
-		        "When you use the 'gvisor' engine you need to provide a path to the config "
-		        "file.");
-	}
-
-	scap_open_args oargs{};
-	scap_gvisor_engine_params params;
-	params.gvisor_root_path = root_path.c_str();
-	params.gvisor_config_path = config_path.c_str();
-	params.no_events = no_events;
-	params.gvisor_epoll_timeout = epoll_timeout;
-
-	scap_platform* platform = scap_gvisor_alloc_platform({::on_proc_table_refresh_start,
-	                                                      ::on_proc_table_refresh_end,
-	                                                      ::on_new_entry_from_proc,
-	                                                      this});
-	;
-	params.gvisor_platform = reinterpret_cast<scap_gvisor_platform*>(platform);
-
-	oargs.engine_params = &params;
-
-	open_common(&oargs, &scap_gvisor_engine, platform, SINSP_MODE_LIVE);
-
-	set_get_procs_cpu_from_driver(false);
-#else
-	throw sinsp_exception("GVISOR engine is not supported in this build");
 #endif
 }
 
 void sinsp::open_modern_bpf(unsigned long driver_buffer_bytes_dim,
                             uint16_t cpus_for_each_buffer,
                             bool online_only,
-                            const libsinsp::events::set<ppm_sc_code>& ppm_sc_of_interest) {
+                            const libsinsp::events::set<ppm_sc_code>& ppm_sc_of_interest,
+                            bool disable_iterators) {
 #ifdef HAS_ENGINE_MODERN_BPF
 	scap_open_args oargs{};
 
@@ -782,13 +728,19 @@ void sinsp::open_modern_bpf(unsigned long driver_buffer_bytes_dim,
 	params.buffer_bytes_dim = driver_buffer_bytes_dim;
 	params.cpus_for_each_buffer = cpus_for_each_buffer;
 	params.allocate_online_only = online_only;
+	params.disable_iterators = disable_iterators;
 	oargs.engine_params = &params;
 
 	scap_platform* platform = scap_linux_alloc_platform({::on_proc_table_refresh_start,
 	                                                     ::on_proc_table_refresh_end,
 	                                                     ::on_new_entry_from_proc,
 	                                                     this});
-	open_common(&oargs, &scap_modern_bpf_engine, platform, SINSP_MODE_LIVE);
+	if(platform) {
+		auto* const linux_platform = reinterpret_cast<scap_linux_platform*>(platform);
+		linux_platform->m_linux_vtable = &scap_modern_bpf_linux_vtable;
+	}
+
+	try_open_common(&oargs, &scap_modern_bpf_engine, platform, SINSP_MODE_LIVE);
 #else
 	throw sinsp_exception("MODERN_BPF engine is not supported in this build");
 #endif
@@ -804,25 +756,44 @@ void sinsp::open_test_input(scap_test_input_data* data, sinsp_mode_t mode) {
 	scap_platform* platform;
 	switch(mode) {
 	case SINSP_MODE_TEST:
-		platform = scap_test_input_alloc_platform({default_refresh_start_end_callback,
-		                                           default_refresh_start_end_callback,
+		platform = scap_test_input_alloc_platform({::on_proc_table_refresh_start,
+		                                           ::on_proc_table_refresh_end,
 		                                           ::on_new_entry_from_proc,
 		                                           this});
 		break;
 	case SINSP_MODE_LIVE:
-		platform = scap_linux_alloc_platform({default_refresh_start_end_callback,
-		                                      default_refresh_start_end_callback,
+		platform = scap_linux_alloc_platform({::on_proc_table_refresh_start,
+		                                      ::on_proc_table_refresh_end,
 		                                      ::on_new_entry_from_proc,
 		                                      this});
 		break;
 	default:
 		throw sinsp_exception("Unsupported mode for TEST_INPUT engine");
 	}
-	open_common(&oargs, &scap_test_input_engine, platform, mode);
+	try_open_common(&oargs, &scap_test_input_engine, platform, mode);
 
 	set_get_procs_cpu_from_driver(false);
 #else
 	throw sinsp_exception("TEST_INPUT engine is not supported in this build");
+#endif
+}
+
+void sinsp::open_raw_block(uint8_t** buffer_ptr, uint64_t* buffer_size_ptr) {
+#ifdef HAS_ENGINE_RAW_BLOCK
+	scap_open_args oargs{};
+	scap_raw_block_engine_params params;
+	params.buffer_ptr = buffer_ptr;
+	params.buffer_size_ptr = buffer_size_ptr;
+
+	scap_platform* platform = scap_raw_block_alloc_platform({::on_proc_table_refresh_start,
+	                                                         ::on_proc_table_refresh_end,
+	                                                         ::on_new_entry_from_proc,
+	                                                         this});
+	params.platform = platform;
+	oargs.engine_params = &params;
+	try_open_common(&oargs, &scap_raw_block_engine, platform, SINSP_MODE_CAPTURE);
+#else
+	throw sinsp_exception("RAW_BLOCK engine is not supported in this build");
 #endif
 }
 
@@ -835,10 +806,6 @@ bool sinsp::check_current_engine(const std::string& engine_name) const {
 }
 
 /*=============================== Engine related ===============================*/
-
-std::string sinsp::generate_gvisor_config(const std::string& socket_path) {
-	return gvisor_config::generate(socket_path);
-}
 
 int64_t sinsp::get_file_size(const std::string& fname, char* error) {
 	std::filesystem::path p(fname);
@@ -976,6 +943,12 @@ void sinsp::on_new_entry_from_proc(void* context,
                                    int64_t tid,
                                    scap_threadinfo* tinfo,
                                    scap_fdinfo* fdinfo) {
+	// If we end up adding a thread to the thread table, we must create thread dependencies
+	// depending on the fact we are in the context of a full procfs scan or not. Indeed, if we are
+	// in a full procfs scan, we will create all thread dependencies in one shot after we finish it.
+	// In all the other cases (single thread/file fetching), we must create them here.
+	bool must_create_thread_dependencies = !m_is_full_procfs_scan_in_progress;
+
 	//
 	// Retrieve machine information if we don't have it yet
 	//
@@ -1015,10 +988,12 @@ void sinsp::on_new_entry_from_proc(void* context,
 		if(is_nodriver()) {
 			auto existing_tinfo = find_thread(tid, true);
 			if(existing_tinfo == nullptr || newti->m_clone_ts > existing_tinfo->m_clone_ts) {
-				sinsp_tinfo = m_thread_manager->add_thread(std::move(newti), true);
+				sinsp_tinfo = m_thread_manager->add_thread(std::move(newti),
+				                                           must_create_thread_dependencies);
 			}
 		} else {
-			sinsp_tinfo = m_thread_manager->add_thread(std::move(newti), true);
+			sinsp_tinfo =
+			        m_thread_manager->add_thread(std::move(newti), must_create_thread_dependencies);
 		}
 		if(sinsp_tinfo) {
 			// in case the inspector is configured with an internal filter,
@@ -1114,7 +1089,8 @@ void sinsp::on_new_entry_from_proc(void* context,
 			                               tinfo->pid,
 			                               tinfo->gid,
 			                               must_notify_thread_user_update());
-			sinsp_tinfo = m_thread_manager->add_thread(std::move(newti), true);
+			sinsp_tinfo =
+			        m_thread_manager->add_thread(std::move(newti), must_create_thread_dependencies);
 			if(sinsp_tinfo == nullptr) {
 				ASSERT(false);
 				return;
@@ -1174,11 +1150,14 @@ void sinsp::on_new_entry_from_proc(void* context,
 }
 
 void sinsp::on_proc_table_refresh_start() {
+	m_is_full_procfs_scan_in_progress = true;
 	m_suppress.initialize();
 }
 
 void sinsp::on_proc_table_refresh_end() {
+	m_is_full_procfs_scan_in_progress = false;
 	m_suppress.finalize();
+	m_thread_manager->create_thread_dependencies_after_proc_scan();
 }
 
 int32_t on_new_entry_from_proc(void* context,
@@ -1482,6 +1461,12 @@ int32_t sinsp::next(sinsp_evt** puevt) {
 		//
 		if(m_parser_verdict.must_remove_tid()) {
 			const auto tid = m_parser_verdict.get_tid_to_remove();
+			int64_t ptid = -1;
+			const auto& tinfo_ptr = m_thread_manager->find_thread(tid, true);
+			if(tinfo_ptr) {
+				ptid = tinfo_ptr->m_ptid;
+			}
+			m_thread_manager->record_recently_exited(tid, ptid, ts);
 			m_thread_manager->remove_thread(tid);
 			m_parser_verdict.clear_tid_to_remove();
 		}
@@ -1561,14 +1546,8 @@ int32_t sinsp::next(sinsp_evt** puevt) {
 		// At this point, any plugin could have modified state tables,
 		// thus we can guarantee that any post-process callback
 		// will see the full post-event-processed state.
-		// NOTE: we don't use a RAII object because
-		// we cannot guarantee that no exception will be thrown by the callbacks.
-		if(m_observer != nullptr && m_parser_verdict.must_run_post_process_cbs()) {
-			for(auto cbs = m_parser_verdict.get_post_process_cbs(); !cbs.empty(); cbs.pop()) {
-				auto cb = cbs.front();
-				cb(m_observer, evt);
-			}
-			m_parser_verdict.clear_post_process_cbs();
+		if(m_observer != nullptr) {
+			m_parser_verdict.run_post_process_cbs(m_observer, evt);
 		}
 	}
 
@@ -1584,7 +1563,7 @@ int32_t sinsp::next(sinsp_evt** puevt) {
 	}
 
 	// Clean parse related event data after analyzer did its parsing too
-	m_parser->event_cleanup(*evt);
+	sinsp_parser::event_cleanup(*evt);
 
 	//
 	// Update the last event time for this thread
@@ -1767,26 +1746,39 @@ void sinsp::stop_capture() {
 		print_capture_stats(sinsp_logger::SEV_DEBUG);
 	}
 
-	/* Print the number of threads and fds in our tables */
+	/* Print the number of threads and fds in our tables. The unique count bills
+	 * each distinct fd entry once, however many tables reference it, so the gap
+	 * to the logical count is what copy-on-write sharing saves. Entry identity
+	 * rather than contents identity, because a table that has been written to
+	 * once has its own map while still referencing shared entries. */
 	uint64_t thread_cnt = 0;
 	uint64_t fd_cnt = 0;
-	m_thread_manager->get_threads()->loop([&thread_cnt, &fd_cnt](sinsp_threadinfo& tinfo) {
+	uint64_t unique_fd_cnt = 0;
+	std::unordered_set<const sinsp_fdinfo*> seen_entries;
+	m_thread_manager->get_threads()->loop([&](sinsp_threadinfo& tinfo) {
 		thread_cnt++;
 
 		/* Only main threads have an associated fdtable */
 		if(tinfo.is_main_thread()) {
-			auto fdtable_ptr = tinfo.get_fd_table();
+			const auto* fdtable_ptr = tinfo.get_fd_table();
 			if(fdtable_ptr != nullptr) {
 				fd_cnt += fdtable_ptr->size();
+				fdtable_ptr->const_loop([&](int64_t, const sinsp_fdinfo& fdinfo) {
+					if(seen_entries.insert(&fdinfo).second) {
+						unique_fd_cnt++;
+					}
+					return true;
+				});
 			}
 		}
 		return true;
 	});
 	libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
 	                          "total threads in the table:%" PRIu64
-	                          ", total fds in all threads:%" PRIu64 "\n",
+	                          ", total fds in all threads:%" PRIu64 " (%" PRIu64 " unique)\n",
 	                          thread_cnt,
-	                          fd_cnt);
+	                          fd_cnt,
+	                          unique_fd_cnt);
 }
 
 void sinsp::start_capture() {
@@ -2185,7 +2177,7 @@ void sinsp::handle_plugin_async_event(const sinsp_plugin& p, std::unique_ptr<sin
 	}
 
 	// Write plugin ID and timestamp in the event and kick it in the queue.
-	auto plid = (uint32_t*)((uint8_t*)evt->get_scap_evt() + sizeof(scap_evt) + 4 + 4 + 4);
+	auto plid = ((uint8_t*)evt->get_scap_evt() + sizeof(scap_evt) + 4 + 4 + 4);
 	memcpy(plid, &cur_plugin_id, sizeof(cur_plugin_id));
 	handle_async_event(std::move(evt));
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
-Copyright (C) 2023 The Falco Authors.
+Copyright (C) 2026 The Falco Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -24,6 +24,7 @@ limitations under the License.
 #include <libsinsp/filter_check_list.h>
 #include <libsinsp/filterchecks.h>
 #include <libscap/strl.h>
+#include <libsinsp/packed_data.h>
 
 #ifndef _WIN32
 #include <climits>
@@ -468,7 +469,7 @@ const char* sinsp_utils::signal_to_str(uint8_t code) {
 bool sinsp_utils::sockinfo_to_str(sinsp_sockinfo* sinfo,
                                   scap_fd_type stype,
                                   char* targetbuf,
-                                  uint32_t targetbuf_size,
+                                  const size_t targetbuf_size,
                                   bool resolve) {
 	if(stype == SCAP_FD_IPV4_SOCK) {
 		uint8_t* sb = (uint8_t*)&sinfo->m_ipv4info.m_fields.m_sip;
@@ -598,15 +599,16 @@ static inline void rewind_to_parent_path(const char* targetbase,
 //  - target: the string where we are supposed to start copying
 //  - targetbase: the base of the path, i.e. the furthest we can go back when
 //                following parent directories
+//  - target_end: exclusive end of the output buffer (target + buffer_size)
 //  - path: the path to copy
 //
-static inline void copy_and_sanitize_path(char* target,
-                                          char* targetbase,
-                                          const char* path,
-                                          char separator) {
+static inline void copy_and_normalize_path(char* target,
+                                           char* targetbase,
+                                           char* target_end,
+                                           const char* path,
+                                           char separator) {
 	char* tc = target;
 	const char* pc = path;
-	g_invalidchar ic;
 	const bool empty_base = target == targetbase;
 
 	while(true) {
@@ -624,118 +626,138 @@ static inline void copy_and_sanitize_path(char* target,
 			return;
 		}
 
-		if(ic(*pc)) {
+		// If path begins with '.' or '.' is the first char after a '/'
+		if(*pc == '.' && (tc == targetbase || *(tc - 1) == separator)) {
 			//
-			// Invalid char, substitute with a '.'
+			// '../', rewind to the previous separator
 			//
-			*tc = '.';
-			tc++;
-			pc++;
-		} else {
+			if(*(pc + 1) == '.' && *(pc + 2) == separator) {
+				rewind_to_parent_path(targetbase, &tc, &pc, 3);
+			}
 			//
-			// If path begins with '.' or '.' is the first char after a '/'
+			// '..', with no separator.
+			// This is valid if we are at the end of the string, and in that case we rewind.
 			//
-			if(*pc == '.' && (tc == targetbase || *(tc - 1) == separator)) {
-				//
-				// '../', rewind to the previous separator
-				//
-				if(*(pc + 1) == '.' && *(pc + 2) == separator) {
-					rewind_to_parent_path(targetbase, &tc, &pc, 3);
+			else if(*(pc + 1) == '.' && *(pc + 2) == 0) {
+				rewind_to_parent_path(targetbase, &tc, &pc, 2);
+			}
+			//
+			// './', just skip it
+			//
+			else if(*(pc + 1) == separator) {
+				pc += 2;
+			}
+			//
+			// '.', with no separator.
+			// This is valid if we are at the end of the string, and in that case we rewind.
+			//
+			else if(*(pc + 1) == 0) {
+				pc++;
+			}
+			//
+			// Otherwise, we leave the string intact.
+			//
+			else {
+				if(tc + 1 >= target_end) {
+					*tc = 0;
+					return;
 				}
-				//
-				// '..', with no separator.
-				// This is valid if we are at the end of the string, and in that case we rewind.
-				//
-				else if(*(pc + 1) == '.' && *(pc + 2) == 0) {
-					rewind_to_parent_path(targetbase, &tc, &pc, 2);
-				}
-				//
-				// './', just skip it
-				//
-				else if(*(pc + 1) == separator) {
-					pc += 2;
-				}
-				//
-				// '.', with no separator.
-				// This is valid if we are at the end of the string, and in that case we rewind.
-				//
-				else if(*(pc + 1) == 0) {
-					pc++;
-				}
-				//
-				// Otherwise, we leave the string intact.
-				//
-				else {
-					*tc = *pc;
-					pc++;
-					tc++;
-				}
-			} else if(*pc == separator) {
-				//
-				// separator:
-				// * if the last char is already a separator, skip it
-				// * if we are back at targetbase but targetbase was not empty before, it means we
-				//   fully rewinded back to targetbase and the string is now empty. Skip separator.
-				//   Example: "/foo/../a" -> "/a" BUT "foo/../a" -> "a"
-				//   -> Otherwise: "foo/../a" -> "/a"
-				//
-				if((tc > targetbase && *(tc - 1) == separator) ||
-				   (tc == targetbase && !empty_base)) {
-					pc++;
-				} else {
-					*tc = *pc;
-					tc++;
-					pc++;
-				}
+				*tc = *pc;
+				pc++;
+				tc++;
+			}
+		} else if(*pc == separator) {
+			//
+			// separator:
+			// * if the last char is already a separator, skip it
+			// * if we are back at targetbase but targetbase was not empty before, it means we
+			//   fully rewinded back to targetbase and the string is now empty. Skip separator.
+			//   Example: "/foo/../a" -> "/a" BUT "foo/../a" -> "a"
+			//   -> Otherwise: "foo/../a" -> "/a"
+			//
+			if((tc > targetbase && *(tc - 1) == separator) || (tc == targetbase && !empty_base)) {
+				pc++;
 			} else {
-				//
-				// Normal char, copy it
-				//
+				if(tc + 1 >= target_end) {
+					*tc = 0;
+					return;
+				}
 				*tc = *pc;
 				tc++;
 				pc++;
 			}
+		} else {
+			//
+			// Normal char, copy it
+			//
+			if(tc + 1 >= target_end) {
+				*tc = 0;
+				return;
+			}
+			*tc = *pc;
+			tc++;
+			pc++;
 		}
 	}
 }
 
-/*
- * Return false if path2 is an absolute path.
- * path1 MUST be '/' terminated.
- * path1 is not sanitized.
- * If path2 is absolute, we only account for it.
- */
-static inline bool concatenate_paths_(char* target,
-                                      uint32_t targetlen,
-                                      const char* path1,
-                                      uint32_t len1,
-                                      const char* path2,
-                                      uint32_t len2) {
-	if(targetlen < (len1 + len2 + 1)) {
-		strlcpy(target, "/DIR_TOO_LONG/FILENAME_TOO_LONG", targetlen);
-		return false;
+// Normalize longer inputs before applying the output limit. Normalization only
+// removes bytes, so a raw path that exceeds SCAP_MAX_PATH_SIZE can still fit.
+// Keep the larger scratch buffer out of concatenate_paths' fast-path frame.
+#if defined(__GNUC__)
+[[gnu::noinline]]
+#endif
+static std::string concatenate_paths_normalized(const char* path1_data,
+                                                const size_t path1_len,
+                                                const char* path2_data,
+                                                const size_t path2_len) {
+	// Bound the raw copy of path1 and the normalization work.
+	if(path1_len + path2_len + 1 > SCAP_MAX_PATH_CONCAT_SIZE) {
+		return "/DIR_TOO_LONG/FILENAME_TOO_LONG";
 	}
 
-	if(len2 != 0 && path2[0] != '/') {
-		memcpy(target, path1, len1);
-		copy_and_sanitize_path(target + len1, target, path2, '/');
-		return true;
+	char target[SCAP_MAX_PATH_CONCAT_SIZE];
+	char* target_end = target + SCAP_MAX_PATH_CONCAT_SIZE;
+
+	// Preserve the fast path's behavior: path1 is copied without normalization.
+	if(path2_len != 0 && path2_data[0] != '/') {
+		memcpy(target, path1_data, path1_len);
+		copy_and_normalize_path(target + path1_len, target, target_end, path2_data, '/');
 	} else {
 		target[0] = 0;
-		copy_and_sanitize_path(target, target, path2, '/');
-		return false;
+		if(path2_len != 0) {
+			copy_and_normalize_path(target, target, target_end, path2_data, '/');
+		}
 	}
+
+	// Apply the limit to the normalized result, including its terminator.
+	if(strlen(target) + 1 > SCAP_MAX_PATH_SIZE) {
+		return "/DIR_TOO_LONG/FILENAME_TOO_LONG";
+	}
+
+	return target;
 }
 
-std::string sinsp_utils::concatenate_paths(std::string_view path1, std::string_view path2) {
-	char fullpath[SCAP_MAX_PATH_SIZE];
-	concatenate_paths_(fullpath,
-	                   SCAP_MAX_PATH_SIZE,
-	                   path1.data(),
-	                   (uint32_t)path1.length(),
-	                   path2.data(),
-	                   path2.size());
-	return std::string(fullpath);
+std::string sinsp_utils::concatenate_paths(const std::string_view path1,
+                                           const std::string_view path2) {
+	char target[SCAP_MAX_PATH_SIZE];
+	const auto path1_len = path1.length();
+	const auto path2_len = path2.length();
+	if(path1_len + path2_len + 1 > SCAP_MAX_PATH_SIZE) {
+		return concatenate_paths_normalized(path1.data(), path1_len, path2.data(), path2_len);
+	}
+
+	const auto path1_data = path1.data();
+	const auto path2_data = path2.data();
+	char* target_end = target + SCAP_MAX_PATH_SIZE;
+	if(path2_len != 0 && path2[0] != '/') {
+		memcpy(target, path1_data, path1_len);
+		copy_and_normalize_path(target + path1_len, target, target_end, path2_data, '/');
+	} else {
+		target[0] = 0;
+		copy_and_normalize_path(target, target, target_end, path2_data, '/');
+	}
+	return target;
 }
 
 bool sinsp_utils::is_ipv4_mapped_ipv6(const uint8_t* paddr) {
@@ -842,25 +864,32 @@ void sinsp_utils::ts_to_string(uint64_t ts, std::string* res, bool date, bool ns
 		Time = (sec + thiszone) - s;
 		tm = gmtime(&Time);
 		if(!tm) {
-			bufsize = sprintf(buf, "<date error> ");
+			bufsize = snprintf(buf, sizeof(buf), "<date error> ");
 		} else {
-			bufsize = sprintf(buf,
-			                  "%04d-%02d-%02d ",
-			                  tm->tm_year + 1900,
-			                  tm->tm_mon + 1,
-			                  tm->tm_mday);
+			bufsize = snprintf(buf,
+			                   sizeof(buf),
+			                   "%04d-%02d-%02d ",
+			                   tm->tm_year + 1900,
+			                   tm->tm_mon + 1,
+			                   tm->tm_mday);
 		}
 	}
 
 	if(ns) {
-		sprintf(buf + bufsize,
-		        "%02d:%02d:%02d.%09u",
-		        s / 3600,
-		        (s % 3600) / 60,
-		        s % 60,
-		        (unsigned)nsec);
+		snprintf(buf + bufsize,
+		         sizeof(buf) - bufsize,
+		         "%02d:%02d:%02d.%09u",
+		         s / 3600,
+		         (s % 3600) / 60,
+		         s % 60,
+		         (unsigned)nsec);
 	} else {
-		sprintf(buf + bufsize, "%02d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60);
+		snprintf(buf + bufsize,
+		         sizeof(buf) - bufsize,
+		         "%02d:%02d:%02d",
+		         s / 3600,
+		         (s % 3600) / 60,
+		         s % 60);
 	}
 
 	*res = buf;
@@ -879,7 +908,7 @@ void sinsp_utils::ts_to_iso_8601(uint64_t ts, std::string* res) {
 	}
 
 	*res = buf;
-	if(sprintf(buf, ".%09u", (unsigned)ns) < 0) {
+	if(snprintf(buf, sizeof(buf), ".%09u", (unsigned)ns) < 0) {
 		*res = fmt;
 		return;
 	}
@@ -1757,4 +1786,48 @@ std::string buffer_to_multiline_hex(const char* buf, size_t size) {
 	}
 
 	return ss.str();
+}
+
+bool sinsp_utils::is_sockaddr_valid(const sinsp_evt_param& param) {
+	if(param.empty()) {
+		return false;
+	}
+	const auto family =
+	        *packed::generic_sockaddr::family(reinterpret_cast<const uint8_t*>(param.data()));
+	switch(family) {
+	case PPM_AF_INET:
+		// family(1) + ip(4) + port(2)
+		return param.len() >= 7;
+	case PPM_AF_INET6:
+		// family(1) + ip(16) + port(2)
+		return param.len() >= 19;
+	case PPM_AF_UNIX:
+		// family(1) + path(>=1 null terminator)
+		// The path is used as a C string, so it must be null-terminated within the buffer.
+		return param.len() >= 2 && param.data()[param.len() - 1] == '\0';
+	default:
+		return true;
+	}
+}
+
+bool sinsp_utils::is_socktuple_valid(const sinsp_evt_param& param) {
+	if(param.empty()) {
+		return false;
+	}
+	const auto family =
+	        *packed::generic_tuple::family(reinterpret_cast<const uint8_t*>(param.data()));
+	switch(family) {
+	case PPM_AF_INET:
+		// family(1) + sip(4) + sport(2) + dip(4) + dport(2)
+		return param.len() >= 13;
+	case PPM_AF_INET6:
+		// family(1) + sip(16) + sport(2) + dip(16) + dport(2)
+		return param.len() >= 37;
+	case PPM_AF_UNIX:
+		// family(1) + source(8) + dest(8) + dpath(>=1 null terminator)
+		// The path is used as a C string, so it must be null-terminated within the buffer.
+		return param.len() >= 18 && param.data()[param.len() - 1] == '\0';
+	default:
+		return true;
+	}
 }

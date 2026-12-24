@@ -59,7 +59,7 @@ std::string to_string(boolop);
 class sinsp_filter_check {
 public:
 	sinsp_filter_check();
-	virtual ~sinsp_filter_check() = default;
+	virtual ~sinsp_filter_check();
 
 	//
 	// Sets an inspector to be used internally.
@@ -135,19 +135,17 @@ public:
 	}
 
 	//
-	// Extract the field from the event. If sanitize_strings is true, any
-	// string values are sanitized to remove nonprintable characters.
+	// Extract the field from the event.
 	// By default, this fills the vector with only one value, retrieved by calling the single-result
 	// extract method.
 	// If a NULL value is returned by extract, the vector is emptied.
 	// Subclasses are meant to either override this, or the single-valued extract method.
 	//
 	// \param values [out] the values extracted from the filter check
-	bool extract(sinsp_evt*, std::vector<extract_value_t>& values, bool sanitize_strings = true);
+	bool extract(sinsp_evt*, std::vector<extract_value_t>& values);
 
 	//
-	// Extract a field from the event along with its offsets. If sanitize_strings
-	// is true, any string values are sanitized to remove nonprintable characters.
+	// Extract a field from the event along with its offsets.
 	// By default, this fills the value and offset vectors with only one value,
 	// retrieved by calling the single-result extract method.
 	// If a NULL value is returned by extract, the vectors are emptied.
@@ -157,8 +155,7 @@ public:
 	// \param offsets [out] the field offsets extracted from the filter check
 	bool extract_with_offsets(sinsp_evt*,
 	                          std::vector<extract_value_t>& values,
-	                          std::vector<extract_offset_t>& offsets,
-	                          bool sanitize_strings = true);
+	                          std::vector<extract_offset_t>& offsets);
 
 	//
 	// Compare the field with the constant value obtained from parse_filter_value()
@@ -182,7 +179,7 @@ public:
 	std::shared_ptr<sinsp_filter_extract_cache> m_extract_cache = nullptr;
 	std::shared_ptr<sinsp_filter_cache_metrics> m_cache_metrics = nullptr;
 	boolop m_boolop = BO_NONE;
-	cmpop m_cmpop = CO_NONE;
+	comparator m_cmp;
 
 	char* rawval_to_string(uint8_t* rawval,
 	                       ppm_param_type ptype,
@@ -208,8 +205,7 @@ protected:
 	// Common implementation of extract and the public version of extract_with_offsets.
 	bool extract_with_offsets(sinsp_evt*,
 	                          std::vector<extract_value_t>& values,
-	                          std::vector<extract_offset_t>* offsets,
-	                          bool sanitize_strings = true);
+	                          std::vector<extract_offset_t>* offsets);
 
 	// This is a single-value version of extract for subclasses non supporting extracting
 	// multiple values. By default, this returns NULL.
@@ -218,13 +214,42 @@ protected:
 	// \param values [out] the values extracted from the filter check
 	virtual bool extract_nocache(sinsp_evt* evt,
 	                             std::vector<extract_value_t>& values,
-	                             std::vector<extract_offset_t>* offsets,
-	                             bool sanitize_strings = true);
+	                             std::vector<extract_offset_t>* offsets);
 	// \param len [out] length in bytes for the returned value
-	virtual uint8_t* extract_single(sinsp_evt*, uint32_t* len, bool sanitize_strings = true);
+	virtual uint8_t* extract_single(sinsp_evt*, uint32_t* len);
 
-	bool compare_rhs(cmpop op, ppm_param_type type, const void* operand1, uint32_t op1_len = 0);
-	bool compare_rhs(cmpop op, ppm_param_type type, std::vector<extract_value_t>& values);
+	bool compare_rhs(comparator cmp,
+	                 ppm_param_type type,
+	                 const void* operand1,
+	                 uint32_t op1_len = 0);
+	bool compare_rhs(comparator cmp, ppm_param_type type, std::vector<extract_value_t>& values);
+	bool compare_rhs_with_mod(comparator cmp,
+	                          ppm_param_type type,
+	                          std::vector<extract_value_t>& values);
+	[[nodiscard]] bool matches_rhs_regex(const filter_value_t& item,
+	                                     const uint16_t regex_idx) const;
+	bool matches_rhs_elem(const filter_value_t& item,
+	                      uint16_t i,
+	                      comparator cmp,
+	                      ppm_param_type type);
+	// Return true if the extracted value matches exactly one RHS value.
+	// note: `n_rhs` must be greater than 0.
+	bool matches_one_rhs(const filter_value_t& item,
+	                     uint16_t n_rhs,
+	                     comparator cmp,
+	                     ppm_param_type type);
+	// Return true if the extracted value matches at least one RHS value.
+	// note: `n_rhs` must be greater than 0.
+	bool matches_any_rhs(const filter_value_t& item,
+	                     uint16_t n_rhs,
+	                     comparator cmp,
+	                     ppm_param_type type);
+	// Return true if the extracted value matches all RHS values.
+	// note: `n_rhs` must be greater than 0.
+	bool matches_all_rhs(const filter_value_t& item,
+	                     uint16_t n_rhs,
+	                     comparator cmp,
+	                     ppm_param_type type);
 
 	Json::Value rawval_to_json(uint8_t* rawval,
 	                           ppm_param_type ptype,
@@ -250,7 +275,50 @@ protected:
 	const filter_check_info* m_info = nullptr;
 	uint32_t m_field_id = (uint32_t)-1;
 
+	inline void check_rhs_field_type_consistency() const;
+
+	// Helper that must be used while extracting a single value. It returns a pointer to `val` and
+	// sets `*len` to `sizeof(val)`.
+	template<typename T,
+	         std::enable_if_t<std::is_trivially_copyable_v<T> && !std::is_pointer_v<T>, int> = 0>
+	static uint8_t* extract_single_val(T& val, uint32_t* len) {
+		*len = sizeof(val);
+		return const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(&val));
+	}
+
+	// Helper that must be used while extracting a single string value. It returns a pointer to the
+	// first character of `str` and sets `*len` to the string length.
+	static uint8_t* extract_single_string(const std::string& str, uint32_t* len) {
+		*len = str.size();
+		return const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(str.data()));
+	}
+
+	// Helper that must be used while extracting a single C string value. It returns `str` and sets
+	// `*len` to `strlen(str)`. Returns nullptr if `str` is nullptr, leaving `*len` unset.
+	static uint8_t* extract_single_cstring(const char* str, uint32_t* len) {
+		if(str == nullptr) {
+			return nullptr;
+		}
+		*len = strlen(str);
+		return const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(str));
+	}
+
+	void set_transformed_field(std::unique_ptr<filtercheck_field_info> field) {
+		m_transformed_field = std::move(field);
+	}
+
 private:
+	// Storage for sanitized strings, lazily allocated on the first encountered invalid string.
+	// This is not a plain `std::string` to save space: `std::unique_ptr` adds 8 bytes to the filter
+	// check memory footprint on 64 bits platforms, while `std::string` adds 32 bytes. The smaller
+	// the objects are, the greater is the number of the ones that can fit in cache. The additional
+	// memory cost is only paid (on the heap) if the single filter check ever encounters an invalid
+	// string.
+	std::unique_ptr<std::string> m_sanitized_str_storage;
+	inline filter_value_t craft_filter_value(ppm_param_type type,
+	                                         const void* value,
+	                                         uint32_t len,
+	                                         cmpop op);
 	//
 	// Instead of populating the filter check values with const values extracted at
 	// filter compile time, it populates the filter check values with values extracted
@@ -258,7 +326,6 @@ private:
 	//
 	inline void populate_filter_values_with_rhs_extracted_values(
 	        const std::vector<extract_value_t>& values);
-	inline void check_rhs_field_type_consistency() const;
 
 	std::list<std::unique_ptr<sinsp_filter_transformer>> m_transformers;
 	std::unique_ptr<sinsp_filter_check> m_rhs_filter_check = nullptr;
@@ -271,10 +338,8 @@ private:
 	uint32_t m_val_storages_min_size;
 	uint32_t m_val_storages_max_size;
 
-	struct default_re2_deleter {
-		void operator()(re2::RE2* __ptr) const;
-	};
-	std::unique_ptr<re2::RE2, default_re2_deleter> m_val_regex;
+	// One compiled RE2 per RHS value; populated by add_filter_value for CO_REGEX.
+	std::vector<std::unique_ptr<re2::RE2>> m_val_regexes;
 
 	static constexpr const size_t s_min_filter_value_buf_size = 16;
 	static constexpr const size_t s_max_filter_value_buf_size = 256;

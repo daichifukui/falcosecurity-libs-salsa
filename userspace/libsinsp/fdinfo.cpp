@@ -24,6 +24,66 @@ limitations under the License.
 #include <libsinsp/sinsp_int.h>
 #include <libscap/scap-int.h>
 
+static libsinsp::state::borrowed_state_data get_ipv6_addr_low(const ipv6addr& a) {
+	uint64_t addr;
+	memcpy(&addr, &a.m_b[0], sizeof(uint64_t));
+	return libsinsp::state::borrowed_state_data::from<SS_PLUGIN_ST_UINT64>(addr);
+};
+
+static libsinsp::state::borrowed_state_data get_ipv6_addr_high(const ipv6addr& a) {
+	uint64_t addr;
+	memcpy(&addr, &a.m_b[2], sizeof(uint64_t));
+	return libsinsp::state::borrowed_state_data::from<SS_PLUGIN_ST_UINT64>(addr);
+};
+
+static void set_ipv6_addr_low(ipv6addr& a, const libsinsp::state::borrowed_state_data& state_data) {
+	memcpy(&a.m_b[0], &state_data.data().u64, sizeof(uint64_t));
+};
+
+static void set_ipv6_addr_high(ipv6addr& a,
+                               const libsinsp::state::borrowed_state_data& state_data) {
+	memcpy(&a.m_b[2], &state_data.data().u64, sizeof(uint64_t));
+};
+
+bool sinsp_fdinfo::content_equals(const sinsp_fdinfo& other) const {
+	if(m_type != other.m_type || m_openflags != other.m_openflags || m_flags != other.m_flags ||
+	   m_dev != other.m_dev || m_mount_id != other.m_mount_id || m_ino != other.m_ino ||
+	   m_pid != other.m_pid || m_fd != other.m_fd || m_name != other.m_name ||
+	   m_name_raw != other.m_name_raw) {
+		return false;
+	}
+
+	// Only the union member selected by m_type is meaningful; the tuple
+	// unions expose their bytes (m_all), the server infos are compared
+	// field by field to avoid padding.
+	switch(m_type) {
+	case SCAP_FD_IPV4_SOCK:
+		return memcmp(m_sockinfo.m_ipv4info.m_all,
+		              other.m_sockinfo.m_ipv4info.m_all,
+		              sizeof(m_sockinfo.m_ipv4info.m_all)) == 0;
+	case SCAP_FD_IPV6_SOCK:
+		return memcmp(m_sockinfo.m_ipv6info.m_all,
+		              other.m_sockinfo.m_ipv6info.m_all,
+		              sizeof(m_sockinfo.m_ipv6info.m_all)) == 0;
+	case SCAP_FD_UNIX_SOCK:
+		return memcmp(m_sockinfo.m_unixinfo.m_all,
+		              other.m_sockinfo.m_unixinfo.m_all,
+		              sizeof(m_sockinfo.m_unixinfo.m_all)) == 0;
+	case SCAP_FD_IPV4_SERVSOCK: {
+		const auto& a = m_sockinfo.m_ipv4serverinfo;
+		const auto& b = other.m_sockinfo.m_ipv4serverinfo;
+		return a.m_ip == b.m_ip && a.m_port == b.m_port && a.m_l4proto == b.m_l4proto;
+	}
+	case SCAP_FD_IPV6_SERVSOCK: {
+		const auto& a = m_sockinfo.m_ipv6serverinfo;
+		const auto& b = other.m_sockinfo.m_ipv6serverinfo;
+		return a.m_ip == b.m_ip && a.m_port == b.m_port && a.m_l4proto == b.m_l4proto;
+	}
+	default:
+		return true;
+	}
+}
+
 char sinsp_fdinfo::get_typechar() const {
 	switch(m_type) {
 	case SCAP_FD_FILE_V2:
@@ -119,36 +179,33 @@ const char* sinsp_fdinfo::get_typestring() const {
 	}
 }
 
-sinsp_fdinfo::sinsp_fdinfo(
-        const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>& dyn_fields):
-        table_entry(dyn_fields) {}
+sinsp_fdinfo::sinsp_fdinfo(const std::shared_ptr<libsinsp::state::dynamic_field_infos>& dyn_fields):
+        extensible_struct(dyn_fields) {}
 
-libsinsp::state::static_struct::field_infos sinsp_fdinfo::static_fields() const {
-	return get_static_fields();
-}
-
-libsinsp::state::static_struct::field_infos sinsp_fdinfo::get_static_fields() {
+libsinsp::state::static_field_infos sinsp_fdinfo::get_static_fields() {
 	using self = sinsp_fdinfo;
 
-	libsinsp::state::static_struct::field_infos ret;
-
-	// the m_type is weird because it's a C-defined non-scoped enum, meaning that it
-	// should be represented by default as an integer of word-size (e.g. uint32_t in
-	// most cases). However, the state and plugin API only supports integers, and so
-	// we need to do some smart casting. Our enemy is the platform/compiler dependent
-	// integer size with which the enum could be represented, plus the endianess
-	// of the targeted architecture
-	auto is_big_endian = htonl(12) == 12;  // the chosen number does not matter
-	size_t type_byte_offset = is_big_endian ? (sizeof(scap_fd_type) - 1) : 0;
-	define_static_field<uint8_t>(ret,
-	                             OFFSETOF_STATIC_FIELD(self, m_type) + type_byte_offset,
-	                             "type");
+	libsinsp::state::static_field_infos ret;
+	libsinsp::state::define_static_field<uint8_t>(
+	        ret,
+	        "type",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        auto type = static_cast<uint8_t>(c->m_type);
+		        return libsinsp::state::borrowed_state_data::from<SS_PLUGIN_ST_UINT8, uint8_t>(
+		                type);
+	        },
+	        [](void* in, size_t, const libsinsp::state::borrowed_state_data& in_data) {
+		        uint8_t type;
+		        auto c = static_cast<self*>(in);
+		        in_data.copy_to<SS_PLUGIN_ST_UINT8, uint8_t>(type);
+		        c->m_type = static_cast<scap_fd_type>(type);
+	        });
 
 	// the rest fo the fields are more trivial to expose
 	DEFINE_STATIC_FIELD(ret, self, m_openflags, "open_flags");
 	DEFINE_STATIC_FIELD(ret, self, m_name, "name");
 	DEFINE_STATIC_FIELD(ret, self, m_name_raw, "name_raw");
-	DEFINE_STATIC_FIELD(ret, self, m_oldname, "old_name");
 	DEFINE_STATIC_FIELD(ret, self, m_flags, "flags");
 	DEFINE_STATIC_FIELD(ret, self, m_dev, "dev");
 	DEFINE_STATIC_FIELD(ret, self, m_mount_id, "mount_id");
@@ -166,20 +223,50 @@ libsinsp::state::static_struct::field_infos sinsp_fdinfo::get_static_fields() {
 	                    self,
 	                    m_sockinfo.m_ipv4info.m_fields.m_l4proto,
 	                    "socket_ipv4_l4_proto");
-	define_static_field<uint64_t>(ret,
-	                              OFFSETOF_STATIC_FIELD(self, m_sockinfo.m_ipv6info.m_fields.m_sip),
-	                              "socket_ipv6_src_ip_low");
-	define_static_field<uint64_t>(
+	libsinsp::state::define_static_field<uint64_t>(
 	        ret,
-	        OFFSETOF_STATIC_FIELD(self, m_sockinfo.m_ipv6info.m_fields.m_sip) + 8,
-	        "socket_ipv6_src_ip_high");
-	define_static_field<uint64_t>(ret,
-	                              OFFSETOF_STATIC_FIELD(self, m_sockinfo.m_ipv6info.m_fields.m_dip),
-	                              "socket_ipv6_dest_ip_low");
-	define_static_field<uint64_t>(
+	        "socket_ipv6_src_ip_low",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        return get_ipv6_addr_low(c->m_sockinfo.m_ipv6info.m_fields.m_sip);
+	        },
+	        [](void* in, size_t, const libsinsp::state::borrowed_state_data& in_data) {
+		        auto c = static_cast<self*>(in);
+		        set_ipv6_addr_low(c->m_sockinfo.m_ipv6info.m_fields.m_sip, in_data);
+	        });
+	libsinsp::state::define_static_field<uint64_t>(
 	        ret,
-	        OFFSETOF_STATIC_FIELD(self, m_sockinfo.m_ipv6info.m_fields.m_dip) + 8,
-	        "socket_ipv6_dest_ip_high");
+	        "socket_ipv6_src_ip_high",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        return get_ipv6_addr_high(c->m_sockinfo.m_ipv6info.m_fields.m_sip);
+	        },
+	        [](void* in, size_t, const libsinsp::state::borrowed_state_data& in_data) {
+		        auto c = static_cast<self*>(in);
+		        set_ipv6_addr_high(c->m_sockinfo.m_ipv6info.m_fields.m_sip, in_data);
+	        });
+	libsinsp::state::define_static_field<uint64_t>(
+	        ret,
+	        "socket_ipv6_dest_ip_low",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        return get_ipv6_addr_low(c->m_sockinfo.m_ipv6info.m_fields.m_dip);
+	        },
+	        [](void* in, size_t, const libsinsp::state::borrowed_state_data& in_data) {
+		        auto c = static_cast<self*>(in);
+		        set_ipv6_addr_low(c->m_sockinfo.m_ipv6info.m_fields.m_dip, in_data);
+	        });
+	libsinsp::state::define_static_field<uint64_t>(
+	        ret,
+	        "socket_ipv6_dest_ip_high",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        return get_ipv6_addr_high(c->m_sockinfo.m_ipv6info.m_fields.m_dip);
+	        },
+	        [](void* in, size_t, const libsinsp::state::borrowed_state_data& in_data) {
+		        auto c = static_cast<self*>(in);
+		        set_ipv6_addr_high(c->m_sockinfo.m_ipv6info.m_fields.m_dip, in_data);
+	        });
 	DEFINE_STATIC_FIELD(ret, self, m_sockinfo.m_ipv6info.m_fields.m_sport, "socket_ipv6_src_port");
 	DEFINE_STATIC_FIELD(ret, self, m_sockinfo.m_ipv6info.m_fields.m_dport, "socket_ipv6_dst_port");
 	DEFINE_STATIC_FIELD(ret,
@@ -192,12 +279,28 @@ libsinsp::state::static_struct::field_infos sinsp_fdinfo::get_static_fields() {
 	                    self,
 	                    m_sockinfo.m_ipv4serverinfo.m_l4proto,
 	                    "socket_ipv4_server_l4_proto");
-	define_static_field<uint64_t>(ret,
-	                              OFFSETOF_STATIC_FIELD(self, m_sockinfo.m_ipv6serverinfo.m_ip),
-	                              "socket_ipv6_server_ip_low");
-	define_static_field<uint64_t>(ret,
-	                              OFFSETOF_STATIC_FIELD(self, m_sockinfo.m_ipv6serverinfo.m_ip) + 8,
-	                              "socket_ipv6_server_ip_high");
+	libsinsp::state::define_static_field<uint64_t>(
+	        ret,
+	        "socket_ipv6_server_ip_low",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        return get_ipv6_addr_low(c->m_sockinfo.m_ipv6serverinfo.m_ip);
+	        },
+	        [](void* in, size_t, const libsinsp::state::borrowed_state_data& in_data) {
+		        auto c = static_cast<self*>(in);
+		        set_ipv6_addr_low(c->m_sockinfo.m_ipv6serverinfo.m_ip, in_data);
+	        });
+	libsinsp::state::define_static_field<uint64_t>(
+	        ret,
+	        "socket_ipv6_server_ip_high",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        return get_ipv6_addr_high(c->m_sockinfo.m_ipv6serverinfo.m_ip);
+	        },
+	        [](void* in, size_t, const libsinsp::state::borrowed_state_data& in_data) {
+		        auto c = static_cast<self*>(in);
+		        set_ipv6_addr_high(c->m_sockinfo.m_ipv6serverinfo.m_ip, in_data);
+	        });
 	DEFINE_STATIC_FIELD(ret, self, m_sockinfo.m_ipv6serverinfo.m_port, "socket_ipv6_server_port");
 	DEFINE_STATIC_FIELD(ret,
 	                    self,
@@ -209,11 +312,8 @@ libsinsp::state::static_struct::field_infos sinsp_fdinfo::get_static_fields() {
 	return ret;
 }
 
-std::string sinsp_fdinfo::tostring_clean() const {
-	std::string tstr = m_name;
-	sanitize_string(tstr);
-
-	return tstr;
+std::string sinsp_fdinfo::tostring() const {
+	return m_name;
 }
 
 void sinsp_fdinfo::add_filename_raw(std::string_view rawpath) {

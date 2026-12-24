@@ -23,6 +23,7 @@ limitations under the License.
 #include <stdio.h>
 #include <algorithm>
 #include <cinttypes>
+#include <vector>
 #include <libscap/strl.h>
 #include <libsinsp/sinsp.h>
 #include <libsinsp/sinsp_int.h>
@@ -107,11 +108,8 @@ static void fd_to_scap(scap_fdinfo& dst, const sinsp_fdinfo& src) {
 static const auto s_threadinfo_static_fields = sinsp_threadinfo::get_static_fields();
 
 sinsp_thread_manager::sinsp_thread_manager(
-        const sinsp_mode& sinsp_mode,
         const sinsp_threadinfo_factory& threadinfo_factory,
         sinsp_observer* const& observer,
-        const std::shared_ptr<const sinsp_plugin>& input_plugin,
-        const bool& large_envs_enabled,
         const timestamper& timestamper,
         const int64_t& sinsp_pid,
         const uint64_t& threads_purging_scan_time_ns,
@@ -119,16 +117,14 @@ sinsp_thread_manager::sinsp_thread_manager(
         const std::shared_ptr<sinsp_stats_v2>& sinsp_stats_v2,
         scap_platform* const& scap_platform,
         scap_t* const& scap_handle,
-        const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>&
-                thread_manager_dyn_fields,
-        const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>& fdtable_dyn_fields,
-        const std::shared_ptr<sinsp_usergroup_manager>& usergroup_manager):
-        built_in_table{s_thread_table_name, &s_threadinfo_static_fields, thread_manager_dyn_fields},
-        m_sinsp_mode{sinsp_mode},
+        const std::shared_ptr<libsinsp::state::dynamic_field_infos>& thread_manager_dyn_fields,
+        const std::shared_ptr<libsinsp::state::dynamic_field_infos>& fdtable_dyn_fields):
+        extensible_table{type_tag<sinsp_threadinfo>{},
+                         s_thread_table_name,
+                         &s_threadinfo_static_fields,
+                         thread_manager_dyn_fields},
         m_threadinfo_factory{threadinfo_factory},
         m_observer{observer},
-        m_input_plugin{input_plugin},
-        m_large_envs_enabled{large_envs_enabled},
         m_timestamper{timestamper},
         m_sinsp_pid{sinsp_pid},
         m_threads_purging_scan_time_ns{threads_purging_scan_time_ns},
@@ -138,8 +134,7 @@ sinsp_thread_manager::sinsp_thread_manager(
         m_scap_handle{scap_handle},
         m_fdtable_dyn_fields{fdtable_dyn_fields},
         m_max_thread_table_size(m_thread_table_default_size),
-        m_last_proc_lookup_period_start(sinsp_utils::get_current_time_ns()),
-        m_usergroup_manager{usergroup_manager} {
+        m_last_proc_lookup_period_start(sinsp_utils::get_current_time_ns()) {
 	clear();
 }
 
@@ -149,6 +144,8 @@ void sinsp_thread_manager::clear() {
 	m_last_tid = -1;
 	m_last_tinfo.reset();
 	m_last_flush_time_ns = 0;
+	m_recently_exited_tids.fill({});
+	m_recently_exited_write_idx = 0;
 }
 
 /* This is called on the table after the `/proc` scan */
@@ -231,14 +228,9 @@ void sinsp_thread_manager::create_thread_dependencies(
 	parent_thread->add_child(tinfo);
 }
 
-/* Can be called when:
- * 1. We crafted a new event to create in clone parsers. (`from_scap_proctable==false`)
- * 2. We are doing a proc scan with a callback or without. (`from_scap_proctable==true`)
- * 3. We are trying to obtain thread info from /proc through `get_thread_ref`
- */
 const std::shared_ptr<sinsp_threadinfo>& sinsp_thread_manager::add_thread(
         std::unique_ptr<sinsp_threadinfo> threadinfo,
-        bool from_scap_proctable) {
+        const bool must_create_thread_dependencies) {
 	/* We have no more space */
 	if(m_threadtable.size() >= m_max_thread_table_size && threadinfo->m_pid != m_sinsp_pid) {
 		if(m_sinsp_stats_v2 != nullptr) {
@@ -259,12 +251,8 @@ const std::shared_ptr<sinsp_threadinfo>& sinsp_thread_manager::add_thread(
 
 	auto tinfo_shared_ptr = std::shared_ptr<sinsp_threadinfo>(std::move(threadinfo));
 
-	if(!from_scap_proctable) {
+	if(must_create_thread_dependencies) {
 		create_thread_dependencies(tinfo_shared_ptr);
-	}
-
-	if(tinfo_shared_ptr->dynamic_fields() != dynamic_fields()) {
-		throw sinsp_exception("adding entry with incompatible dynamic defs to thread table");
 	}
 
 	if(tinfo_shared_ptr->get_fdtable().dynamic_fields() != m_fdtable_dyn_fields) {
@@ -391,7 +379,7 @@ void sinsp_thread_manager::remove_main_thread_fdtable(sinsp_threadinfo* main_thr
 		return;
 	}
 
-	sinsp_fdtable* fd_table_ptr = main_thread->get_fd_table();
+	sinsp_fdtable* fd_table_ptr = main_thread->get_fd_table_mut();
 	if(fd_table_ptr == nullptr) {
 		return;
 	}
@@ -400,15 +388,35 @@ void sinsp_thread_manager::remove_main_thread_fdtable(sinsp_threadinfo* main_thr
 	eparams.m_remove_from_table = false;
 	eparams.m_tinfo = main_thread;
 
-	fd_table_ptr->loop([&](int64_t fd, sinsp_fdinfo& fdinfo) {
+	// Iterate read-only: on_erase_fd only reads the entry unless it has a live
+	// transaction to finalize, in which case it re-fetches a writable
+	// copy-on-write copy itself. This avoids cloning an entire fd table — which
+	// may be shared with other processes' tables via fork inheritance — every
+	// time a process exits, just to notify and then destroy it (historically
+	// the single largest source of cow detaches).
+	//
+	// The fd numbers are snapshotted up front because on_erase_fd's writable
+	// re-fetch may detach the underlying map, which must not happen while the
+	// table is being iterated.
+	std::vector<int64_t> fds;
+	fds.reserve(fd_table_ptr->size());
+	fd_table_ptr->const_loop([&fds](int64_t fd, const sinsp_fdinfo&) {
+		fds.push_back(fd);
+		return true;
+	});
+
+	for(const int64_t fd : fds) {
+		const sinsp_fdinfo* fdinfo = fd_table_ptr->find(fd);
+		if(fdinfo == nullptr) {
+			continue;
+		}
 		// The canceled fd should always be deleted immediately, so if it appears here it means we
 		// have a problem. Note: it looks like that the canceled FD may appear here in case of high
 		// drop, and we need to recover. This was an assertion failure, now removed.
 		eparams.m_fd = fd;
-		eparams.m_fdinfo = &fdinfo;
+		eparams.m_fdinfo = fdinfo;
 		m_observer->on_erase_fd(&eparams);
-		return true;
-	});
+	}
 }
 
 void sinsp_thread_manager::remove_thread(int64_t tid) {
@@ -543,8 +551,18 @@ void sinsp_thread_manager::fix_sockets_coming_from_proc(const bool resolve_hostn
 	});
 }
 
+void sinsp_thread_manager::deduplicate_fd_tables() {
+	sinsp_fdtable::dedup_registry registry;
+	m_threadtable.loop([&](sinsp_threadinfo& tinfo) {
+		if(tinfo.is_main_thread()) {
+			tinfo.get_fdtable().deduplicate_into(registry);
+		}
+		return true;
+	});
+}
+
 void sinsp_thread_manager::clear_thread_pointers(sinsp_threadinfo& tinfo) {
-	sinsp_fdtable* fdt = tinfo.get_fd_table();
+	const sinsp_fdtable* fdt = tinfo.get_fd_table();
 	if(fdt != NULL) {
 		fdt->reset_cache();
 	}
@@ -843,13 +861,13 @@ void sinsp_thread_manager::dump_threads_to_file(scap_dumper_t* dumper) {
 			//
 			// Add the FDs
 			//
-			sinsp_fdtable* fd_table_ptr = tinfo.get_fd_table();
+			const sinsp_fdtable* fd_table_ptr = tinfo.get_fd_table();
 			if(fd_table_ptr == NULL) {
 				return false;
 			}
 
 			bool should_exit = false;
-			fd_table_ptr->loop([&](int64_t fd, sinsp_fdinfo& info) {
+			fd_table_ptr->const_loop([&](int64_t fd, const sinsp_fdinfo& info) {
 				//
 				// Allocate the scap fd info
 				//
@@ -914,19 +932,7 @@ const threadinfo_map_t::ptr_t& sinsp_thread_manager::get_thread(const int64_t ti
 			return m_nullptr_tinfo_ret;
 		}
 
-		scap_threadinfo scap_proc{};
-		bool have_scap_proc = false;
-
-		// leaving scap_proc uninitialized could lead to undefined behaviour.
-		// to be safe we should initialized to zero.
-		memset(&scap_proc, 0, sizeof(scap_threadinfo));
-
-		scap_proc.tid = -1;
-		scap_proc.pid = -1;
-		scap_proc.ptid = -1;
-
-		// unfortunately, sinsp owns the threade factory
-		auto newti = m_threadinfo_factory.create();
+		bool thread_fetched = false;
 
 		if(main_thread) {
 			m_n_main_thread_lookups++;
@@ -939,9 +945,7 @@ const threadinfo_map_t::ptr_t& sinsp_thread_manager::get_thread(const int64_t ti
 			}
 
 			const uint64_t ts_start = sinsp_utils::get_current_time_ns();
-			if(scap_proc_get(m_scap_platform, tid, &scap_proc, scan_sockets) == SCAP_SUCCESS) {
-				have_scap_proc = true;
-			}
+			thread_fetched = scap_proc_get(m_scap_platform, tid, scan_sockets) == SCAP_SUCCESS;
 			const uint64_t ts_end = sinsp_utils::get_current_time_ns();
 
 			m_n_proc_lookups_duration_ns += (ts_end - ts_start);
@@ -957,39 +961,22 @@ const threadinfo_map_t::ptr_t& sinsp_thread_manager::get_thread(const int64_t ti
 			}
 		}
 
-		if(have_scap_proc) {
-			newti->init(scap_proc, is_large_envs_enabled());
-			// we haven't run container detection yet, so use an empty container_id
-			// and hope the usergroup_updater fixes it later
-			m_usergroup_manager->add_user("",
-			                              newti->m_pid,
-			                              newti->m_uid,
-			                              newti->m_gid,
-			                              must_notify_thread_user_update());
-			m_usergroup_manager->add_group("",
-			                               newti->m_pid,
-			                               newti->m_gid,
-			                               must_notify_thread_user_update());
-		} else {
-			//
-			// Add a fake entry to avoid a continuous lookup
-			//
-			newti->m_tid = tid;
-			newti->m_pid = -1;
-			newti->m_ptid = -1;
-			newti->m_reaper_tid = -1;
-			newti->m_not_expired_children = 0;
-			newti->m_comm = "<NA>";
-			newti->m_exe = "<NA>";
-			newti->m_uid = 0xffffffff;
-			newti->m_gid = 0xffffffff;
-			newti->m_loginuid = 0xffffffff;
+		// Add a fake entry to avoid a continuous lookup.
+		if(!thread_fetched) {
+			auto fake_tinfo = m_threadinfo_factory.create();
+			fake_tinfo->m_tid = tid;
+			fake_tinfo->m_pid = -1;
+			fake_tinfo->m_ptid = -1;
+			fake_tinfo->m_reaper_tid = -1;
+			fake_tinfo->m_not_expired_children = 0;
+			fake_tinfo->m_comm = "<NA>";
+			fake_tinfo->m_exe = "<NA>";
+			fake_tinfo->m_uid = 0xffffffff;
+			fake_tinfo->m_gid = 0xffffffff;
+			fake_tinfo->m_loginuid = 0xffffffff;
+			add_thread(std::move(fake_tinfo), true);
 		}
 
-		//
-		// Done. Add the new thread to the list.
-		//
-		add_thread(std::move(newti), false);
 		return find_thread(tid, lookup_only);
 	}
 
@@ -1056,6 +1043,34 @@ sinsp_threadinfo* sinsp_thread_manager::get_ancestor_process(sinsp_threadinfo& t
 
 void sinsp_thread_manager::set_max_thread_table_size(uint32_t value) {
 	m_max_thread_table_size = value;
+}
+
+static constexpr uint64_t make_key(uint64_t ptid, uint64_t tid) {
+	constexpr uint64_t mask32 = 0xFFFFFFFFULL;
+	return ((ptid & mask32) << 32) | (tid & mask32);
+}
+
+void sinsp_thread_manager::record_recently_exited(int64_t tid, int64_t ptid, uint64_t ts) {
+	m_recently_exited_tids[m_recently_exited_write_idx] = {make_key(ptid, tid), ts};
+	m_recently_exited_write_idx = (m_recently_exited_write_idx + 1) % RECENTLY_EXITED_RING_SIZE;
+}
+
+bool sinsp_thread_manager::has_recently_exited(int64_t tid, int64_t ptid, uint64_t ts) const {
+	/* Only match entries within a 2-second window to avoid false positives
+	 * from TID recycling. This matches CLONE_STALE_TIME_NS used elsewhere
+	 * in the clone parsers. The composite (ptid, tid) key provides a second
+	 * layer of protection: both TIDs would need to be recycled simultaneously
+	 * for a false positive to occur.
+	 */
+	static constexpr uint64_t MAX_AGE_NS = 2ULL * 1000000000ULL;
+	const uint64_t key = make_key(ptid, tid);
+	for(size_t i = 0; i < RECENTLY_EXITED_RING_SIZE; i++) {
+		if(m_recently_exited_tids[i].key == key && ts >= m_recently_exited_tids[i].ts &&
+		   (ts - m_recently_exited_tids[i].ts) < MAX_AGE_NS) {
+			return true;
+		}
+	}
+	return false;
 }
 
 std::unique_ptr<libsinsp::state::table_entry> sinsp_thread_manager::new_entry() const {

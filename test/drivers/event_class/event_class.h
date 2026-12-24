@@ -23,6 +23,8 @@ extern "C" {
 #include <driver/feature_gates.h>
 }
 
+#define VALUE_NOT_CORRECT ">>>>> value of the param is not correct. Param id = "
+
 struct param {
 	char* valptr;
 	uint16_t len;
@@ -266,13 +268,6 @@ public:
 	 *
 	 */
 	void parse_event();
-
-	/**
-	 * @brief Check the current engine type
-	 *
-	 * @return true if the current engine is bpf
-	 */
-	bool is_bpf_engine() { return scap_check_current_engine(s_scap_handle, BPF_ENGINE); }
 
 	/**
 	 * @brief Check the current engine type
@@ -554,6 +549,16 @@ public:
 	void assert_numeric_param(int param_num, T param, enum assertion_operators op = EQUAL);
 
 	/**
+	 * @brief Assert that the parameter is a `PT_ABSTIME` holding a moment that has already
+	 * happened: at least 2001-09-09, so a dummy value fails, and no later than now, so a value
+	 * the kernel got wrong fails too. A lower bound on its own accepts most of the ways such a
+	 * parameter can be corrupted.
+	 *
+	 * @param param_num number of the parameter to assert into the event.
+	 */
+	void assert_abstime_param_in_the_past(int param_num);
+
+	/**
 	 * @brief Assert that the parameter is a `charbuf` and
 	 * compare its value with the expected one.
 	 *
@@ -740,6 +745,33 @@ public:
 	 * @param param_num number of the parameter to assert into the event.
 	 */
 	void assert_ptrace_data(int param_num);
+
+	/**
+	 * @brief Assert a keyctl arg captured as PT_DYN.
+	 *  Integer types dispatch to the INT64 path; const char* to the CHARBUF path.
+	 *
+	 * @param param_num number of the parameter to assert.
+	 * @param expected expected value (integral or const char*).
+	 */
+	template<typename T>
+	void assert_keyctl_arg(int param_num, T expected) {
+		assert_param_boundaries(param_num);
+		if constexpr(std::is_same_v<std::decay_t<T>, const char*>) {
+			uint16_t expected_len = sizeof(uint8_t) + (uint16_t)strlen(expected) + 1;
+			assert_param_len(expected_len);
+			ASSERT_EQ(*(uint8_t*)(m_event_params[m_current_param].valptr), PPM_KEYCTL_IDX_CHARBUF)
+			        << VALUE_NOT_CORRECT << m_current_param << std::endl;
+			ASSERT_STREQ((const char*)(m_event_params[m_current_param].valptr + 1), expected)
+			        << VALUE_NOT_CORRECT << m_current_param << std::endl;
+		} else {
+			assert_param_len(sizeof(uint8_t) + sizeof(int64_t));
+			ASSERT_EQ(*(uint8_t*)(m_event_params[m_current_param].valptr), PPM_KEYCTL_IDX_INT64)
+			        << VALUE_NOT_CORRECT << m_current_param << std::endl;
+			ASSERT_EQ(*(int64_t*)(m_event_params[m_current_param].valptr + 1),
+			          static_cast<int64_t>(expected))
+			        << VALUE_NOT_CORRECT << m_current_param << std::endl;
+		}
+	}
 
 	/**
 	 * @brief Some syscalls like `poll` and `ppoll` send

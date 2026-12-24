@@ -20,6 +20,7 @@ limitations under the License.
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 
 // this header is designed to be useful to platform *implementors*
 // i.e. different platforms
@@ -55,13 +56,10 @@ struct scap_platform_vtable {
 	// given a mount id, return the device major:minor
 	// XXX this is Linux-specific
 	uint32_t (*get_device_by_mount_id)(struct scap_platform*,
-	                                   const char* procdir,
+	                                   int64_t tid,
 	                                   unsigned long requested_mount_id);
 
-	int32_t (*get_proc)(struct scap_platform*,
-	                    int64_t tid,
-	                    struct scap_threadinfo* tinfo,
-	                    bool scan_sockets);
+	int32_t (*get_proc)(struct scap_platform*, int64_t tid, bool scan_sockets);
 
 	int32_t (*refresh_proc_table)(struct scap_platform*, struct scap_proclist* proclist);
 	bool (*is_thread_alive)(struct scap_platform*, int64_t pid, int64_t tid, const char* comm);
@@ -76,6 +74,13 @@ struct scap_platform_vtable {
 	                      struct scap_threadinfo* tinfo,
 	                      int fd,
 	                      char* lasterr);
+	int32_t (*get_file_path)(struct scap_platform* platform,
+	                         int64_t pid,
+	                         int64_t fd,
+	                         char* path_buff,
+	                         size_t path_buff_len,
+	                         size_t* path_len,
+	                         char* lasterr);
 
 	// close the platform structure
 	// clean up all data, make it ready for another call to `init_platform`

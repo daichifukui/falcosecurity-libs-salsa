@@ -61,6 +61,24 @@ __weak const volatile uint8_t g_64bit_sampling_syscall_table[SYSCALL_TABLE_SIZE]
  */
 __weak const volatile uint32_t g_ia32_to_64_table[SYSCALL_TABLE_SIZE];
 
+/**
+ * @brief Number of entries in the `auxiliary_maps` array, which userspace sizes.
+ *
+ * The bound for the cross-pool search in auxmap__find_owned_slot(); a runtime bound the
+ * verifier knows, so the loop is accepted and walked exactly as far as the array goes.
+ */
+__weak const volatile uint32_t g_auxmap_pool_entries;
+
+/**
+ * @brief Whether this kernel has the atomics added in 5.12 (BPF_CMPXCHG).
+ *
+ * Userspace probes for it and sets this before load, which picks the branch of auxmap__claim()
+ * that this kernel can run. When the atomics are missing, libpman also has to patch the cmpxchg
+ * out of the dead branch, because a pre-5.12 verifier rejects the instruction whether or not it
+ * can be reached. See prepare_bpf_atomics().
+ */
+__weak const volatile uint8_t g_bpf_atomics;
+
 /*=============================== BPF READ-ONLY GLOBAL VARIABLES ===============================*/
 
 /*=============================== BPF GLOBAL VARIABLES ===============================*/
@@ -75,6 +93,18 @@ __weak bool is_dropping;
  * @brief Pointer we use to understand if we are operating on a socket.
  */
 __weak void *socket_file_ops = NULL;
+
+/**
+ * @brief An integer used by the `dump_task_file` BPF iterator program which specific file to dump
+ * based on its file descriptor. If set to -1, the filter-by-fd logic is not applied.
+ */
+__weak int64_t dump_task_file__fd_filter = -1;
+
+/**
+ * @brief A boolean used by the `dump_task_file` BPF iterator program to determine if socket files
+ * info must be sent to userspace or skipped.
+ */
+__weak bool dump_task_file__must_dump_sockets = true;
 
 /*=============================== BPF GLOBAL VARIABLES ===============================*/
 
@@ -130,6 +160,32 @@ struct {
 	__type(key, uint32_t);
 	__type(value, struct capture_settings);
 } capture_settings __weak SEC(".maps");
+
+#ifdef BPF_ITERATOR_SUPPORT
+
+/**
+ * @brief Global iterator auxiliary map where the iterator event is temporally saved before being
+ * pushed to userspace.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, uint32_t);
+	__type(value, struct auxiliary_map);
+} iter_auxiliary_map __weak SEC(".maps");
+
+/**
+ * @brief Global iterator counters map accounting the number of dropped and processed iterator
+ * events.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, uint32_t);
+	__type(value, struct iter_counters);
+} iter_counters_map __weak SEC(".maps");
+
+#endif /* BPF_ITERATOR_SUPPORT */
 
 /* These maps have one entry for each CPU.
  *

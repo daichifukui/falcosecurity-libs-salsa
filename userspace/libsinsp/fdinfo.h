@@ -74,7 +74,7 @@ union sinsp_sockinfo {
    you get them by calling \ref sinsp_evt::get_fd_info or
    \ref sinsp_threadinfo::get_fd.
 */
-class SINSP_PUBLIC sinsp_fdinfo : public libsinsp::state::table_entry {
+class SINSP_PUBLIC sinsp_fdinfo : public libsinsp::state::extensible_struct {
 public:
 	/*!
 	  \brief FD flags.
@@ -95,23 +95,23 @@ public:
 		FLAGS_IN_BASELINE_RW = (1 << 11),
 		FLAGS_IN_BASELINE_OTHER = (1 << 12),
 		FLAGS_SOCKET_CONNECTED = (1 << 13),
-		FLAGS_IS_CLONED = (1 << 14),
+		// FLAGS_IS_CLONED = (1 << 14), // note: retired (fd tables are shared on fork
+		//                              // and copied on write; "still referenced by
+		//                              // another process" is now is_shared() on the
+		//                              // entry's table). Don't reuse the bit.
 		FLAGS_CONNECTION_PENDING = (1 << 15),
 		FLAGS_CONNECTION_FAILED = (1 << 16),
 		FLAGS_OVERLAY_UPPER = (1 << 17),
 		FLAGS_OVERLAY_LOWER = (1 << 18),
 	};
 
-	sinsp_fdinfo(const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos>& dyn_fields =
-	                     nullptr);
+	sinsp_fdinfo(const std::shared_ptr<libsinsp::state::dynamic_field_infos>& dyn_fields = nullptr);
 	sinsp_fdinfo(sinsp_fdinfo&& o) = default;
 	sinsp_fdinfo& operator=(sinsp_fdinfo&& o) = default;
 	sinsp_fdinfo(const sinsp_fdinfo& o) = default;
 	sinsp_fdinfo& operator=(const sinsp_fdinfo& o) = default;
 
 	virtual ~sinsp_fdinfo() = default;
-
-	libsinsp::state::static_struct::field_infos static_fields() const override;
 
 	virtual std::unique_ptr<sinsp_fdinfo> clone() const {
 		return std::make_unique<sinsp_fdinfo>(*this);
@@ -133,9 +133,9 @@ public:
 	const char* get_typestring() const;
 
 	/*!
-	  \brief Return the fd name, after removing unprintable or invalid characters from it.
+	  \brief Return the string representation of this FD.
 	*/
-	std::string tostring_clean() const;
+	std::string tostring() const;
 
 	/*!
 	  \brief Return true if this is a log device.
@@ -260,14 +260,28 @@ public:
 		return (m_flags & FLAGS_CONNECTION_FAILED) == FLAGS_CONNECTION_FAILED;
 	}
 
-	inline bool is_cloned() const { return (m_flags & FLAGS_IS_CLONED) == FLAGS_IS_CLONED; }
-
 	inline bool is_overlay_upper() const {
 		return (m_flags & FLAGS_OVERLAY_UPPER) == FLAGS_OVERLAY_UPPER;
 	}
 
 	inline bool is_overlay_lower() const {
 		return (m_flags & FLAGS_OVERLAY_LOWER) == FLAGS_OVERLAY_LOWER;
+	}
+
+	inline bool is_close_on_exec() const {
+		if((m_openflags & PPM_O_CLOEXEC) == PPM_O_CLOEXEC) {
+			return true;
+		}
+
+		if(m_type == SCAP_FD_EVENTPOLL && (m_openflags & PPM_EPOLL_CLOEXEC) == PPM_EPOLL_CLOEXEC) {
+			return true;
+		}
+
+		if(m_type == SCAP_FD_MEMFD && (m_openflags & PPM_MFD_CLOEXEC) == PPM_MFD_CLOEXEC) {
+			return true;
+		}
+
+		return false;
 	}
 
 	void add_filename_raw(std::string_view rawpath);
@@ -329,17 +343,34 @@ public:
 		m_flags |= FLAGS_CONNECTION_FAILED;
 	}
 
-	inline void set_is_cloned() { m_flags |= FLAGS_IS_CLONED; }
-
 	inline void set_overlay_upper() { m_flags |= FLAGS_OVERLAY_UPPER; }
 
 	inline void set_overlay_lower() { m_flags |= FLAGS_OVERLAY_LOWER; }
+
+	inline void clear_close_on_exec_bits() {
+		m_openflags &= ~PPM_O_CLOEXEC;
+		m_openflags &= ~PPM_EPOLL_CLOEXEC;
+		m_openflags &= ~PPM_MFD_CLOEXEC;
+	}
+
+	// True if this entry describes the same fd state as `other`: same fd
+	// number, type, flags, identity and name, and (for sockets) the same
+	// tuple. Dynamic fields are not compared; callers deduplicating entries
+	// must exclude entries carrying dynamic field values.
+	//
+	// Virtual for the same reason clone() is: an event processor may build a
+	// subclass carrying extra data (see libsinsp::event_processor::build_fdinfo),
+	// and two entries differing only in that data are not interchangeable, so
+	// answering true for them would let a caller share one where two are needed.
+	// An override must chain to this implementation and compare its own state on
+	// top of it.
+	virtual bool content_equals(const sinsp_fdinfo& other) const;
 
 	/*!
 	  \brief A static version of static_fields()
 	  \return The group of field infos available.
 	 */
-	static static_struct::field_infos get_static_fields();
+	static libsinsp::state::static_field_infos get_static_fields();
 
 	scap_fd_type m_type =
 	        SCAP_FD_UNINITIALIZED;  ///< The fd type, e.g. file, directory, IPv4 socket...
@@ -352,8 +383,6 @@ public:
 	std::string m_name_raw;  // Human readable rendering of this FD. See m_name, only used if fd is
 	                         // a file path. Path is kept "raw" with limited sanitization and
 	                         // without absolute path derivation.
-	std::string m_oldname;  // The name of this fd at the beginning of event parsing. Used to detect
-	                        // name changes that result from parsing an event.
 	uint32_t m_flags = FLAGS_NONE;
 	uint32_t m_dev = 0;
 	uint32_t m_mount_id = 0;

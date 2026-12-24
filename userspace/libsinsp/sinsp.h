@@ -55,7 +55,6 @@ limitations under the License.
 #include <libsinsp/filter/escaping.h>
 #include <libsinsp/filter/parser.h>
 #include <libsinsp/filter/ppm_codes.h>
-#include <libsinsp/gvisor_config.h>
 #include <libsinsp/logger.h>
 #include <libsinsp/mpsc_priority_queue.h>
 #include <libsinsp/plugin.h>
@@ -143,34 +142,39 @@ public:
 	/* Wrappers to open a specific engine. */
 	virtual void open_kmod(unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM,
 	                       const libsinsp::events::set<ppm_sc_code>& ppm_sc_of_interest = {});
-	virtual void open_bpf(const std::string& bpf_path,
-	                      unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM,
-	                      const libsinsp::events::set<ppm_sc_code>& ppm_sc_of_interest = {});
 	virtual void open_nodriver(bool full_proc_scan = false);
 	virtual void open_savefile(const std::string& filename, int fd = 0);
 	virtual void open_plugin(const std::string& plugin_name,
 	                         const std::string& plugin_open_params,
 	                         sinsp_plugin_platform platform_type);
-	virtual void open_gvisor(const std::string& config_path,
-	                         const std::string& root_path,
-	                         bool no_events = false,
-	                         int epoll_timeout = -1);
 	/*[EXPERIMENTAL] This API could change between releases, we are trying to find the right
 	 * configuration to deploy the modern bpf probe: `cpus_for_each_buffer` and `online_only` are
 	 * the 2 experimental params. The first one allows associating more than one CPU to a single
 	 * ring buffer. The last one allows allocating ring buffers only for online CPUs and not for all
-	 * system-available CPUs.
+	 * system-available CPUs. `disable_iterators` disables the BPF iterator support for synchronous
+	 * information fetching, letting scap falling back to the procfs lookups.
 	 */
 	virtual void open_modern_bpf(
 	        unsigned long driver_buffer_bytes_dim = DEFAULT_DRIVER_BUFFER_BYTES_DIM,
 	        uint16_t cpus_for_each_buffer = DEFAULT_CPU_FOR_EACH_BUFFER,
 	        bool online_only = true,
-	        const libsinsp::events::set<ppm_sc_code>& ppm_sc_of_interest = {});
+	        const libsinsp::events::set<ppm_sc_code>& ppm_sc_of_interest = {},
+	        bool disable_iterators = false);
 	virtual void open_test_input(scap_test_input_data* data, sinsp_mode_t mode = SINSP_MODE_TEST);
+	/*!
+	\brief Process a .scap file using a memory buffer.
+
+	The memory buffer must contain one or more scap/pcapng blocks,
+	including the block type, block total length, block body, and block
+	total length (again). It must be processed with \ref next.
+
+	\param buffer_ptr a pointer to the buffer.
+	\param buffer_size_ptr a pointer to the size of the buffer.
+
+	*/
+	virtual void open_raw_block(uint8_t** buffer_ptr, uint64_t* buffer_size_ptr);
 
 	void fseek(uint64_t filepos) { scap_fseek(m_h, filepos); }
-
-	std::string generate_gvisor_config(const std::string& socket_path);
 
 	/*!
 	  \brief Ends a capture and release all resources.
@@ -744,6 +748,8 @@ public:
 	// Create and register a plugin from a shared library pointed
 	// to by filepath, and add it to the inspector.
 	// The created sinsp_plugin is returned.
+	// filepath must be encoded as UTF-8 on Windows.
+
 	std::shared_ptr<sinsp_plugin> register_plugin(const std::string& filepath);
 
 	// Create and register a plugin given a custom API vtable.
@@ -812,6 +818,14 @@ public:
 
 private:
 	void set_input_plugin(const std::string& name, const std::string& params);
+	// Wrapper around `open_common()` handling resource clean up upon failure (exceptions).
+	// Currently, its duty is to free the provided scap platform as well as the allocated scap
+	// handle if something bad happens.
+	void try_open_common(scap_open_args* oargs,
+	                     const scap_vtable* vtable,
+	                     scap_platform* platform,
+	                     sinsp_mode_t mode);
+	// note: don't call it directly; use `try_open_common()` instead.
 	void open_common(scap_open_args* oargs,
 	                 const struct scap_vtable* vtable,
 	                 struct scap_platform* platform,
@@ -902,6 +916,8 @@ private:
 
 	std::shared_ptr<sinsp_thread_pool> m_thread_pool;
 
+	bool m_is_full_procfs_scan_in_progress = false;
+
 	//
 	// The ID of the plugin to use as event input, or zero
 	// if no source plugin should be used as source
@@ -913,8 +929,8 @@ private:
 	//
 	std::string m_input_plugin_open_params;
 
-	const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos> m_thread_manager_dyn_fields;
-	const std::shared_ptr<libsinsp::state::dynamic_struct::field_infos> m_fdtable_dyn_fields;
+	const std::shared_ptr<libsinsp::state::dynamic_field_infos> m_thread_manager_dyn_fields;
+	const std::shared_ptr<libsinsp::state::dynamic_field_infos> m_fdtable_dyn_fields;
 	const sinsp_fdinfo_factory m_fdinfo_factory;
 	// Parameter shared with each single sinsp_fdtable instance.
 	const std::shared_ptr<sinsp_fdtable::ctor_params> m_fdtable_ctor_params;

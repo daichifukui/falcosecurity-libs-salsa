@@ -26,6 +26,7 @@ limitations under the License.
 #include <string>
 #include <vector>
 #include <memory>
+#include <optional>
 
 /** @defgroup filter Filtering events
  * Filtering infrastructure.
@@ -92,6 +93,20 @@ private:
 
 class sinsp_filter_factory {
 public:
+	// Enum describing the type of argument a field accepts
+	enum field_argument_type : uint8_t {
+		ARG_TYPE_NONE = 0,   // No argument
+		ARG_TYPE_INDEX = 1,  // Field accepts index argument (ARG_INDEX)
+		ARG_TYPE_KEY = 2,    // Field accepts key argument (ARG_KEY)
+	};
+
+	// Enum describing if the field supports an argument and if it's required or not
+	enum field_argument_requirement : uint8_t {
+		ARG_REQ_NONE = 0,      // No argument
+		ARG_REQ_ALLOWED = 1,   // Field allows an argument (ARG_ALLOWED)
+		ARG_REQ_REQUIRED = 2,  // Field requires an argument (ARG_REQUIRED)
+	};
+
 	// A struct describing a single filtercheck field ("ka.user")
 	struct filter_field_info {
 		// The name of the field
@@ -113,6 +128,8 @@ public:
 		bool is_skippable() const;
 		bool is_deprecated() const;
 		bool is_list() const;
+		field_argument_type get_argument_type() const;
+		field_argument_requirement is_expecting_arg() const;
 	};
 
 	// Describes a group of filtercheck fields ("ka")
@@ -129,19 +146,26 @@ public:
 
 		std::list<filter_field_info> fields;
 
+		// True if this field class applies to all event sources (not tied to any specific one).
+		bool is_generic = false;
+
 		// Print a terminal-friendly representation of this
 		// field class, including name, description, supported
 		// event sources, and the name and description of each field.
 		std::string as_string(bool verbose,
 		                      const std::set<std::string>& event_sources = std::set<std::string>(),
-		                      bool include_deprecated = false);
+		                      bool include_deprecated = false) const;
 
 		// Print a markdown representation of this
 		// field class, suitable for publication on the documentation
 		// website.
 		std::string as_markdown(
 		        const std::set<std::string>& event_sources = std::set<std::string>(),
-		        bool include_deprecated = false);
+		        bool include_deprecated = false) const;
+
+		// Print a JSON representation of this field class.
+		std::string as_json(const std::set<std::string>& event_sources = std::set<std::string>(),
+		                    bool include_deprecated = false) const;
 
 		// How far to right-justify the name/description/etc block.
 		static uint32_t s_rightblock_start;
@@ -150,7 +174,7 @@ public:
 		static uint32_t s_width;
 
 	private:
-		void wrapstring(const std::string& in, std::ostringstream& os);
+		void wrapstring(const std::string& in, std::ostringstream& os) const;
 	};
 
 	sinsp_filter_factory(sinsp* inspector, filter_check_list& available_checks);
@@ -171,6 +195,73 @@ public:
 protected:
 	sinsp* m_inspector;
 	filter_check_list& m_available_checks;
+};
+
+class SINSP_PUBLIC sinsp_extractor_compiler : private libsinsp::filter::ast::const_expr_visitor {
+public:
+	struct message {
+		std::string msg;
+		libsinsp::filter::ast::pos_info pos;
+	};
+
+	sinsp_extractor_compiler(
+	        const std::shared_ptr<sinsp_filter_factory>& factory,
+	        const libsinsp::filter::ast::expr* fltast,
+	        const std::shared_ptr<sinsp_filter_cache_factory>& cache_factory = nullptr);
+
+	std::unique_ptr<sinsp_filter_check> compile();
+
+	const std::shared_ptr<libsinsp::filter::ast::expr> get_filter_ast() const {
+		return m_internal_flt_ast;
+	}
+
+	const std::shared_ptr<libsinsp::filter::ast::expr>& get_filter_ast() {
+		return m_internal_flt_ast;
+	}
+
+	const libsinsp::filter::ast::pos_info& get_pos() const { return m_pos; }
+
+	const std::vector<message>& get_warnings() const { return m_warnings; }
+
+	const std::vector<std::string>& get_field_values() const;
+
+private:
+	void visit(const libsinsp::filter::ast::and_expr*) override;
+	void visit(const libsinsp::filter::ast::or_expr*) override;
+	void visit(const libsinsp::filter::ast::not_expr*) override;
+	void visit(const libsinsp::filter::ast::identifier_expr*) override;
+	void visit(const libsinsp::filter::ast::value_expr*) override;
+	void visit(const libsinsp::filter::ast::list_expr*) override;
+	void visit(const libsinsp::filter::ast::transformer_list_expr*) override;
+	void visit(const libsinsp::filter::ast::unary_check_expr*) override;
+	void visit(const libsinsp::filter::ast::binary_check_expr*) override;
+	void visit(const libsinsp::filter::ast::field_expr*) override;
+	void visit(const libsinsp::filter::ast::field_transformer_expr*) override;
+	std::string create_filtercheck_name(const std::string& name,
+	                                    const std::optional<std::string>& arg);
+	std::unique_ptr<sinsp_filter_check> create_filtercheck(std::string_view field);
+	void check_value_and_add_warnings(comparator cmp,
+	                                  const libsinsp::filter::ast::pos_info& pos,
+	                                  const std::string& v);
+	void check_warnings_regex_value(const libsinsp::filter::ast::pos_info& pos,
+	                                const std::string& v);
+	void check_warnings_field_value(const libsinsp::filter::ast::pos_info& pos,
+	                                const std::string& str,
+	                                const std::string& strippedstr);
+	void check_warnings_transformer_value(const libsinsp::filter::ast::pos_info& pos,
+	                                      const std::string& str,
+	                                      const std::string& strippedstr);
+
+	libsinsp::filter::ast::pos_info m_pos;
+	std::unique_ptr<sinsp_filter_check> m_last_node_field;
+	std::string m_flt_str;
+	std::vector<std::string> m_field_values;
+	std::shared_ptr<libsinsp::filter::ast::expr> m_internal_flt_ast;
+	const libsinsp::filter::ast::expr* m_flt_ast = nullptr;
+	std::shared_ptr<sinsp_filter_factory> m_factory;
+	std::shared_ptr<sinsp_filter_cache_factory> m_cache_factory;
+	std::vector<message> m_warnings;
+	sinsp_filter_check_list m_default_filterlist;
 };
 
 /*!
@@ -250,13 +341,15 @@ private:
 	void visit(const libsinsp::filter::ast::identifier_expr*) override;
 	void visit(const libsinsp::filter::ast::value_expr*) override;
 	void visit(const libsinsp::filter::ast::list_expr*) override;
+	void visit(const libsinsp::filter::ast::transformer_list_expr*) override;
 	void visit(const libsinsp::filter::ast::unary_check_expr*) override;
 	void visit(const libsinsp::filter::ast::binary_check_expr*) override;
 	void visit(const libsinsp::filter::ast::field_expr*) override;
 	void visit(const libsinsp::filter::ast::field_transformer_expr*) override;
-	std::string create_filtercheck_name(const std::string& name, const std::string& arg);
+	std::string create_filtercheck_name(const std::string& name,
+	                                    const std::optional<std::string>& arg);
 	std::unique_ptr<sinsp_filter_check> create_filtercheck(std::string_view field);
-	void check_value_and_add_warnings(cmpop op,
+	void check_value_and_add_warnings(comparator cmp,
 	                                  const libsinsp::filter::ast::pos_info& pos,
 	                                  const std::string& v);
 	void check_warnings_regex_value(const libsinsp::filter::ast::pos_info& pos,

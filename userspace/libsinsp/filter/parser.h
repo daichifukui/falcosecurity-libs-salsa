@@ -44,14 +44,18 @@ class RE2;
 //                             | Identifier
 //                             | '(' Expr ')'
 //     FieldTransformer       ::= FieldTransformerType FieldTransformerTail
-//     FieldTransformerTail   ::= FieldTransformerArg ')'
+//     FieldTransformerTail   ::= FieldTransformerArg ( ',' FieldTransformerArg )* ')'
+//                                ('[' FieldArg ']')?
 //     FieldTransformerArg    ::= FieldTransformer
-//                             | Field
+//                             | Field | QuotedStr | NumValue | TransformerList
+//     TransformerList        ::= '(' ( TransformerListArg (',' TransformerListArg)* )? ')'
+//     TransformerListArg     ::= Field | FieldTransformer | QuotedStr | NumValue
 //     FieldTransformerOrVal  ::= FieldTransformer
 //                             | FieldTransformerVal Field ')'
 //     Condition           ::= UnaryOperator
 //                             | NumOperator (NumValue | FieldTransformerOrVal)
 //                             | StrOperator (StrValue | FieldTransformerOrVal)
+//                             | StrOperator StrOperatorModifier ListValue
 //                             | ListOperator (ListValue | FieldTransformerOrVal)
 //     ListValue           ::= '(' (StrValue (',' StrValue)*)* ')'
 //                             | Identifier
@@ -72,9 +76,11 @@ class RE2;
 //                             | 'iglob '
 //                             | 'startswith '
 //                             | 'regex '
+//     StrOperatorModifier ::= 'oneof ' | 'anyof ' | 'allof '
 //     ListOperator        ::= 'in' | 'intersects' | 'pmatch'
 //     FieldTransformerVal    ::= 'val('
 //     FieldTransformerType   ::= 'tolower(' | 'toupper(' | 'b64(' | 'basename(' | 'len('
+//                             | 'join(' | 'concat(' | 'getopt('
 //
 // Tokens (Regular Expressions):
 //     Identifier          ::= [a-zA-Z]+[a-zA-Z0-9_]*
@@ -148,6 +154,8 @@ public:
 	*/
 	std::unique_ptr<ast::expr> parse();
 
+	std::unique_ptr<ast::expr> parse_field_or_transformer();
+
 private:
 	std::unique_ptr<ast::expr> parse_or();
 	std::unique_ptr<ast::expr> parse_and();
@@ -155,11 +163,16 @@ private:
 	std::unique_ptr<ast::expr> parse_embedded_remainder();
 	std::unique_ptr<ast::expr> parse_check();
 	std::unique_ptr<ast::expr> parse_list_value();
+	std::unique_ptr<ast::expr> try_parse_list_expr();
 	std::unique_ptr<ast::expr> parse_field_remainder(std::string fieldname,
 	                                                 const libsinsp::filter::ast::pos_info& pos);
 	std::unique_ptr<ast::expr> parse_field_or_transformer_remainder(
 	        std::string transformer,
 	        const libsinsp::filter::ast::pos_info& pos);
+	std::optional<std::string> parse_optional_field_arg();
+	std::unique_ptr<ast::expr> parse_field_transformer_arg(const ast::pos_info& pos);
+	std::unique_ptr<ast::expr> parse_transformer_list(const ast::pos_info& pos);
+	std::unique_ptr<ast::expr> parse_transformer_list_arg(const ast::pos_info& pos);
 	std::unique_ptr<ast::expr> parse_condition(std::unique_ptr<ast::expr> left,
 	                                           const libsinsp::filter::ast::pos_info& pos);
 	std::unique_ptr<ast::expr> parse_list_value_or_transformer();
@@ -177,6 +190,9 @@ private:
 	inline bool lex_unary_op();
 	inline bool lex_num_op();
 	inline bool lex_str_op();
+	inline bool lex_str_op_modifier();
+	inline bool list_value_follows();
+	inline bool bool_keyword_follows();
 	inline bool lex_list_op();
 	inline bool lex_field_transformer_val();
 	inline bool lex_field_transformer_type();

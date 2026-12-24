@@ -22,9 +22,17 @@ limitations under the License.
 #include <driver/feature_gates.h>
 #include <bpf/libbpf.h>
 
+#include <stdbool.h>
+
 typedef struct {
 	char *name;
+	// Helper this program needs the kernel to provide.
 	enum bpf_func_id feat;
+	// Whether this program needs the kernel's own BPF atomics (5.12), on top of any helper.
+	// Set for programs whose auxmap claim ends up in a subprogram: libbpf leaves a bpf_loop
+	// callback in `.text`, and prepare_bpf_atomics() cannot reach a subprogram to rewrite the
+	// cmpxchg, so a kernel without the atomics would refuse the whole object.
+	bool needs_bpf_atomics;
 } event_prog_t;
 
 // Maximum number of programs to be tried (requiring bpf feat checks) for each event
@@ -58,3 +66,18 @@ enum ttm_sc_code { TTM_CONNECT, TTM_CREAT, TTM_OPEN, TTM_OPENAT, TTM_OPENAT2, TT
 
 // Defined in events_prog_table.c
 extern ttm_progs_t ttm_progs_table[TTM_MAX];
+
+#ifdef BPF_ITERATOR_SUPPORT
+typedef struct {
+	// The eBPF program name.
+	char *name;
+	// Pointer to the boolean flag, in `g_state`, that must be set to indicate if the current
+	// machine provides support for this program.
+	bool *feature_flag;
+} iter_prog_t;
+
+enum iter_prog_code { ITER_PROG_DUMP_TASK, ITER_PROG_DUMP_TASK_FILE, ITER_PROG_MAX };
+
+// Defined in events_prog_table.c
+extern iter_prog_t iter_progs_table[ITER_PROG_MAX];
+#endif  // BPF_ITERATOR_SUPPORT

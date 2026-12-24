@@ -257,7 +257,7 @@ libs_state_counters::libs_state_counters(const std::shared_ptr<sinsp_stats_v2>& 
 		threadinfo_map_t* threadtable = thread_manager->get_threads();
 		if(threadtable != nullptr) {
 			threadtable->loop([this](sinsp_threadinfo& tinfo) {
-				sinsp_fdtable* fdtable = tinfo.get_fd_table();
+				const sinsp_fdtable* fdtable = tinfo.get_fd_table();
 				if(fdtable != nullptr) {
 					this->m_n_fds += fdtable->size();
 				}
@@ -392,7 +392,8 @@ void libs_metrics_collector::snapshot() {
 
 	if((m_metrics_flags & METRICS_V2_KERNEL_COUNTERS) ||
 	   (m_metrics_flags & METRICS_V2_LIBBPF_STATS) ||
-	   (m_metrics_flags & METRICS_V2_KERNEL_COUNTERS_PER_CPU)) {
+	   (m_metrics_flags & METRICS_V2_KERNEL_COUNTERS_PER_CPU) ||
+	   (m_metrics_flags & METRICS_V2_KERNEL_ITER_COUNTERS)) {
 		uint32_t nstats = 0;
 		int32_t rc = 0;
 		// libscap metrics: m_metrics_flags are pushed down from consumers' input,

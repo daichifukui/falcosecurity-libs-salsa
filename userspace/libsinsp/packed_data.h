@@ -23,6 +23,12 @@ limitations under the License.
 // This namespace contains simple helpers allowing to manipulate packed data.
 namespace packed {
 
+namespace generic_tuple {
+inline const uint8_t *family(const uint8_t *tuple) {
+	return tuple;
+}
+}  // namespace generic_tuple
+
 namespace in6_socktuple {
 inline const uint8_t *sip(const uint8_t *tuple) {
 	return tuple + 1;
@@ -66,10 +72,16 @@ inline const uint8_t *source(const uint8_t *tuple) {
 inline const uint8_t *dest(const uint8_t *tuple) {
 	return tuple + 9;
 }
-inline const uint8_t *dpath(const uint8_t *tuple) {
-	return tuple + 17;
+inline const char *dpath(const uint8_t *tuple) {
+	return reinterpret_cast<const char *>(tuple + 17);
 }
 }  // namespace un_socktuple
+
+namespace generic_sockaddr {
+inline const uint8_t *family(const uint8_t *addr) {
+	return addr;
+}
+}  // namespace generic_sockaddr
 
 namespace in6_sockaddr {
 inline const uint8_t *ip(const uint8_t *addr) {
@@ -94,8 +106,8 @@ inline const uint8_t *port(const uint8_t *addr) {
 }  // namespace in_sockaddr
 
 namespace un_sockaddr {
-inline const uint8_t *dpath(const uint8_t *addr) {
-	return addr + 1;
+inline const char *dpath(const uint8_t *addr) {
+	return reinterpret_cast<const char *>(addr + 1);
 }
 }  // namespace un_sockaddr
 
