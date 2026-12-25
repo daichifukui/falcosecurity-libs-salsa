@@ -38,7 +38,7 @@ jobs:
         architecture: [ X64, ARM64 ]
     runs-on: [ "self-hosted", "linux", "${{matrix.architecture}}", "kernel-testing-matrix" ]
     steps:
-      - uses: falcosecurity/kernel-testing@bff51208f221f61475c215c5b05ffd69656905a5
+      - uses: falcosecurity/kernel-testing@0ebb83510fab986c1302050a734a6bcead86b789
         id: kernel_tests
         with:
           libsversion: ${{ inputs.libsversion }}
@@ -46,12 +46,12 @@ jobs:
           build_matrix: 'true'
           images_tag: 'v0.4.0'
 
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ansible_output_${{matrix.architecture}}
           path: ${{ steps.kernel_tests.outputs.ansible_output }}
 
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: matrix_${{matrix.architecture}}
           path: ${{ steps.kernel_tests.outputs.matrix_output }}

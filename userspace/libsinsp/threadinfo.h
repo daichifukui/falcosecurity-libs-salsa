@@ -45,7 +45,10 @@ struct erase_fd_params {
 	bool m_remove_from_table;
 	int64_t m_fd;
 	sinsp_threadinfo* m_tinfo;
-	sinsp_fdinfo* m_fdinfo;
+	// Read-only view of the fd being erased. A consumer that needs to modify
+	// the entry (e.g. finalizing a transaction on a socket) re-fetches a
+	// writable copy-on-write copy via m_tinfo->get_fd_mut(m_fd).
+	const sinsp_fdinfo* m_fdinfo;
 };
 
 /** @defgroup state State management
@@ -57,13 +60,15 @@ struct erase_fd_params {
   An instance of this struct is meant to be shared among all sinsp_threadinfo instances.
 */
 struct sinsp_threadinfo_ctor_params {
-	// The following fields are externally provided and access to them is expected to be
-	// read-only.
+	// The following fields are externally provided and access to them is expected to be read-only.
 	const sinsp_network_interfaces& network_interfaces;
 	const sinsp_fdinfo_factory& fdinfo_factory;
 	const sinsp_fdtable_factory& fdtable_factory;
-	const std::shared_ptr<libsinsp::state::table_entry::dynamic_struct::field_infos>&
-	        thread_manager_dyn_fields;
+	const std::shared_ptr<libsinsp::state::dynamic_field_infos>& thread_manager_dyn_fields;
+	scap_platform* const& scap_plat;
+	// The following fields are externally provided and expected to be populated/updated by the
+	// threadinfo logic.
+	char* scap_plat_lasterr;
 };
 
 /*!
@@ -77,14 +82,12 @@ struct sinsp_threadinfo_ctor_params {
   \note sinsp_threadinfo is also used to keep process state. For the sinsp
    library, a process is just a thread with TID=PID.
 */
-class SINSP_PUBLIC sinsp_threadinfo : public libsinsp::state::table_entry {
+class SINSP_PUBLIC sinsp_threadinfo : public libsinsp::state::extensible_struct {
 public:
 	using ctor_params = sinsp_threadinfo_ctor_params;
 
 	explicit sinsp_threadinfo(const std::shared_ptr<ctor_params>& params);
 	~sinsp_threadinfo() override;
-
-	libsinsp::state::static_struct::field_infos static_fields() const override;
 
 	/*!
 	  \brief Return the name of the process containing this thread, e.g. "top".
@@ -242,20 +245,31 @@ public:
 	  \return Pointer to the FD information, or NULL if the given FD doesn't
 	   exist
 	*/
-	inline sinsp_fdinfo* get_fd(int64_t fd) {
+	// Read-only fd lookup: never detaches a copy-on-write-shared entry. This is
+	// the default; a caller that will modify the entry must use
+	// get_fd_mut() (or sinsp_evt::get_fd_info_mut()). Writing through
+	// a pointer obtained here would corrupt entries still shared with other fd
+	// tables.
+	inline const sinsp_fdinfo* get_fd(int64_t fd) const {
+		if(fd < 0) {
+			return nullptr;
+		}
+		const sinsp_fdtable* fdt = get_fd_table();
+		return (fdt != nullptr) ? fdt->find(fd) : nullptr;
+	}
+
+	// Writable fd lookup: detaches a private copy-on-write copy of a shared
+	// entry so the caller may modify it in place.
+	inline sinsp_fdinfo* get_fd_mut(int64_t fd) {
 		if(fd < 0) {
 			return NULL;
 		}
 
-		sinsp_fdtable* fdt = get_fd_table();
+		sinsp_fdtable* fdt = get_fd_table_mut();
 
 		if(fdt) {
-			sinsp_fdinfo* fdinfo = fdt->find(fd);
+			sinsp_fdinfo* fdinfo = fdt->find_mut(fd);
 			if(fdinfo) {
-				// Its current name is now its old
-				// name. The name might change as a
-				// result of parsing.
-				fdinfo->m_oldname = fdinfo->m_name;
 				return fdinfo;
 			}
 		}
@@ -342,7 +356,9 @@ public:
 	static void populate_args(std::string& args, const sinsp_threadinfo* tinfo);
 
 	/*!
-	  \brief Translate a directory's file descriptor into its path
+	  \brief Translate a directory's file descriptor into its path.
+
+	  The returned path is terminated with a trailing slash.
 	  \param dir_fd  A file descriptor for a directory
 	  \return  A path (or "" if failure)
 	 */
@@ -434,18 +450,18 @@ public:
 	/* Note that `fd_table` should be shared with the main thread only if `PPM_CL_CLONE_FILES`
 	 * is specified. Today we always specify `PPM_CL_CLONE_FILES` for all threads.
 	 */
-	inline sinsp_fdtable* get_fd_table() {
+	inline const sinsp_fdtable* get_fd_table() const {
 		if(!(m_flags & PPM_CL_CLONE_FILES)) {
 			return &m_fdtable;
-		} else {
-			sinsp_threadinfo* root = get_main_thread();
-			return (root == nullptr) ? nullptr : &(root->get_fdtable());
 		}
+		const sinsp_threadinfo* root = get_main_thread();
+		return (root == nullptr) ? nullptr : &(root->get_fdtable());
 	}
 
-	inline const sinsp_fdtable* get_fd_table() const {
-		return const_cast<sinsp_threadinfo*>(this)->get_fd_table();
-	}
+	// Table access for modification: the chokepoint where copy-on-write
+	// will detach state shared with other processes' fd tables. Same
+	// CLONE_FILES routing as the const accessor, so delegate to it.
+	inline sinsp_fdtable* get_fd_table_mut() { return const_cast<sinsp_fdtable*>(get_fd_table()); }
 
 	void init();
 	void init(const scap_threadinfo& pinfo, bool can_load_env_from_proc);
@@ -497,8 +513,7 @@ public:
 	inline void update_main_fdtable() {
 		auto fdtable = get_fd_table();
 		m_main_fdtable =
-		        !fdtable ? nullptr
-		                 : static_cast<const libsinsp::state::base_table*>(fdtable->table_ptr());
+		        !fdtable ? nullptr : static_cast<const libsinsp::state::base_table*>(fdtable);
 	}
 
 	void set_exepath(std::string&& exepath);
@@ -507,7 +522,7 @@ public:
 	  \brief A static version of static_fields()
 	  \return The group of field infos available.
 	 */
-	static static_struct::field_infos get_static_fields();
+	static libsinsp::state::static_field_infos get_static_fields();
 
 protected:
 	// Parameters provided at thread info construction phase.
@@ -548,10 +563,7 @@ private:
 	bool m_parent_loop_detected;
 	libsinsp::state::stl_container_table_adapter<decltype(m_args)> m_args_table_adapter;
 	libsinsp::state::stl_container_table_adapter<decltype(m_env)> m_env_table_adapter;
-	libsinsp::state::stl_container_table_adapter<
-	        decltype(m_cgroups),
-	        libsinsp::state::pair_table_entry_adapter<std::string, std::string>>
-	        m_cgroups_table_adapter;
+	libsinsp::state::stl_container_table_adapter<decltype(m_cgroups)> m_cgroups_table_adapter;
 };
 
 /*@}*/

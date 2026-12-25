@@ -15,6 +15,8 @@
 
 option(USE_BUNDLED_TBB "Enable building of the bundled tbb" ${USE_BUNDLED_DEPS})
 
+include(ExternalProjectToolchain)
+
 if(TBB_INCLUDE_DIR)
 	# we already have tbb
 elseif(NOT USE_BUNDLED_TBB)
@@ -72,6 +74,7 @@ else()
 			set(TBB_FLAGS "${TBB_FLAGS} -Wno-unused-command-line-argument")
 			set(TBB_EMSCRIPTEN "ON")
 		endif()
+		falcosecurity_external_project_cache_args(TBB_EXTERNAL_PROJECT_CACHE_ARGS)
 
 		if(NOT WIN32)
 			ExternalProject_Add(
@@ -86,59 +89,34 @@ else()
 						   -DTBB_OUTPUT_DIR_BASE=lib
 						   -DCMAKE_CXX_FLAGS=${TBB_FLAGS}
 						   -DCMAKE_POSITION_INDEPENDENT_CODE=${ENABLE_PIC}
-						   -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
-						   -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
 						   -DEMSCRIPTEN=${TBB_EMSCRIPTEN}
 						   -DTBB_FILE_TRIM=Off
 						   -DTBB_INSTALL=Off
+				CMAKE_CACHE_ARGS ${TBB_EXTERNAL_PROJECT_CACHE_ARGS}
 				BUILD_BYPRODUCTS ${TBB_LIB}
 				INSTALL_COMMAND ""
 			)
 		else()
-			# see: https://cmake.org/cmake/help/latest/policy/CMP0091.html
-			if(CMAKE_VERSION VERSION_LESS 3.15.0)
-				ExternalProject_Add(
-					tbb
-					PREFIX "${PROJECT_BINARY_DIR}/tbb-prefix"
-					URL "${TBB_SRC_URL}"
-					URL_HASH "${TBB_SRC_URL_HASH}"
-					BUILD_IN_SOURCE 1
-					BUILD_COMMAND ${CMAKE_COMMAND} --build . --target tbb --config
-								  ${CMAKE_BUILD_TYPE}
-					CMAKE_ARGS -DCMAKE_CXX_FLAGS_DEBUG=${FALCOSECURITY_LIBS_DEBUG_FLAGS}
-							   -DCMAKE_CXX_FLAGS_RELEASE=${FALCOSECURITY_LIBS_RELEASE_FLAGS}
-							   -DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
-							   -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
-							   -DTBB_OUTPUT_DIR_BASE=lib
-							   -DCMAKE_CXX_FLAGS="${TBB_FLAGS}"
-							   -DCMAKE_POSITION_INDEPENDENT_CODE=${ENABLE_PIC}
-							   -DTBB_FILE_TRIM=Off
-							   -DTBB_INSTALL=Off
-					BUILD_BYPRODUCTS ${TBB_LIB}
-					INSTALL_COMMAND ""
-				)
-			else()
-				ExternalProject_Add(
-					tbb
-					PREFIX "${PROJECT_BINARY_DIR}/tbb-prefix"
-					URL "${TBB_SRC_URL}"
-					URL_HASH "${TBB_SRC_URL_HASH}"
-					BUILD_IN_SOURCE 1
-					BUILD_COMMAND ${CMAKE_COMMAND} --build . --target tbb --config
-								  ${CMAKE_BUILD_TYPE}
-					CMAKE_ARGS -DCMAKE_POLICY_DEFAULT_CMP0091:STRING=NEW
-							   -DCMAKE_MSVC_RUNTIME_LIBRARY=${CMAKE_MSVC_RUNTIME_LIBRARY}
-							   -DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
-							   -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
-							   -DTBB_OUTPUT_DIR_BASE=lib
-							   -DCMAKE_CXX_FLAGS="${TBB_FLAGS}"
-							   -DCMAKE_POSITION_INDEPENDENT_CODE=${ENABLE_PIC}
-							   -DTBB_FILE_TRIM=Off
-							   -DTBB_INSTALL=Off
-					BUILD_BYPRODUCTS ${TBB_LIB}
-					INSTALL_COMMAND ""
-				)
-			endif()
+			ExternalProject_Add(
+				tbb
+				PREFIX "${PROJECT_BINARY_DIR}/tbb-prefix"
+				URL "${TBB_SRC_URL}"
+				URL_HASH "${TBB_SRC_URL_HASH}"
+				BUILD_IN_SOURCE 1
+				BUILD_COMMAND ${CMAKE_COMMAND} --build . --target tbb --config ${CMAKE_BUILD_TYPE}
+				CMAKE_ARGS -DCMAKE_POLICY_DEFAULT_CMP0091:STRING=NEW
+						   -DCMAKE_MSVC_RUNTIME_LIBRARY=${CMAKE_MSVC_RUNTIME_LIBRARY}
+						   -DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}
+						   -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+						   -DTBB_OUTPUT_DIR_BASE=lib
+						   -DCMAKE_CXX_FLAGS="${TBB_FLAGS}"
+						   -DCMAKE_POSITION_INDEPENDENT_CODE=${ENABLE_PIC}
+						   -DTBB_FILE_TRIM=Off
+						   -DTBB_INSTALL=Off
+				CMAKE_CACHE_ARGS ${TBB_EXTERNAL_PROJECT_CACHE_ARGS}
+				BUILD_BYPRODUCTS ${TBB_LIB}
+				INSTALL_COMMAND ""
+			)
 		endif()
 
 		install(

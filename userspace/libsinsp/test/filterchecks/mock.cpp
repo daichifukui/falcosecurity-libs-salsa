@@ -22,18 +22,6 @@ limitations under the License.
 #include <gtest/gtest.h>
 #include <test_utils.h>
 
-#define RETURN_EXTRACT_VAR(x)  \
-	do {                       \
-		*len = sizeof((x));    \
-		return (uint8_t*)&(x); \
-	} while(0)
-
-#define RETURN_EXTRACT_STRING(x)      \
-	do {                              \
-		*len = (x).size();            \
-		return (uint8_t*)(x).c_str(); \
-	} while(0)
-
 static const filtercheck_field_info sinsp_filter_check_mock_fields[] = {
         {PT_INT64, EPF_NONE, PF_ID, "test.int64", "", ""},
         {PT_CHARBUF, EPF_NONE, PF_NA, "test.charbuf", "", ""},
@@ -73,8 +61,7 @@ public:
 protected:
 	bool extract_nocache(sinsp_evt* evt,
 	                     std::vector<extract_value_t>& values,
-	                     std::vector<extract_offset_t>*,
-	                     bool sanitize_strings) override {
+	                     std::vector<extract_offset_t>*) override {
 		static const char* list_value_1 = "value1";
 		static const char* list_value_2 = "charbuf";
 
@@ -92,27 +79,27 @@ protected:
 			values.push_back(val2);
 			return true;
 		}
-		return sinsp_filter_check::extract_nocache(evt, values, nullptr, sanitize_strings);
+		return sinsp_filter_check::extract_nocache(evt, values, nullptr);
 	}
 
-	uint8_t* extract_single(sinsp_evt*, uint32_t* len, bool sanitize_strings = true) override {
+	uint8_t* extract_single(sinsp_evt*, uint32_t* len) override {
 		*len = 0;
 		switch(m_field_id) {
 		case TYPE_INT64:
 			m_u64_val = 1;
-			RETURN_EXTRACT_VAR(m_u64_val);
+			return extract_single_val(m_u64_val, len);
 		case TYPE_CHARBUF:
 			m_str_val = "charbuf";
-			RETURN_EXTRACT_STRING(m_str_val);
+			return extract_single_string(m_str_val, len);
 		case TYPE_BYTEBUF:
 			m_str_val = "bytebuf";
-			RETURN_EXTRACT_STRING(m_str_val);
+			return extract_single_string(m_str_val, len);
 		case TYPE_MORE_THAN_256:
 			m_str_val = std::string(257, 'a');
-			RETURN_EXTRACT_STRING(m_str_val);
+			return extract_single_string(m_str_val, len);
 		case TYPE_BASE64:
 			m_str_val = "Y2hhcmJ1Zg==";  // base64("charbuf")
-			RETURN_EXTRACT_STRING(m_str_val);
+			return extract_single_string(m_str_val, len);
 		default:
 			throw std::runtime_error("unknown field id: " + std::to_string(m_field_id));
 			break;
@@ -134,7 +121,7 @@ static std::unique_ptr<sinsp_filter_check> create_filtercheck_from_field(sinsp* 
 	filter_list.add_filter_check(std::make_unique<sinsp_filter_check_mock>());
 	sinsp_filter_factory factory(inspector, filter_list);
 	auto check = factory.new_filtercheck(field);
-	check->m_cmpop = op;
+	check->m_cmp = op;
 	check->m_boolop = BO_NONE;
 	check->parse_field_name(field, true, true);
 	return check;

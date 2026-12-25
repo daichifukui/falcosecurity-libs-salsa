@@ -22,12 +22,6 @@ limitations under the License.
 
 using namespace std;
 
-#define RETURN_EXTRACT_VAR(x)  \
-	do {                       \
-		*len = sizeof((x));    \
-		return (uint8_t*)&(x); \
-	} while(0)
-
 static const filtercheck_field_info sinsp_filter_check_utils_fields[] = {
         {PT_UINT64, EPF_NONE, PF_ID, "util.cnt", "Counter", "incremental counter."},
 };
@@ -49,14 +43,12 @@ std::unique_ptr<sinsp_filter_check> sinsp_filter_check_utils::allocate_new() {
 	return std::make_unique<sinsp_filter_check_utils>();
 }
 
-uint8_t* sinsp_filter_check_utils::extract_single(sinsp_evt* evt,
-                                                  uint32_t* len,
-                                                  bool sanitize_strings) {
+uint8_t* sinsp_filter_check_utils::extract_single(sinsp_evt* evt, uint32_t* len) {
 	*len = 0;
 	switch(m_field_id) {
 	case TYPE_CNT:
 		m_cnt++;
-		RETURN_EXTRACT_VAR(m_cnt);
+		return extract_single_val(m_cnt, len);
 	default:
 		ASSERT(false);
 		break;

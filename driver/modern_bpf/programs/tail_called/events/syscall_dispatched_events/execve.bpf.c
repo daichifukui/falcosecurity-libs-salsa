@@ -34,42 +34,32 @@ int BPF_PROG(execve_x, struct pt_regs *regs, long ret) {
 	/* Parameter 1: res (type: PT_ERRNO) */
 	auxmap__store_s64_param(auxmap, ret);
 
-	struct task_struct *task = get_current_task();
-
-	/* In case of success we take `exe` and `args` directly from the kernel
-	 * otherwise we get them from the syscall arguments.
+	/* Keep the heavy args loop in the entry program so tail-called stages
+	 * don't combine tail calls with bpf-to-bpf helper calls on old kernels.
 	 */
-	if(ret == 0) {
-		unsigned long arg_start_pointer = 0;
-		unsigned long arg_end_pointer = 0;
+	unsigned long argv = extract__syscall_argument(regs, 1);
 
-		/* `arg_start` points to the memory area where arguments start.
-		 * We directly read charbufs from there, not pointers to charbufs!
-		 * We will store charbufs directly from memory.
-		 */
-		READ_TASK_FIELD_INTO(&arg_start_pointer, task, mm, arg_start);
-		READ_TASK_FIELD_INTO(&arg_end_pointer, task, mm, arg_end);
+	/* Parameter 2: exe (type: PT_CHARBUF) */
+	/* Parameter 3: args (type: PT_CHARBUFARRAY) */
+	auxmap__store_exe_args_failure(auxmap, (char **)argv);
 
-		/* Parameter 2: exe (type: PT_CHARBUF) */
-		/* We need to extract the len of `exe` arg so we can understand
-		 * the overall length of the remaining args.
-		 */
-		uint16_t exe_arg_len =
-		        auxmap__store_charbuf_param(auxmap, arg_start_pointer, MAX_PROC_EXE, USER);
+	/*=============================== COLLECT PARAMETERS  ===========================*/
 
-		/* Parameter 3: args (type: PT_CHARBUFARRAY) */
-		unsigned long total_args_len = arg_end_pointer - arg_start_pointer;
-		auxmap__store_charbufarray_as_bytebuf(auxmap,
-		                                      arg_start_pointer + exe_arg_len,
-		                                      total_args_len - exe_arg_len,
-		                                      MAX_PROC_ARG_ENV - exe_arg_len);
-	} else {
-		unsigned long argv = extract__syscall_argument(regs, 1);
+	bpf_tail_call(ctx, &syscall_exit_extra_tail_table, T1_EXECVE_X);
+	auxmap__put(auxmap);
+	return 0;
+}
 
-		/* Parameter 2: exe (type: PT_CHARBUF) */
-		/* Parameter 3: args (type: PT_CHARBUFARRAY) */
-		auxmap__store_exe_args_failure(auxmap, (char **)argv);
+SEC("tp_btf/sys_exit")
+int BPF_PROG(t1_execve_x, struct pt_regs *regs, long ret) {
+	struct auxiliary_map *auxmap = auxmap__resume();
+	if(!auxmap) {
+		return 0;
 	}
+
+	/*=============================== COLLECT PARAMETERS  ===========================*/
+
+	struct task_struct *task = get_current_task();
 
 	/* Parameter 4: tid (type: PT_PID) */
 	/* this is called `tid` but it is the `pid`. */
@@ -82,27 +72,23 @@ int BPF_PROG(execve_x, struct pt_regs *regs, long ret) {
 	auxmap__store_s64_param(auxmap, tgid);
 
 	/* Parameter 6: ptid (type: PT_PID) */
-	/* this is called `ptid` but it is the `pgid`. */
-	int64_t pgid = (int64_t)extract__task_xid_nr(task, PIDTYPE_PGID);
-	auxmap__store_s64_param(auxmap, pgid);
+	pid_t ppid = extract__task_ppid_nr(task);
+	auxmap__store_s64_param(auxmap, (int64_t)ppid);
 
 	/* Parameter 7: cwd (type: PT_CHARBUF) */
 	/// TODO: right now we leave the current working directory empty like in the old probe.
 	auxmap__store_empty_param(auxmap);
 
 	/* Parameter 8: fdlimit (type: PT_UINT64) */
-	unsigned long fdlimit = 0;
-	extract__fdlimit(task, &fdlimit);
+	unsigned long fdlimit = extract__fdlimit(task);
 	auxmap__store_u64_param(auxmap, fdlimit);
 
 	/* Parameter 9: pgft_maj (type: PT_UINT64) */
-	unsigned long pgft_maj = 0;
-	extract__pgft_maj(task, &pgft_maj);
+	unsigned long pgft_maj = extract__pgft_maj(task);
 	auxmap__store_u64_param(auxmap, pgft_maj);
 
 	/* Parameter 10: pgft_min (type: PT_UINT64) */
-	unsigned long pgft_min = 0;
-	extract__pgft_min(task, &pgft_min);
+	unsigned long pgft_min = extract__pgft_min(task);
 	auxmap__store_u64_param(auxmap, pgft_min);
 
 	struct mm_struct *mm = NULL;
@@ -125,16 +111,14 @@ int BPF_PROG(execve_x, struct pt_regs *regs, long ret) {
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
-	/* We have to split here the bpf program, otherwise, it is too large
-	 * for the verifier (limit 1000000 instructions).
-	 */
-	bpf_tail_call(ctx, &syscall_exit_extra_tail_table, T1_EXECVE_X);
+	bpf_tail_call(ctx, &syscall_exit_extra_tail_table, T2_EXECVE_X);
+	auxmap__put(auxmap);
 	return 0;
 }
 
 SEC("tp_btf/sys_exit")
-int BPF_PROG(t1_execve_x, struct pt_regs *regs, long ret) {
-	struct auxiliary_map *auxmap = auxmap__get();
+int BPF_PROG(t2_execve_x, struct pt_regs *regs, long ret) {
+	struct auxiliary_map *auxmap = auxmap__resume();
 	if(!auxmap) {
 		return 0;
 	}
@@ -146,39 +130,21 @@ int BPF_PROG(t1_execve_x, struct pt_regs *regs, long ret) {
 	/* Parameter 15: cgroups (type: PT_CHARBUFARRAY) */
 	auxmap__store_cgroups_param(auxmap, task);
 
-	/* In case of success we take `env` directly from the kernel
-	 * otherwise we get them from the syscall arguments.
-	 */
-	if(ret == 0) {
-		unsigned long env_start_pointer = 0;
-		unsigned long env_end_pointer = 0;
-
-		READ_TASK_FIELD_INTO(&env_start_pointer, task, mm, env_start);
-		READ_TASK_FIELD_INTO(&env_end_pointer, task, mm, env_end);
-
-		/* Parameter 16: env (type: PT_CHARBUFARRAY) */
-		auxmap__store_charbufarray_as_bytebuf(auxmap,
-		                                      env_start_pointer,
-		                                      env_end_pointer - env_start_pointer,
-		                                      MAX_PROC_ARG_ENV);
-	} else {
-		/* Parameter 16: env (type: PT_CHARBUFARRAY) */
-		unsigned long envp = extract__syscall_argument(regs, 2);
-		auxmap__store_env_failure(auxmap, (char **)envp);
-	}
+	/* Parameter 16: env (type: PT_CHARBUFARRAY) */
+	unsigned long envp = extract__syscall_argument(regs, 2);
+	auxmap__store_env_failure(auxmap, (char **)envp);
 
 	/* Parameter 17: tty (type: PT_INT32) */
-	uint32_t tty = exctract__tty(task);
-	auxmap__store_u32_param(auxmap, (uint32_t)tty);
+	uint32_t tty = extract__tty(task);
+	auxmap__store_u32_param(auxmap, tty);
 
 	/* Parameter 18: vpgid (type: PT_PID) */
 	pid_t vpgid = extract__task_xid_vnr(task, PIDTYPE_PGID);
 	auxmap__store_s64_param(auxmap, (int64_t)vpgid);
 
 	/* Parameter 19: loginuid (type: PT_UID) */
-	uint32_t loginuid;
-	extract__loginuid(task, &loginuid);
-	auxmap__store_u32_param(auxmap, (uint32_t)loginuid);
+	uint32_t loginuid = extract__loginuid(task);
+	auxmap__store_u32_param(auxmap, loginuid);
 
 	/* Parameter 20: flags (type: PT_FLAGS32) */
 	uint32_t flags = 0;
@@ -213,57 +179,34 @@ int BPF_PROG(t1_execve_x, struct pt_regs *regs, long ret) {
 	auxmap__store_u64_param(auxmap, cap_effective);
 
 	/* Parameter 24: exe_file ino (type: PT_UINT64) */
-	uint64_t ino = 0;
-	extract__ino_from_inode(exe_inode, &ino);
+	uint64_t ino = extract__ino_from_inode(exe_inode);
 	auxmap__store_u64_param(auxmap, ino);
 
 	/* Parameter 25: exe_file ctime (last status change time, epoch value in nanoseconds) (type:
 	 * PT_ABSTIME) */
 	struct timespec64 time = {0, 0};
-	if(bpf_core_field_exists(exe_inode->i_ctime)) {
-		BPF_CORE_READ_INTO(&time, exe_inode, i_ctime);
-	} else {
-		struct inode___v6_6 *exe_inode_v6_6 = (void *)exe_inode;
-		if(bpf_core_field_exists(exe_inode_v6_6->__i_ctime)) {
-			BPF_CORE_READ_INTO(&time, exe_inode_v6_6, __i_ctime);
-		} else {
-			struct inode___v6_11 *exe_inode_v6_11 = (void *)exe_inode;
-			BPF_CORE_READ_INTO(&time.tv_sec, exe_inode_v6_11, i_ctime_sec);
-			BPF_CORE_READ_INTO(&time.tv_nsec, exe_inode_v6_11, i_ctime_nsec);
-		}
-	}
+	extract__ctime_from_inode(exe_inode, &time);
 	auxmap__store_u64_param(auxmap, extract__epoch_ns_from_time(time));
 
 	/* Parameter 26: exe_file mtime (last modification time, epoch value in nanoseconds) (type:
 	 * PT_ABSTIME) */
-	if(bpf_core_field_exists(exe_inode->i_mtime)) {
-		BPF_CORE_READ_INTO(&time, exe_inode, i_mtime);
-	} else {
-		struct inode___v6_7 *exe_inode_v6_7 = (void *)exe_inode;
-		if(bpf_core_field_exists(exe_inode_v6_7->__i_mtime)) {
-			BPF_CORE_READ_INTO(&time, exe_inode_v6_7, __i_mtime);
-		} else {
-			struct inode___v6_11 *exe_inode_v6_11 = (void *)exe_inode;
-			BPF_CORE_READ_INTO(&time.tv_sec, exe_inode_v6_11, i_mtime_sec);
-			BPF_CORE_READ_INTO(&time.tv_nsec, exe_inode_v6_11, i_mtime_nsec);
-		}
-	}
+	extract__mtime_from_inode(exe_inode, &time);
 	auxmap__store_u64_param(auxmap, extract__epoch_ns_from_time(time));
 
 	/* Parameter 27: euid (type: PT_UID) */
-	uint32_t euid;
-	extract__euid(task, &euid);
+	uint32_t euid = extract__euid(task);
 	auxmap__store_u32_param(auxmap, euid);
 
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
-	bpf_tail_call(ctx, &syscall_exit_extra_tail_table, T2_EXECVE_X);
+	bpf_tail_call(ctx, &syscall_exit_extra_tail_table, T3_EXECVE_X);
+	auxmap__put(auxmap);
 	return 0;
 }
 
 SEC("tp_btf/sys_exit")
-int BPF_PROG(t2_execve_x, struct pt_regs *regs, long ret) {
-	struct auxiliary_map *auxmap = auxmap__get();
+int BPF_PROG(t3_execve_x, struct pt_regs *regs, long ret) {
+	struct auxiliary_map *auxmap = auxmap__resume();
 	if(!auxmap) {
 		return 0;
 	}
@@ -271,21 +214,16 @@ int BPF_PROG(t2_execve_x, struct pt_regs *regs, long ret) {
 	/*=============================== COLLECT PARAMETERS  ===========================*/
 
 	struct task_struct *task = get_current_task();
-	struct file *exe_file = extract__exe_file_from_task(task);
 
 	/* Parameter 28: trusted_exepath (type: PT_FSPATH) */
-	if(exe_file != NULL) {
-		auxmap__store_d_path_approx(auxmap, &(exe_file->f_path));
-	} else {
-		auxmap__store_empty_param(auxmap);
-	}
+	auxmap__store_task_exe_file_path(auxmap, task);
 
 	/* Parameter 29: pgid (type: PT_PID) */
-	auxmap__store_pgid(auxmap, task);
+	pid_t pgid = extract__task_xid_nr(task, PIDTYPE_PGID);
+	auxmap__store_s64_param(auxmap, (int64_t)pgid);
 
 	/* Parameter 30: egid (type: PT_GID) */
-	uint32_t egid;
-	extract__egid(task, &egid);
+	uint32_t egid = extract__egid(task);
 	auxmap__store_u32_param(auxmap, egid);
 
 	/* Parameter 31: filename (type: PT_FSPATH) */

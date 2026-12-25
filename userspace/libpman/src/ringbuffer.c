@@ -26,41 +26,41 @@ limitations under the License.
 #include <driver/ppm_events_public.h>
 
 #include "ringbuffer_definitions.h"
+#include "support_probing.h"
 
 /* Utility functions object loading */
 
 /* This must be done to please the verifier! At load-time, the verifier must know the
  * size of a map inside the array.
  */
-static int ringbuf_array_set_inner_map() {
-	int err = 0;
-	int inner_map_fd =
-	        bpf_map_create(BPF_MAP_TYPE_RINGBUF, NULL, 0, 0, g_state.buffer_bytes_dim, NULL);
+static int ringbuf_array_set_inner_map(const struct bpf_probe *probe,
+                                       const unsigned long buffer_bytes_dim,
+                                       int32_t *inner_ringbuf_map_fd) {
+	const int inner_map_fd =
+	        bpf_map_create(BPF_MAP_TYPE_RINGBUF, NULL, 0, 0, buffer_bytes_dim, NULL);
 	if(inner_map_fd < 0) {
-		pman_print_error("failed to create the dummy inner map");
+		log_errorf("failed to create the dummy inner map with buffer bytes dim %lu",
+		           buffer_bytes_dim);
 		return errno;
 	}
 
 	/* Set the inner map file descriptor into the outer map. */
-	err = bpf_map__set_inner_map_fd(g_state.skel->maps.ringbuf_maps, inner_map_fd);
+	const int err = bpf_map__set_inner_map_fd(probe->maps.ringbuf_maps, inner_map_fd);
 	if(err) {
-		pman_print_error("failed to set the dummy inner map inside the ringbuf array");
+		log_errorf("failed to set the dummy inner map inside the ringbuf array");
 		close(inner_map_fd);
 		return errno;
 	}
 
 	/* Save to close it after the loading phase. */
-	g_state.inner_ringbuf_map_fd = inner_map_fd;
+	*inner_ringbuf_map_fd = inner_map_fd;
 	return 0;
 }
 
-static int ringbuf_array_set_max_entries() {
-	/* We always allocate a number of entries equal to the available CPUs.
-	 * This doesn't mean that we allocate a ring buffer for every available CPU,
-	 * it means only that every CPU will have an associated entry.
-	 */
-	if(bpf_map__set_max_entries(g_state.skel->maps.ringbuf_maps, g_state.n_possible_cpus)) {
-		pman_print_error("unable to set max entries for the ringbuf_array");
+static int ringbuf_array_set_max_entries(const struct bpf_probe *probe,
+                                         const uint32_t max_entries) {
+	if(bpf_map__set_max_entries(probe->maps.ringbuf_maps, max_entries)) {
+		log_errorf("unable to set max entries to %u for the ringbuf_array", max_entries);
 		return errno;
 	}
 	return 0;
@@ -71,7 +71,7 @@ static int allocate_consumer_producer_positions() {
 	g_state.cons_pos = (unsigned long *)calloc(g_state.n_required_buffers, sizeof(unsigned long));
 	g_state.prod_pos = (unsigned long *)calloc(g_state.n_required_buffers, sizeof(unsigned long));
 	if(g_state.cons_pos == NULL || g_state.prod_pos == NULL) {
-		pman_print_error("failed to alloc memory for cons_pos and prod_pos");
+		log_errorf("failed to alloc memory for cons_pos and prod_pos");
 		return errno;
 	}
 	return 0;
@@ -79,13 +79,30 @@ static int allocate_consumer_producer_positions() {
 
 /* Before loading */
 int pman_prepare_ringbuf_array_before_loading() {
-	int err;
-	err = ringbuf_array_set_inner_map();
-	err = err ?: ringbuf_array_set_max_entries();
+	int err = ringbuf_array_set_inner_map(g_state.skel,
+	                                      g_state.buffer_bytes_dim,
+	                                      &g_state.inner_ringbuf_map_fd);
+	/* We always allocate a number of entries equal to the available CPUs. This doesn't mean that we
+	 * allocate a ring buffer for every available CPU, it means only that every CPU will have an
+	 * associated entry.
+	 */
+	err = err ?: ringbuf_array_set_max_entries(g_state.skel, g_state.n_possible_cpus);
 	/* Allocate consumer positions and producer positions for the ringbuffer. */
 	err = err ?: allocate_consumer_producer_positions();
 	return err;
 }
+
+#ifdef BPF_ITERATOR_SUPPORT
+// Variant of `pman_prepare_ringbuf_array_before_loading()` used for testing BPF iterator programs
+// support.
+int iter_support_probing__prepare_ringbuf_array_before_loading(
+        struct iter_support_probing_ctx *ctx) {
+	const unsigned long page_size = sysconf(_SC_PAGESIZE);
+	int err = ringbuf_array_set_inner_map(ctx->probe, page_size, &ctx->inner_ringbuf_map_fd);
+	err = err ?: ringbuf_array_set_max_entries(ctx->probe, 1);
+	return err;
+}
+#endif  // BPF_ITERATOR_SUPPORT
 
 static bool is_cpu_online(uint16_t cpu_id) {
 	/* CPU 0 is always online */
@@ -120,14 +137,20 @@ static bool is_cpu_online(uint16_t cpu_id) {
 
 /* After loading */
 int pman_finalize_ringbuf_array_after_loading() {
-	int ringubuf_array_fd = -1;
-	char error_message[MAX_ERROR_MESSAGE_LEN];
-	int *ringbufs_fds = (int *)calloc(g_state.n_required_buffers, sizeof(int));
-	if(ringbufs_fds == NULL) {
-		pman_print_error("failed to allocate the ringubufs_fds array");
-		return errno;
-	}
+	int last_errno = EINVAL;
 	bool success = false;
+
+	int ringbuf_array_fd;
+
+	int *ringbufs_fds = (int *)malloc(g_state.n_required_buffers * sizeof(int));
+	if(ringbufs_fds == NULL) {
+		last_errno = errno;
+		log_errorf("failed to allocate the ringbufs_fds array");
+		return last_errno;
+	}
+
+	/* Initialize all fds to -1 so we can distinguish between valid and invalid ones. */
+	memset(ringbufs_fds, -1, g_state.n_required_buffers * sizeof(int));
 
 	/* We don't need anymore the inner map, close it. */
 	close(g_state.inner_ringbuf_map_fd);
@@ -137,13 +160,12 @@ int pman_finalize_ringbuf_array_after_loading() {
 	for(int i = 0; i < g_state.n_required_buffers; i++) {
 		ringbufs_fds[i] =
 		        bpf_map_create(BPF_MAP_TYPE_RINGBUF, NULL, 0, 0, g_state.buffer_bytes_dim, NULL);
-		if(ringbufs_fds[i] <= 0) {
-			snprintf(error_message,
-			         MAX_ERROR_MESSAGE_LEN,
-			         "failed to create the ringbuf map for CPU '%d'. (If you get memory allocation "
-			         "errors try to reduce the buffer dimension)",
-			         i);
-			pman_print_error((const char *)error_message);
+		if(ringbufs_fds[i] < 0) {
+			last_errno = errno;
+			log_errorf(
+			        "failed to create the ringbuf map for CPU '%d'. (If you get memory allocation "
+			        "errors try to reduce the buffer dimension)",
+			        i);
 			goto clean_percpu_ring_buffers;
 		}
 	}
@@ -151,7 +173,8 @@ int pman_finalize_ringbuf_array_after_loading() {
 	/* Create the ringbuf manager */
 	g_state.rb_manager = ring_buffer__new(ringbufs_fds[0], NULL, NULL, NULL);
 	if(!g_state.rb_manager) {
-		pman_print_error("failed to instantiate the ringbuf manager.");
+		last_errno = errno;
+		log_errorf("failed to instantiate the ringbuf manager.");
 		goto clean_percpu_ring_buffers;
 	}
 
@@ -161,20 +184,18 @@ int pman_finalize_ringbuf_array_after_loading() {
 	 */
 	for(int i = 1; i < g_state.n_required_buffers; i++) {
 		if(ring_buffer__add(g_state.rb_manager, ringbufs_fds[i], NULL, NULL)) {
-			snprintf(error_message,
-			         MAX_ERROR_MESSAGE_LEN,
-			         "failed to add the ringbuf map for CPU %d into the manager",
-			         i);
-			pman_print_error((const char *)error_message);
+			last_errno = errno;
+			log_errorf("failed to add the ringbuf map for CPU %d into the manager", i);
 			goto clean_percpu_ring_buffers;
 		}
 	}
 
 	/* `ringbuf_array` is a maps array, every map inside it is a `BPF_MAP_TYPE_RINGBUF`. */
-	ringubuf_array_fd = bpf_map__fd(g_state.skel->maps.ringbuf_maps);
-	if(ringubuf_array_fd <= 0) {
-		pman_print_error("failed to get the ringubuf_array");
-		return errno;
+	ringbuf_array_fd = bpf_map__fd(g_state.skel->maps.ringbuf_maps);
+	if(ringbuf_array_fd < 0) {
+		last_errno = errno;
+		log_errorf("failed to get the ringbuf_array");
+		goto clean_percpu_ring_buffers;
 	}
 
 	/* We need to associate every CPU to the right ring buffer */
@@ -192,21 +213,14 @@ int pman_finalize_ringbuf_array_after_loading() {
 			/* If we arrive here it means that we have too many CPUs for our allocated ring buffers
 			 * so probably we faced a CPU hotplug.
 			 */
-			snprintf(error_message,
-			         MAX_ERROR_MESSAGE_LEN,
-			         "the actual system configuration requires more than '%d' ring buffers",
-			         g_state.n_required_buffers);
-			pman_print_error((const char *)error_message);
+			log_errorf("the actual system configuration requires more than '%d' ring buffers",
+			           g_state.n_required_buffers);
 			goto clean_percpu_ring_buffers;
 		}
 
-		if(bpf_map_update_elem(ringubuf_array_fd, &i, &ringbufs_fds[ringbuf_id], BPF_ANY)) {
-			snprintf(error_message,
-			         MAX_ERROR_MESSAGE_LEN,
-			         "failed to add the ringbuf map for CPU '%d' to ringbuf '%d'",
-			         i,
-			         ringbuf_id);
-			pman_print_error((const char *)error_message);
+		if(bpf_map_update_elem(ringbuf_array_fd, &i, &ringbufs_fds[ringbuf_id], BPF_ANY)) {
+			last_errno = errno;
+			log_errorf("failed to add the ringbuf map for CPU '%d' to ringbuf '%d'", i, ringbuf_id);
 			goto clean_percpu_ring_buffers;
 		}
 
@@ -220,7 +234,7 @@ int pman_finalize_ringbuf_array_after_loading() {
 
 clean_percpu_ring_buffers:
 	for(int i = 0; i < g_state.n_required_buffers; i++) {
-		if(ringbufs_fds[i]) {
+		if(ringbufs_fds[i] >= 0) {
 			close(ringbufs_fds[i]);
 		}
 	}
@@ -230,11 +244,10 @@ clean_percpu_ring_buffers:
 		return 0;
 	}
 
-	close(ringubuf_array_fd);
 	if(g_state.rb_manager) {
 		ring_buffer__free(g_state.rb_manager);
 	}
-	return errno;
+	return last_errno;
 }
 
 static inline void *ringbuf__get_first_ring_event(struct ring *r, int pos) {

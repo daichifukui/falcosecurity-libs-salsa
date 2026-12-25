@@ -72,14 +72,12 @@ int32_t scap_linux_init_platform(struct scap_platform* platform,
 
 	rc = scap_linux_create_iflist(platform);
 	if(rc != SCAP_SUCCESS) {
-		scap_linux_free_platform(platform);
 		return rc;
 	}
 
 	if(oargs->import_users) {
 		rc = scap_linux_create_userlist(platform);
 		if(rc != SCAP_SUCCESS) {
-			scap_linux_free_platform(platform);
 			return rc;
 		}
 	}
@@ -89,7 +87,6 @@ int32_t scap_linux_init_platform(struct scap_platform* platform,
 	                                lasterr,
 	                                true);
 	if(rc != SCAP_SUCCESS) {
-		scap_linux_free_platform(platform);
 		return rc;
 	}
 
@@ -103,7 +100,6 @@ int32_t scap_linux_init_platform(struct scap_platform* platform,
 		        "scap_open_live_int() error creating the process list: %s. Make sure you have "
 		        "root credentials.",
 		        proc_scan_err);
-		scap_linux_free_platform(platform);
 		return rc;
 	}
 
@@ -121,6 +117,7 @@ static const struct scap_platform_vtable scap_linux_platform_vtable = {
         .get_threadlist = scap_linux_get_threadlist,
         .get_fdlist = scap_linux_get_fdlist,
         .get_fdinfo = scap_linux_get_fdinfo,
+        .get_file_path = scap_linux_get_file_path,
         .close_platform = scap_linux_close_platform,
         .free_platform = scap_linux_free_platform,
 };

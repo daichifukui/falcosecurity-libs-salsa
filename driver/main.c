@@ -1164,7 +1164,7 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma) {
 
 			pfn = vmalloc_to_pfn(vmalloc_area_ptr);
 
-			pgprot_val(vma->vm_page_prot) = pgprot_val(PAGE_SHARED) | _PAGE_ENC;
+			vma->vm_page_prot = __pgprot(pgprot_val(PAGE_SHARED) | _PAGE_ENC);
 			ret = remap_pfn_range(vma, useraddr, pfn, PAGE_SIZE, vma->vm_page_prot);
 			if(ret < 0) {
 				pr_err("remap_pfn_range failed (1)\n");
@@ -1202,7 +1202,7 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma) {
 			while(mlength > 0) {
 				pfn = vmalloc_to_pfn(vmalloc_area_ptr);
 
-				pgprot_val(vma->vm_page_prot) = pgprot_val(PAGE_SHARED) | _PAGE_ENC;
+				vma->vm_page_prot = __pgprot(pgprot_val(PAGE_SHARED) | _PAGE_ENC);
 				ret = remap_pfn_range(vma, useraddr, pfn, PAGE_SIZE, vma->vm_page_prot);
 				if(ret < 0) {
 					pr_err("remap_pfn_range failed (1)\n");
@@ -1225,7 +1225,7 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma) {
 			while(mlength > 0) {
 				pfn = vmalloc_to_pfn(vmalloc_area_ptr);
 
-				pgprot_val(vma->vm_page_prot) = pgprot_val(PAGE_SHARED) | _PAGE_ENC;
+				vma->vm_page_prot = __pgprot(pgprot_val(PAGE_SHARED) | _PAGE_ENC);
 				ret = remap_pfn_range(vma, useraddr, pfn, PAGE_SIZE, vma->vm_page_prot);
 				if(ret < 0) {
 					pr_err("remap_pfn_range failed (1)\n");
@@ -1447,6 +1447,7 @@ static inline void drops_buffer_syscall_categories_counters(
 	case PPME_SYSCALL_SETSID_X:
 	case PPME_SYSCALL_UNSHARE_X:
 	case PPME_SYSCALL_CAPSET_X:
+	case PPME_SYSCALL_KEYCTL_X:
 		ring_info->n_drops_buffer_other_interest_exit++;
 		break;
 	case PPME_SYSCALL_CLOSE_X:
@@ -1496,7 +1497,7 @@ static inline int drop_nostate_event(ppm_event_code event_type, struct pt_regs *
 		// cmd arg
 		ppm_syscall_get_arguments(current, regs, args);
 		arg = args[1];
-		if(arg != F_DUPFD && arg != F_DUPFD_CLOEXEC)
+		if(arg != F_DUPFD && arg != F_DUPFD_CLOEXEC && arg != F_SETFD)
 			drop = true;
 		break;
 	default:
@@ -1976,7 +1977,7 @@ static inline bool kmod_in_ia32_syscall(void) {
 #elif defined(CONFIG_ARM64)
 	if(unlikely(task_thread_info(current)->flags & _TIF_32BIT))
 		return true;
-#elif defined(CONFIG_S390)
+#elif defined(CONFIG_S390) && HAS_COMPAT_S390
 	if(unlikely(task_thread_info(current)->flags & _TIF_31BIT))
 		return true;
 #elif defined(CONFIG_PPC64)
@@ -2621,7 +2622,7 @@ static int scap_init(void) {
 	unsigned int cpu;
 	unsigned int num_cpus;
 	int ret;
-	int acrret = 0;
+	int acrret = -1;
 	int j;
 	int n_created_devices = 0;
 	struct device *device = NULL;

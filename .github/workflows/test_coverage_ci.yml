@@ -16,13 +16,13 @@ jobs:
     runs-on: 'ubuntu-24.04'
     steps:
       - name: Checkout Libs ⤵️
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Install deps ⛓️
         run: |
-          sudo apt-get update && sudo apt install -y --no-install-recommends ca-certificates build-essential git clang llvm pkg-config autoconf automake libtool libelf-dev wget libre2-dev libtbb-dev libjq-dev libjsoncpp-dev protobuf-compiler libgtest-dev libprotobuf-dev linux-headers-$(uname -r) gpg gpg-agent gcovr
+          sudo apt-get update && sudo apt install -y --no-install-recommends ca-certificates build-essential git clang llvm pkg-config autoconf automake libtool libelf-dev wget libre2-dev libtbb-dev libjq-dev libjsoncpp-dev libgtest-dev linux-headers-$(uname -r) gpg gpg-agent gcovr
           sudo .github/install-deps.sh
 
       - name: Install cmake 🌊
@@ -36,11 +36,10 @@ jobs:
 
       - name: Generate libsinsp coverage report
         run: |
-          # Exclude gVisor protobuf-generated headers since they generated unrecognizable blocks for gcovr.
-          gcovr --gcov-ignore-parse-errors=all --exclude 'gvisor/pkg/sentry/seccheck/points/.*' --xml -o ./libsinsp.coverage.xml
+          gcovr --gcov-ignore-parse-errors=all --xml -o ./libsinsp.coverage.xml
 
       - name: Upload to codecov
-        uses: codecov/codecov-action@671740ac38dd9b0130fbe1cec585b89eea48d3de # v5.5.2
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
         with:
           fail_ci_if_error: true
           files: ./libsinsp.coverage.xml

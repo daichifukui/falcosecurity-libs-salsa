@@ -25,12 +25,6 @@ limitations under the License.
 
 using namespace std;
 
-#define RETURN_EXTRACT_STRING(x)      \
-	do {                              \
-		*len = (x).size();            \
-		return (uint8_t*)(x).c_str(); \
-	} while(0)
-
 static const filtercheck_field_info sinsp_filter_check_fspath_fields[] = {
         {PT_CHARBUF,
          EPF_NONE,
@@ -106,11 +100,11 @@ sinsp_filter_check_fspath::sinsp_filter_check_fspath()
 };
 
 std::shared_ptr<sinsp_filter_check>
-sinsp_filter_check_fspath::create_event_check(const char* name, cmpop cop, const char* value) {
+sinsp_filter_check_fspath::create_event_check(const char* name, comparator cmp, const char* value) {
 	auto chk = std::make_shared<sinsp_filter_check_event>();
 
 	chk->m_inspector = m_inspector;
-	chk->m_cmpop = cop;
+	chk->m_cmp = cmp;
 	chk->m_boolop = BO_NONE;
 	chk->parse_field_name(name, true, true);
 
@@ -125,7 +119,6 @@ std::shared_ptr<sinsp_filter_check> sinsp_filter_check_fspath::create_fd_check(c
 	auto chk = std::make_shared<sinsp_filter_check_fd>();
 
 	chk->m_inspector = m_inspector;
-	chk->m_cmpop = CO_NONE;
 	chk->m_boolop = BO_NONE;
 	chk->parse_field_name(name, true, true);
 
@@ -281,9 +274,7 @@ static inline std::string format_dirfd(sinsp_evt* evt) {
 	return fd_info_dirfd->m_name + '/';
 }
 
-uint8_t* sinsp_filter_check_fspath::extract_single(sinsp_evt* evt,
-                                                   uint32_t* len,
-                                                   bool sanitize_strings) {
+uint8_t* sinsp_filter_check_fspath::extract_single(sinsp_evt* evt, uint32_t* len) {
 	*len = 0;
 	ASSERT(evt);
 
@@ -347,8 +338,9 @@ uint8_t* sinsp_filter_check_fspath::extract_single(sinsp_evt* evt,
 				}
 				break;
 			}
-			// For the following syscalls, the event fdinfo is set to their dirfd.
-			// Set `sdir` to the dirfd info path.
+			// For the following syscalls the event fdinfo is set to their dirfd:
+			// their fd parameter *is* the dirfd (see get_exit_event_fd_location()),
+			// so sinsp_parser::reset() installs it. Set `sdir` to that dirfd's path.
 			case PPME_SYSCALL_NEWFSTATAT_X:
 			case PPME_SYSCALL_FCHOWNAT_X:
 			case PPME_SYSCALL_FCHMODAT_X:
@@ -411,7 +403,7 @@ uint8_t* sinsp_filter_check_fspath::extract_single(sinsp_evt* evt,
 		}
 	}
 
-	RETURN_EXTRACT_STRING(m_tstr);
+	return extract_single_string(m_tstr, len);
 }
 
 bool sinsp_filter_check_fspath::extract_fspath(sinsp_evt* evt,
@@ -424,7 +416,7 @@ bool sinsp_filter_check_fspath::extract_fspath(sinsp_evt* evt,
 		return false;
 	}
 
-	if(!it->second->extract(extract_evt, values, true) || values.size() != 1) {
+	if(!it->second->extract(extract_evt, values) || values.size() != 1) {
 		return false;
 	}
 

@@ -29,6 +29,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <iomanip>
+#include <json/json.h>
 
 #include <libsinsp/sinsp.h>
 #include <libsinsp/sinsp_int.h>
@@ -36,6 +37,9 @@ limitations under the License.
 #include <libsinsp/filter.h>
 #include <libsinsp/filter/parser.h>
 #include <libsinsp/sinsp_filtercheck.h>
+#include <libsinsp/sinsp_filtercheck_multivalue_transformer.h>
+#include <libsinsp/sinsp_filtercheck_rawstring.h>
+#include <libsinsp/plugin_filtercheck.h>
 #include <libsinsp/filter_compare.h>
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -161,6 +165,223 @@ void sinsp_filter::add_check(std::unique_ptr<sinsp_filter_check> chk) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// sinsp_extractor_compiler implementation
+///////////////////////////////////////////////////////////////////////////////
+sinsp_extractor_compiler::sinsp_extractor_compiler(
+        const std::shared_ptr<sinsp_filter_factory>& factory,
+        const libsinsp::filter::ast::expr* fltast,
+        const std::shared_ptr<sinsp_filter_cache_factory>& cache_factory):
+        m_flt_ast(fltast),
+        m_factory(factory),
+        m_cache_factory(cache_factory) {}
+
+std::unique_ptr<sinsp_filter_check> sinsp_extractor_compiler::compile() {
+	m_warnings.clear();
+
+	// make sure the cache factory is all set
+	if(!m_cache_factory) {
+		// by default, use a factory that enables caching
+		m_cache_factory = std::make_shared<exprstr_sinsp_filter_cache_factory>();
+	}
+
+	m_last_node_field = nullptr;
+	m_flt_ast->accept(this);
+
+	// return compiled filter
+	return std::move(m_last_node_field);
+}
+
+static void throw_unexpected_boolean_expr(const std::string& expr_name) {
+	throw sinsp_exception(std::string("sinsp_extractor_compiler: unexpected '") + expr_name +
+	                      "' expression in extractor AST; "
+	                      "extractor compilation only supports field/transformer expressions, "
+	                      "not boolean logic");
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::and_expr* e) {
+	throw_unexpected_boolean_expr("and");
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::or_expr* e) {
+	throw_unexpected_boolean_expr("or");
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::not_expr* e) {
+	throw_unexpected_boolean_expr("not");
+}
+
+static void throw_unexpected_extractor_expr(const char* expr_desc, const char* unsupported_desc) {
+	throw sinsp_exception(std::string("sinsp_extractor_compiler: unexpected ") + expr_desc +
+	                      " in extractor AST; "
+	                      "extractor compilation only supports field/transformer expressions, "
+	                      "not " +
+	                      unsupported_desc);
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::unary_check_expr*) {
+	throw_unexpected_extractor_expr("unary check expression", "filter checks");
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::binary_check_expr*) {
+	throw_unexpected_extractor_expr("binary check expression", "filter checks");
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::identifier_expr*) {
+	throw_unexpected_extractor_expr("identifier expression", "macro identifiers");
+}
+
+void sinsp_extractor_compiler::check_warnings_regex_value(
+        const libsinsp::filter::ast::pos_info& pos,
+        const std::string& v) {
+	throw sinsp_exception(
+	        "sinsp_extractor_compiler: check_warnings_regex_value should not be called; "
+	        "extractor compilation does not emit warnings");
+}
+
+static void throw_unexpected_warning_check(const char* func_name) {
+	throw sinsp_exception(std::string("sinsp_extractor_compiler: ") + func_name +
+	                      " should not be called; "
+	                      "extractor compilation does not emit warnings");
+}
+
+void sinsp_extractor_compiler::check_warnings_field_value(const libsinsp::filter::ast::pos_info&,
+                                                          const std::string&,
+                                                          const std::string&) {
+	throw_unexpected_warning_check("check_warnings_field_value");
+}
+
+void sinsp_extractor_compiler::check_warnings_transformer_value(
+        const libsinsp::filter::ast::pos_info&,
+        const std::string&,
+        const std::string&) {
+	throw_unexpected_warning_check("check_warnings_transformer_value");
+}
+
+void sinsp_extractor_compiler::check_value_and_add_warnings(comparator,
+                                                            const libsinsp::filter::ast::pos_info&,
+                                                            const std::string&) {
+	throw_unexpected_warning_check("check_value_and_add_warnings");
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::value_expr* e) {
+	m_pos = e->get_pos();
+	m_field_values.clear();
+	m_field_values.push_back(e->value);
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::list_expr* e) {
+	m_pos = e->get_pos();
+	m_field_values = e->values;
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::transformer_list_expr* e) {
+	m_pos = e->get_pos();
+	m_last_node_field = nullptr;
+	std::vector<std::unique_ptr<sinsp_filter_check>> elements;
+	for(auto& c : e->children) {
+		c->accept(this);
+		if(!m_last_node_field) {
+			// if the last node field is null we are on the bottom leaf and
+			// we need to check for "concrete" string/list and add the filterchecks
+			// to enable multivalue transformers.
+			if(m_field_values.size() == 0) {
+				throw sinsp_exception("filter error: unexpected empty transformer list element");
+			}
+			if(m_field_values.size() == 1) {
+				m_last_node_field = std::make_unique<rawstring_check>(m_field_values[0]);
+			} else {
+				m_last_node_field = std::make_unique<list_check>(m_field_values);
+			}
+		}
+		elements.emplace_back(std::move(m_last_node_field));
+	}
+	m_last_node_field = std::make_unique<list_check>(std::move(elements));
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::field_expr* e) {
+	m_pos = e->get_pos();
+	auto field_name = create_filtercheck_name(e->field, e->arg);
+	m_last_node_field = create_filtercheck(field_name);
+	if(m_last_node_field->parse_field_name(field_name, true, true) == -1) {
+		throw sinsp_exception("filter error: can't parse field expression '" + field_name + "'");
+	}
+}
+
+void sinsp_extractor_compiler::visit(const libsinsp::filter::ast::field_transformer_expr* e) {
+	m_pos = e->get_pos();
+	m_last_node_field = nullptr;
+	std::vector<std::unique_ptr<sinsp_filter_check>> args;
+	for(auto& c : e->values) {
+		c->accept(this);
+		if(!m_last_node_field) {
+			// if the last node field is null we are on the bottom leaf and
+			// we need to check for "concrete" string/list and add the filterchecks
+			// to enable multivalue transformers.
+			if(m_field_values.size() == 0) {
+				throw sinsp_exception("filter error: found null child node on '" + e->transformer +
+				                      "' transformer");
+			}
+			if(m_field_values.size() == 1) {
+				m_last_node_field = std::make_unique<rawstring_check>(m_field_values[0]);
+			} else {
+				m_last_node_field = std::make_unique<list_check>(m_field_values);
+			}
+		}
+		args.emplace_back(std::move(m_last_node_field));
+	}
+
+	// apply transformer, ignoring the "identity one" (it's just a syntactic construct)
+	if(e->transformer != "val") {
+		if(args.size() == 1) {
+			if(e->arg) {
+				throw sinsp_exception("filter error: transformer '" + e->transformer +
+				                      "' does not support field arguments");
+			}
+			m_last_node_field = std::move(args[0]);
+			m_last_node_field->add_transformer(filter_transformer_from_str(e->transformer));
+		} else {
+			// multivalue
+			m_last_node_field =
+			        sinsp_filter_multivalue_transformer::create_transformer(e->transformer,
+			                                                                std::move(args),
+			                                                                e->arg);
+		}
+	} else {
+		if(e->arg) {
+			throw sinsp_exception(
+			        "filter error: transformer 'val' does not support field arguments");
+		}
+		m_last_node_field = std::move(args[0]);
+	}
+}
+
+std::string sinsp_extractor_compiler::create_filtercheck_name(
+        const std::string& name,
+        const std::optional<std::string>& arg) {
+	// The filtercheck factories parse the name + arg as a whole.
+	// We keep this for now, but we may want to change this in the future.
+	// todo(jasondellaluce): handle field arg parsing at compilation time
+	std::string fld = name;
+	if(arg) {
+		fld += "[" + *arg + "]";
+	}
+	return fld;
+}
+
+std::unique_ptr<sinsp_filter_check> sinsp_extractor_compiler::create_filtercheck(
+        std::string_view field) {
+	auto chk = m_factory->new_filtercheck(field);
+	if(chk == NULL) {
+		throw sinsp_exception("filter_check called with nonexistent field " + std::string(field));
+	}
+	return chk;
+}
+
+const std::vector<std::string>& sinsp_extractor_compiler::get_field_values() const {
+	return m_field_values;
+}
+
+///////////////////////////////////////////////////////////////////////////////
 // sinsp_filter_compiler implementation
 ///////////////////////////////////////////////////////////////////////////////
 sinsp_filter_compiler::sinsp_filter_compiler(
@@ -268,21 +489,21 @@ void sinsp_filter_compiler::visit(const libsinsp::filter::ast::not_expr* e) {
 static inline void check_op_type_compatibility(sinsp_filter_check& c) {
 	std::string err;
 	auto fi = c.get_transformed_field_info();
-	if(fi && !flt_is_comparable(c.m_cmpop, fi->m_type, fi->is_list(), err)) {
+	if(fi && !flt_is_comparable(c.m_cmp, fi->m_type, fi->is_list(), err)) {
 		throw sinsp_exception("filter error: " + err);
 	}
 }
 
 void sinsp_filter_compiler::visit(const libsinsp::filter::ast::unary_check_expr* e) {
 	m_pos = e->get_pos();
-	m_last_node_field = nullptr;
-	e->left->accept(this);
+	m_last_node_field =
+	        sinsp_extractor_compiler(m_factory, e->left.get(), m_cache_factory).compile();
 	if(!m_last_node_field) {
 		throw sinsp_exception("filter error: missing field in left-hand of unary check");
 	}
 
 	auto check = std::move(m_last_node_field);
-	check->m_cmpop = str_to_cmpop(e->op);
+	check->m_cmp = str_to_cmpop_with_modifier(e->op);
 	check->m_boolop = m_last_boolop;
 	check_op_type_compatibility(*check);
 
@@ -299,7 +520,7 @@ void sinsp_filter_compiler::visit(const libsinsp::filter::ast::unary_check_expr*
 		check->add_transformer(filter_transformer_type::FTR_STORAGE);
 	}
 
-	node_info.m_compare_operator = check->m_cmpop;
+	node_info.m_compare = check->m_cmp;
 	check->m_compare_cache = m_cache_factory->new_compare_cache(e, node_info);
 
 	m_filter->add_check(std::move(check));
@@ -307,7 +528,7 @@ void sinsp_filter_compiler::visit(const libsinsp::filter::ast::unary_check_expr*
 
 static void add_filtercheck_value(sinsp_filter_check* chk, size_t idx, std::string_view value) {
 	std::vector<char> hex_bytes;
-	switch(chk->m_cmpop) {
+	switch(chk->m_cmp.op) {
 	case CO_BCONTAINS:
 	case CO_BSTARTSWITH:
 		if(!sinsp_utils::unhex(value, hex_bytes)) {
@@ -324,8 +545,8 @@ static void add_filtercheck_value(sinsp_filter_check* chk, size_t idx, std::stri
 
 void sinsp_filter_compiler::visit(const libsinsp::filter::ast::binary_check_expr* e) {
 	m_pos = e->get_pos();
-	m_last_node_field = nullptr;
-	e->left->accept(this);
+	m_last_node_field =
+	        sinsp_extractor_compiler(m_factory, e->left.get(), m_cache_factory).compile();
 	if(!m_last_node_field) {
 		throw sinsp_exception("filter error: missing field in left-hand of binary check");
 	}
@@ -350,13 +571,14 @@ void sinsp_filter_compiler::visit(const libsinsp::filter::ast::binary_check_expr
 		check->add_transformer(filter_transformer_type::FTR_STORAGE);
 	}
 
-	check->m_cmpop = str_to_cmpop(e->op);
+	check->m_cmp = str_to_cmpop_with_modifier(e->op);
 	check->m_boolop = m_last_boolop;
 	check_op_type_compatibility(*check);
 
 	// Read the right-hand values of the filtercheck.
 	m_field_values.clear();
-	e->right->accept(this);
+	auto extractor = sinsp_extractor_compiler(m_factory, e->right.get(), m_cache_factory);
+	m_last_node_field = extractor.compile();
 
 	if(m_last_node_field) {
 		// When the lhs is a plugin filter check and the rhs side is again a plugin filter check
@@ -399,7 +621,7 @@ void sinsp_filter_compiler::visit(const libsinsp::filter::ast::binary_check_expr
 		           dynamic_cast<const libsinsp::filter::ast::field_transformer_expr*>(
 		                   cacheable_expr);
 		   val_transf_expr != nullptr && val_transf_expr->transformer == "val") {
-			cacheable_expr = val_transf_expr->value.get();
+			cacheable_expr = val_transf_expr->values[0].get();
 		}
 		m_last_node_field->m_extract_cache =
 		        m_cache_factory->new_extract_cache(cacheable_expr, node_info);
@@ -418,22 +640,23 @@ void sinsp_filter_compiler::visit(const libsinsp::filter::ast::binary_check_expr
 		// We found another field as right-hand side of the comparison
 		check->add_filter_value(std::move(m_last_node_field));
 	} else {
+		const auto& field_values = extractor.get_field_values();
 		// We found no field as right-hand side of the comparison, so we
 		// assume to find some constant values.
 		// For list-related operators ('in', 'intersects', 'pmatch'), the vector
 		// can be filled with more than 1 value, whereas in all other cases we
 		// expect the vector to only have 1 value. We don't check this here, as
 		// the parser is trusted to apply proper grammar checks on this constraint.
-		for(size_t i = 0; i < m_field_values.size(); i++) {
-			check_value_and_add_warnings(check->m_cmpop, e->right->get_pos(), m_field_values[i]);
-			add_filtercheck_value(check.get(), i, m_field_values[i]);
+		for(size_t i = 0; i < field_values.size(); i++) {
+			check_value_and_add_warnings(check->m_cmp, e->right->get_pos(), field_values[i]);
+			add_filtercheck_value(check.get(), i, field_values[i]);
 		}
 	}
 
 	// install cache in the check comparison
 	// note: we don't need to re-install the metrics as the check is implemented
 	// by the same object responsible of the left-hand side field extraction
-	node_info.m_compare_operator = check->m_cmpop;
+	node_info.m_compare = check->m_cmp;
 	check->m_compare_cache = m_cache_factory->new_compare_cache(e, node_info);
 
 	m_filter->add_check(std::move(check));
@@ -512,7 +735,7 @@ void sinsp_filter_compiler::check_warnings_transformer_value(
 	}
 }
 
-void sinsp_filter_compiler::check_value_and_add_warnings(cmpop op,
+void sinsp_filter_compiler::check_value_and_add_warnings(comparator cmp,
                                                          const libsinsp::filter::ast::pos_info& pos,
                                                          const std::string& v) {
 	try {
@@ -524,7 +747,7 @@ void sinsp_filter_compiler::check_value_and_add_warnings(cmpop op,
 		// checks using regex operator are the most performance expensive ones,
 		// so we want to appply few euristics to understand if the check could
 		// be trivially rewritten with simpler operators
-		if(op == CO_REGEX) {
+		if(cmp.op == CO_REGEX) {
 			check_warnings_regex_value(pos, v);
 		}
 
@@ -543,48 +766,37 @@ void sinsp_filter_compiler::check_value_and_add_warnings(cmpop op,
 }
 
 void sinsp_filter_compiler::visit(const libsinsp::filter::ast::value_expr* e) {
-	m_pos = e->get_pos();
-	m_field_values.clear();
-	m_field_values.push_back(e->value);
+	throw sinsp_exception(
+	        "sinsp_filter_compiler: unexpected standalone value expression in filter AST; "
+	        "value expressions should only appear as children of check expressions");
 }
 
 void sinsp_filter_compiler::visit(const libsinsp::filter::ast::list_expr* e) {
-	m_pos = e->get_pos();
-	m_field_values = e->values;
+	throw sinsp_exception(
+	        "sinsp_filter_compiler: unexpected standalone list expression in filter AST; "
+	        "list expressions should only appear as children of check expressions");
+}
+
+void sinsp_filter_compiler::visit(const libsinsp::filter::ast::transformer_list_expr* e) {
+	m_last_node_field = sinsp_extractor_compiler(m_factory, e, m_cache_factory).compile();
 }
 
 void sinsp_filter_compiler::visit(const libsinsp::filter::ast::field_expr* e) {
-	m_pos = e->get_pos();
-	auto field_name = create_filtercheck_name(e->field, e->arg);
-	m_last_node_field = create_filtercheck(field_name);
-	if(m_last_node_field->parse_field_name(field_name, true, true) == -1) {
-		throw sinsp_exception("filter error: can't parse field expression '" + field_name + "'");
-	}
+	m_last_node_field = sinsp_extractor_compiler(m_factory, e, m_cache_factory).compile();
 }
 
 void sinsp_filter_compiler::visit(const libsinsp::filter::ast::field_transformer_expr* e) {
-	m_pos = e->get_pos();
-	m_last_node_field = nullptr;
-	e->value->accept(this);
-	if(!m_last_node_field) {
-		throw sinsp_exception("filter error: found null child node on '" + e->transformer +
-		                      "' transformer");
-	}
-
-	// apply transformer, ignoring the "identity one" (it's just a syntactic construct)
-	if(e->transformer != "val") {
-		m_last_node_field->add_transformer(filter_transformer_from_str(e->transformer));
-	}
+	m_last_node_field = sinsp_extractor_compiler(m_factory, e, m_cache_factory).compile();
 }
 
 std::string sinsp_filter_compiler::create_filtercheck_name(const std::string& name,
-                                                           const std::string& arg) {
+                                                           const std::optional<std::string>& arg) {
 	// The filtercheck factories parse the name + arg as a whole.
 	// We keep this for now, but we may want to change this in the future.
 	// todo(jasondellaluce): handle field arg parsing at compilation time
 	std::string fld = name;
-	if(arg.size() > 0) {
-		fld += "[" + arg + "]";
+	if(arg) {
+		fld += "[" + *arg + "]";
 	}
 	return fld;
 }
@@ -628,6 +840,7 @@ sinsp_filter_factory::check_infos_to_fieldclass_infos(
 		cinfo.name = fci->m_name;
 		cinfo.desc = fci->m_desc;
 		cinfo.shortdesc = fci->m_shortdesc;
+		cinfo.is_generic = static_cast<bool>(fci->m_flags & filter_check_info::FL_GENERIC);
 
 		for(auto fld = fci->m_fields; fld != fci->m_fields + fci->m_nfields; ++fld) {
 			// If a field is only used to organize events,
@@ -661,10 +874,19 @@ sinsp_filter_factory::check_infos_to_fieldclass_infos(
 				info.tags.insert("EPF_NO_TRANSFORMER");
 			}
 
-			if(fld->m_flags & EPF_ARG_REQUIRED) {
-				info.tags.insert("ARG_REQUIRED");
-			} else if(fld->m_flags & EPF_ARG_ALLOWED) {
-				info.tags.insert("ARG_ALLOWED");
+			if(fld->m_flags & (EPF_ARG_REQUIRED | EPF_ARG_ALLOWED)) {
+				if(fld->m_flags & EPF_ARG_REQUIRED) {
+					info.tags.insert("ARG_REQUIRED");
+				} else if(fld->m_flags & EPF_ARG_ALLOWED) {
+					info.tags.insert("ARG_ALLOWED");
+				}
+				// A LIST can support both index and key
+				if(fld->m_flags & EPF_ARG_INDEX) {
+					info.tags.insert("ARG_INDEX");
+				}
+				if(fld->m_flags & EPF_ARG_KEY) {
+					info.tags.insert("ARG_KEY");
+				}
 			}
 
 			if(fld->m_flags & EPF_IS_LIST) {
@@ -694,11 +916,34 @@ bool sinsp_filter_factory::filter_field_info::is_list() const {
 	return (tags.find("EPF_IS_LIST") != tags.end());
 }
 
+sinsp_filter_factory::field_argument_type
+sinsp_filter_factory::filter_field_info::get_argument_type() const {
+	uint8_t retval = ARG_TYPE_NONE;
+	if(tags.find("ARG_KEY") != tags.end()) {
+		retval |= ARG_TYPE_KEY;
+	}
+	if(tags.find("ARG_INDEX") != tags.end()) {
+		retval |= ARG_TYPE_INDEX;
+	}
+	return static_cast<sinsp_filter_factory::field_argument_type>(retval);
+}
+
+sinsp_filter_factory::field_argument_requirement
+sinsp_filter_factory::filter_field_info::is_expecting_arg() const {
+	if(tags.find("ARG_REQUIRED") != tags.end()) {
+		return ARG_REQ_REQUIRED;
+	}
+	if(tags.find("ARG_ALLOWED") != tags.end()) {
+		return ARG_REQ_ALLOWED;
+	}
+	return ARG_REQ_NONE;
+}
+
 uint32_t sinsp_filter_factory::filter_fieldclass_info::s_rightblock_start = 30;
 uint32_t sinsp_filter_factory::filter_fieldclass_info::s_width = 120;
 
 void sinsp_filter_factory::filter_fieldclass_info::wrapstring(const std::string& in,
-                                                              std::ostringstream& os) {
+                                                              std::ostringstream& os) const {
 	std::istringstream is(in);
 	std::string word;
 	uint32_t len = 0;
@@ -721,7 +966,7 @@ void sinsp_filter_factory::filter_fieldclass_info::wrapstring(const std::string&
 
 std::string sinsp_filter_factory::filter_fieldclass_info::as_markdown(
         const std::set<std::string>& event_sources,
-        bool include_deprecated) {
+        bool include_deprecated) const {
 	std::ostringstream os;
 	uint32_t deprecated_count = 0;
 
@@ -770,10 +1015,85 @@ std::string sinsp_filter_factory::filter_fieldclass_info::as_markdown(
 	return os.str();
 }
 
+std::string sinsp_filter_factory::filter_fieldclass_info::as_json(
+        const std::set<std::string>& event_sources,
+        bool include_deprecated) const {
+	Json::Value root;
+	uint32_t deprecated_count = 0;
+
+	root["name"] = name;
+
+	if(!desc.empty()) {
+		root["desc"] = desc;
+	}
+
+	if(!event_sources.empty()) {
+		Json::Value sources(Json::arrayValue);
+		for(const auto& src : event_sources) {
+			sources.append(src);
+		}
+		root["event_sources"] = sources;
+	}
+
+	Json::Value fields_array(Json::arrayValue);
+	for(auto& fld_info : fields) {
+		// Skip fields that should not be included
+		// (e.g. hidden fields)
+		if(fld_info.is_skippable()) {
+			continue;
+		}
+		if(!include_deprecated && fld_info.is_deprecated()) {
+			deprecated_count++;
+			continue;
+		}
+
+		Json::Value field;
+		field["name"] = fld_info.name;
+		field["type"] = fld_info.data_type;
+		field["desc"] = fld_info.desc;
+		field["is_list"] = fld_info.is_list();
+
+		if(include_deprecated) {
+			field["is_deprecated"] = fld_info.is_deprecated();
+		}
+
+		if(fld_info.is_expecting_arg() != ARG_REQ_NONE) {
+			Json::Value argument;
+			argument["required"] = (fld_info.is_expecting_arg() == ARG_REQ_REQUIRED);
+
+			Json::Value type_array(Json::arrayValue);
+			auto arg_type = fld_info.get_argument_type();
+			if(arg_type & ARG_TYPE_INDEX) {
+				type_array.append("INDEX");
+			}
+			if(arg_type & ARG_TYPE_KEY) {
+				type_array.append("KEY");
+			}
+			argument["type"] = type_array;
+
+			field["argument"] = argument;
+		} else {
+			field["argument"] = Json::nullValue;
+		}
+
+		fields_array.append(field);
+	}
+
+	if(deprecated_count == fields.size()) {
+		return "";
+	}
+
+	root["fields"] = fields_array;
+
+	Json::StreamWriterBuilder builder;
+	builder["indentation"] = "  ";
+	return Json::writeString(builder, root);
+}
+
 std::string sinsp_filter_factory::filter_fieldclass_info::as_string(
         bool verbose,
         const std::set<std::string>& event_sources,
-        bool include_deprecated) {
+        bool include_deprecated) const {
 	std::ostringstream os;
 	uint32_t deprecated_count = 0;
 

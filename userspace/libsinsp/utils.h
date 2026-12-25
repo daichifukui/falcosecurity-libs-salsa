@@ -27,6 +27,7 @@ limitations under the License.
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <list>
 #include <locale>
@@ -57,6 +58,8 @@ public:
 	sinsp_initializer();
 };
 
+class sinsp_evt_param;
+
 ///////////////////////////////////////////////////////////////////////////////
 // A collection of useful functions
 ///////////////////////////////////////////////////////////////////////////////
@@ -78,7 +81,7 @@ public:
 	static bool sockinfo_to_str(sinsp_sockinfo* sinfo,
 	                            scap_fd_type stype,
 	                            char* targetbuf,
-	                            uint32_t targetbuf_size,
+	                            size_t targetbuf_size,
 	                            bool resolve = false);
 
 	//
@@ -109,11 +112,10 @@ public:
 	static bool unhex(std::string_view hex_chars, std::vector<char>& hex_bytes);
 
 	//
-	// Concatenate posix-style path1 and path2 up to max_len in size, normalizing the result.
-	// path1 MUST be '/' terminated and is not sanitized.
-	// If path2 is absolute, the result will be equivalent to path2.
-	// If the result would be too long, the output will contain the string
-	// "/DIR_TOO_LONG/FILENAME_TOO_LONG" instead.
+	// Concatenate posix-style path1 and path2 up to `SCAP_MAX_PATH_SIZE` in size, normalizing the
+	// result. `path1` MUST be '/' terminated and is not normalized. If `path2` is absolute, the
+	// result will be equivalent to `path2`. If the result would be too long, the output will
+	// contain the string "/DIR_TOO_LONG/FILENAME_TOO_LONG" instead.
 	//
 	static std::string concatenate_paths(std::string_view path1, std::string_view path2);
 
@@ -157,29 +159,281 @@ public:
 	static std::string caps_to_string(const uint64_t caps);
 
 	static uint64_t get_max_caps();
+
+	/// Validate that a sockaddr parameter has sufficient size for its address family.
+	/// Returns false if the param is empty or too small for a known family.
+	static bool is_sockaddr_valid(const sinsp_evt_param& param);
+
+	/// Validate that a socktuple parameter has sufficient size for its address family.
+	/// Returns false if the param is empty or too small for a known family.
+	static bool is_socktuple_valid(const sinsp_evt_param& param);
 };
 
 ///////////////////////////////////////////////////////////////////////////////
 // little STL thing to sanitize strings
 ///////////////////////////////////////////////////////////////////////////////
 
-struct g_invalidchar {
-	bool operator()(char c) const {
-		unsigned char uc = static_cast<unsigned char>(c);
-		// Exclude all non-printable characters and control characters while
-		// including a wide range of languages (emojis, cyrillic, chinese etc)
-		return (!(isprint(uc)));
-	}
-};
+namespace utf8 {
+[[nodiscard]] inline int seq_len(const unsigned char* p, const unsigned char* p_end);
+[[nodiscard]] inline const unsigned char* skip_8_byte_ascii_blocks(const unsigned char* ptr,
+                                                                   const unsigned char* end_ptr);
+[[nodiscard]] inline const unsigned char* first_invalid_seq(const unsigned char* ptr,
+                                                            const unsigned char* end_ptr);
+inline void append_sanitized(std::string& storage, std::string_view str, size_t valid_prefix_len);
+[[nodiscard]] inline std::string_view sanitize(std::string_view str, std::string& storage);
+[[nodiscard]] inline std::string_view sanitize_with_lazy_storage(
+        std::string_view str,
+        std::unique_ptr<std::string>& storage);
+}  // namespace utf8
 
-inline void sanitize_string(std::string& str) {
-	// It turns out with -O3 (release flags) using erase and
-	// remove_if is slightly faster than the inline version that
-	// was here. It's not faster for -O2, and is actually much
-	// slower without optimization.
-	//
-	// Optimize for the release case, then.
-	str.erase(remove_if(str.begin(), str.end(), g_invalidchar()), str.end());
+// Returns a nonzero integer describing the UTF-8 sequence starting at `p`:
+// - if > 0, indicates a valid UTF-8 sequence; the returned value is the sequence length (in range
+//   [1; 4]).
+// - if < 0, indicates an invalid byte or a broken sequence; the absolute value is the number of
+//   bytes to consume (in range [1; 4]).
+//
+// Broken sequences follow the maximal subpart substitution algorithm (Unicode Standard §3.9, U+FFFD
+// Substitution of Maximal Subparts): each continuation byte that falls within the valid range for
+// its position extends the consumed subpart; the first byte that is out of range (or absent)
+// truncates it. For example:
+// - sequence: 3-byte lead + valid first continuation + bad second continuation; consumed: 2 bytes;
+//   return value: -2
+// - sequence: 3-byte lead + bad first continuation; consumed 1 byte; return value: -1
+//
+// `p_end` is the exclusive upper bound of the source buffer.
+[[nodiscard]] inline int utf8::seq_len(const unsigned char* p, const unsigned char* p_end) {
+	const unsigned char c = p[0];
+	if(c < 0x80) {
+		// ASCII: every byte < 0x80 is a valid single-byte sequence (control chars included).
+		return 1;
+	}
+	if(c < 0xC2) {
+		// 0x80-0xBF: orphan continuation byte.
+		// 0xC0-0xC1: would encode U+0000..U+007F (overlong 2-byte).
+		return -1;
+	}
+	if(c < 0xE0) {
+		// 2-byte: 110xxxxx 10xxxxxx. Need 1 continuation byte; overlongs excluded by c >= 0xC2.
+		if(p + 1 >= p_end || (p[1] & 0xC0) != 0x80) {
+			return -1;
+		}
+		return 2;
+	}
+	if(c < 0xF0) {
+		// 3-byte: 1110xxxx 10xxxxxx 10xxxxxx.
+		// Enforce lead-byte-specific valid ranges for the first continuation byte: 0xE0 requires
+		// 0xA0-0xBF (to structurally exclude overlongs), 0xED requires 0x80-0x9F (to structurally
+		// exclude surrogates). When the first continuation is out of range, only the lead byte is
+		// the maximal subpart (-1); when the second continuation is bad, the lead plus the valid
+		// first continuation form the maximal subpart (-2).
+		const unsigned char lo2 = c == 0xE0 ? 0xA0u : 0x80u;
+		const unsigned char hi2 = c == 0xED ? 0x9Fu : 0xBFu;
+		if(p + 1 >= p_end || p[1] < lo2 || p[1] > hi2) {
+			return -1;  // Maximal subpart: lead byte only.
+		}
+		if(p + 2 >= p_end || (p[2] & 0xC0) != 0x80) {
+			return -2;  // Maximal subpart: lead + first continuation.
+		}
+		// Overlongs and surrogates are structurally excluded by the narrow ranges above;
+		// any remaining code point (non-characters included) is valid.
+		return 3;
+	}
+	if(c <= 0xF4) {
+		// 4-byte: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx.
+		// Enforce lead-byte-specific valid ranges for the first continuation byte: 0xF0 requires
+		// 0x90-0xBF (to structurally exclude overlongs), 0xF4 requires 0x80-0x8F (to structurally
+		// exclude > U+10FFFF). 0xF5-0xFF are never valid and fall through to the catch-all below.
+		// Maximal subpart grows by one byte for each valid continuation position consumed.
+		const unsigned char lo2 = c == 0xF0 ? 0x90u : 0x80u;
+		const unsigned char hi2 = c == 0xF4 ? 0x8Fu : 0xBFu;
+		if(p + 1 >= p_end || p[1] < lo2 || p[1] > hi2) {
+			return -1;  // Maximal subpart: lead byte only.
+		}
+		if(p + 2 >= p_end || (p[2] & 0xC0) != 0x80) {
+			return -2;  // Maximal subpart: lead + first continuation.
+		}
+		if(p + 3 >= p_end || (p[3] & 0xC0) != 0x80) {
+			return -3;  // Maximal subpart: lead + first + second continuation.
+		}
+		// Overlongs and out-of-range values are structurally excluded by the narrow ranges above;
+		// any remaining code point (non-characters included) is valid.
+		return 4;
+	}
+
+	// 0xF5-0xFF: never valid in UTF-8.
+	return -1;
+}
+
+// Skips 8 ASCII bytes at a time, until it finds a block of 8 bytes containing a single byte that is
+// not ASCII, or until it finds a block (at the end of the string) shorter than 8 bytes. Returns the
+// pointer to the next non-ASCII block or to the final shorter block.
+[[nodiscard]] inline const unsigned char* utf8::skip_8_byte_ascii_blocks(
+        const unsigned char* ptr,
+        const unsigned char* end_ptr) {
+	while(ptr + 8 <= end_ptr) {
+		uint64_t word;
+		memcpy(&word, ptr, 8);
+		// A byte is valid ASCII if the highest bit is not set. Use an 8-byte mask to check 8 bytes
+		// in a single shot.
+		if(word & 0x8080808080808080ULL) {
+			break;
+		}
+		ptr += 8;
+	}
+	return ptr;
+}
+
+// Returns a pointer to the first invalid UTF-8 sequence of bytes between `ptr` and `end_ptr`. In
+// this context, an invalid sequence is an invalid byte or a broken sequence (e.g.: wrong
+// continuation byte). If the input is a valid UTF-8 string, it returns `end_ptr`; otherwise, the
+// returned pointer is guaranteed to be in the range [ptr; end_ptr).
+inline const unsigned char* utf8::first_invalid_seq(const unsigned char* ptr,
+                                                    const unsigned char* end_ptr) {
+	while(ptr < end_ptr) {
+		// If `ptr` is 8-byte aligned, try to fast-skip 8-byte ASCII blocks.
+		if((reinterpret_cast<uintptr_t>(ptr) & 7u) == 0u) {
+			ptr = utf8::skip_8_byte_ascii_blocks(ptr, end_ptr);
+			if(ptr >= end_ptr) {
+				return end_ptr;
+			}
+		}
+		// Check if the next sequence is invalid (i.e.: `seq_len` is negative).
+		const int seq_len = utf8::seq_len(ptr, end_ptr);
+		if(seq_len < 0) {
+			return ptr;
+		}
+		ptr += seq_len;
+	}
+	return end_ptr;
+}
+
+// Appends a sanitized version of `str` to `storage`. `valid_prefix_len` is the length of the prefix
+// in `str` that is assumed to be valid and copied as is. `valid_prefix_len` must be less than
+// str.size()`, and `storage` and `str` must not alias the same memory region.
+inline void utf8::append_sanitized(std::string& storage,
+                                   const std::string_view str,
+                                   const size_t valid_prefix_len) {
+	ASSERT(valid_prefix_len < str.size());
+	// Assert `storage` and `str` don't alias the same memory region.
+	ASSERT(reinterpret_cast<uintptr_t>(str.data()) + str.size() <=
+	               reinterpret_cast<uintptr_t>(storage.data()) ||
+	       reinterpret_cast<uintptr_t>(storage.data()) + storage.capacity() <=
+	               reinterpret_cast<uintptr_t>(str.data()));
+
+	const auto* const str_ptr = reinterpret_cast<const unsigned char*>(str.data());
+	const auto str_len = str.size();
+	const auto* const str_end_ptr = str_ptr + str_len;
+	auto* str_scan_ptr = str_ptr + valid_prefix_len;
+
+	// Copy the valid prefix in one shot, then process the remainder.
+	storage.append(reinterpret_cast<const char*>(str_ptr), valid_prefix_len);
+
+	// As we scan the string, keep track of the beginning of the last non-yet-copied block of
+	// multiple valid UTF-8 sequences: in this way, we can append the entire block with a single
+	// `storage.append()` call.
+	const auto* block_start = str_scan_ptr;
+	do {
+		// Process the current sequence first (on the first iteration this is the one that must be
+		// replaced).
+		if(const int seq_len = utf8::seq_len(str_scan_ptr, str_end_ptr); seq_len > 0) {
+			str_scan_ptr += seq_len;
+		} else {
+			// Found invalid sequence. Copy the last valid block (if any) and then append the
+			// replacement character.
+			if(str_scan_ptr > block_start) {
+				storage.append(reinterpret_cast<const char*>(block_start),
+				               static_cast<size_t>(str_scan_ptr - block_start));
+			}
+			storage.append("\xEF\xBF\xBD", 3);
+			str_scan_ptr += -seq_len;
+			block_start = str_scan_ptr;
+		}
+		// If `str_scan_ptr` is now 8-byte aligned, try to fast-skip 8-byte ASCII blocks.
+		if((reinterpret_cast<uintptr_t>(str_scan_ptr) & 7u) == 0u) {
+			str_scan_ptr = utf8::skip_8_byte_ascii_blocks(str_scan_ptr, str_end_ptr);
+		}
+	} while(str_scan_ptr < str_end_ptr);
+
+	// Copy the last valid block (if any).
+	if(str_scan_ptr > block_start) {
+		storage.append(reinterpret_cast<const char*>(block_start),
+		               static_cast<size_t>(str_scan_ptr - block_start));
+	}
+}
+
+// Replaces invalid UTF-8 sequences in `str` with `U+FFFD`, returning a view of the result. It
+// returns:
+// - `str` itself, if it contains no invalid UTF-8 sequence
+// - a view of `storage`, if `str` contains invalid sequences. In this case the replaced version of
+//   `str` is written into `storage`, reusing its capacity.
+// `storage` and `str` must not alias the same memory region.
+[[nodiscard]] inline std::string_view utf8::sanitize(const std::string_view str,
+                                                     std::string& storage) {
+	// Assert `storage` and `str` don't alias the same memory region.
+	ASSERT(reinterpret_cast<uintptr_t>(str.data()) + str.size() <=
+	               reinterpret_cast<uintptr_t>(storage.data()) ||
+	       reinterpret_cast<uintptr_t>(storage.data()) + storage.capacity() <=
+	               reinterpret_cast<uintptr_t>(str.data()));
+
+	const auto* const ptr = reinterpret_cast<const unsigned char*>(str.data());
+	const auto* const end_ptr = ptr + str.size();
+
+	// First pass (note: this must be FAST).
+	// Find the first sequence needing replacement. For valid strings, this is the only pass that
+	// runs (no replacement needed), and the flow immediately returns after it.
+	const auto* const first_invalid_ptr = utf8::first_invalid_seq(ptr, end_ptr);
+	if(first_invalid_ptr == end_ptr) {
+		return str;  // CLion false positive: no address escapes here.
+	}
+
+	// Second pass for strings needing replacements. Unfortunately, this is not as fast as the first
+	// pass.
+	storage.clear();  // Reset to empty while preserving allocated capacity.
+	storage.reserve(str.size());
+	const auto valid_prefix_len = static_cast<size_t>(first_invalid_ptr - ptr);
+	utf8::append_sanitized(storage, str, valid_prefix_len);
+	return storage;
+}
+
+// Replaces invalid UTF-8 sequences in `str` with `U+FFFD`, returning a view of the result. It
+// returns:
+// - `str` itself, if it contains no invalid UTF-8 sequence
+// - a view of `*storage`, if `str` contains invalid sequences. In this case the replaced version of
+//   `str` is written into `*storage`, reusing its capacity. If `storage` hasn't been allocated yet,
+//   it is allocated internally.
+// `*storage` and `str` must not alias the same memory region.
+[[nodiscard]] inline std::string_view utf8::sanitize_with_lazy_storage(
+        const std::string_view str,
+        std::unique_ptr<std::string>& storage) {
+	// If `storage` points to any allocated storage, assert `*storage` and `str` don't alias the
+	// same memory region.
+	ASSERT(!storage ||
+	       reinterpret_cast<uintptr_t>(str.data()) + str.size() <=
+	               reinterpret_cast<uintptr_t>(storage->data()) ||
+	       reinterpret_cast<uintptr_t>(storage->data()) + storage->capacity() <=
+	               reinterpret_cast<uintptr_t>(str.data()));
+
+	const auto* const ptr = reinterpret_cast<const unsigned char*>(str.data());
+	const auto* const end_ptr = ptr + str.size();
+
+	// First pass (note: this must be FAST).
+	// Find the first sequence needing replacement. For valid strings, this is the only pass that
+	// runs (no replacement needed), and the flow immediately returns after it.
+	const auto* const first_invalid_ptr = utf8::first_invalid_seq(ptr, end_ptr);
+	if(first_invalid_ptr == end_ptr) {
+		return str;  // CLion false positive: no address escapes here.
+	}
+
+	// Second pass for strings needing replacements. Unfortunately, this is not as fast as the first
+	// pass.
+	if(!storage) {
+		storage = std::make_unique<std::string>();
+	}
+	const auto valid_prefix_len = static_cast<size_t>(first_invalid_ptr - ptr);
+	storage->clear();  // Reset to empty while preserving allocated capacity.
+	storage->reserve(str.size());
+	utf8::append_sanitized(*storage, str, valid_prefix_len);
+	return std::string_view{storage->data(), storage->size()};
 }
 
 inline void remove_duplicate_path_separators(std::string& str) {

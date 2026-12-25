@@ -127,7 +127,7 @@ public:
 	int32_t get_argid() const;
 
 protected:
-	uint8_t *extract_single(sinsp_evt *, uint32_t *len, bool sanitize_strings = true) override;
+	uint8_t *extract_single(sinsp_evt *, uint32_t *len) override;
 	bool compare_nocache(sinsp_evt *) override;
 
 private:
@@ -155,6 +155,5 @@ private:
 		double d;
 	} m_val;
 	std::vector<uint64_t> m_last_proc_switch_times;
-	std::unique_ptr<libsinsp::state::dynamic_struct::field_accessor<uint64_t>>
-	        m_thread_dyn_field_accessor;
+	libsinsp::state::accessor::typed_ptr<uint64_t> m_thread_dyn_field_accessor;
 };

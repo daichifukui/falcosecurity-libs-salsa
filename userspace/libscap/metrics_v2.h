@@ -35,7 +35,7 @@ extern "C" {
 #define N_EVENTS_PREFIX "n_evts"
 
 //
-// Prefix names for per-CPU metrics (Used by legacy ebpf and modern ebpf)
+// Prefix names for per-CPU metrics (Used by modern ebpf)
 //
 #define N_EVENTS_PER_CPU_PREFIX "n_evts_cpu_"
 #define N_DROPS_PER_CPU_PREFIX "n_drops_cpu_"
@@ -58,6 +58,7 @@ extern "C" {
 #define METRICS_V2_PLUGINS (1 << 6)
 #define METRICS_V2_KERNEL_COUNTERS_PER_CPU \
 	(1 << 7)  // Requesting this does also silently enable METRICS_V2_KERNEL_COUNTERS
+#define METRICS_V2_KERNEL_ITER_COUNTERS (1 << 8)
 
 typedef union metrics_v2_value {
 	uint32_t u32;

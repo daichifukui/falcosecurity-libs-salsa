@@ -22,6 +22,7 @@ limitations under the License.
 #include <stdint.h>
 
 #include <libscap/scap_log.h>
+#include <libscap/scap.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -60,13 +61,8 @@ struct scap_stats;
 int pman_init_state(falcosecurity_log_fn log_fn,
                     unsigned long buf_bytes_dim,
                     uint16_t cpus_for_each_buffer,
-                    bool allocate_online_only);
-
-/**
- * @brief Clear the `libpman` global state before it is used.
- * This API could be useful if we open the modern bpf engine multiple times.
- */
-void pman_clear_state(void);
+                    bool allocate_online_only,
+                    bool disable_iterators);
 
 /**
  * @brief Return the number of allocated ring buffers.
@@ -118,193 +114,6 @@ int pman_load_probe(void);
  * - stats buffer dynamically allocated
  */
 void pman_close_probe(void);
-
-/////////////////////////////
-// ATTACH PROGRAMS
-/////////////////////////////
-
-/// todo(@Andreagit97): these methods probably shouldn't be exposed to the final users
-/**
- * @brief Attach only the syscall_exit_dispatcher
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_syscall_exit_dispatcher(void);
-
-/**
- * @brief Detach only the syscall_exit_dispatcher
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_syscall_exit_dispatcher(void);
-
-/**
- * @brief Attach only the sched_process_exit tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_sched_proc_exit(void);
-
-/**
- * @brief Detach only the sched_process_exit tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_sched_proc_exit(void);
-
-/**
- * @brief Attach only the sched_switch tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_sched_switch(void);
-
-/**
- * @brief Detach only the sched_switch tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_sched_switch(void);
-
-/**
- * @brief Attach only the sched_proc_exec tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_sched_proc_exec(void);
-
-/**
- * @brief Detach only the sched_proc_exec tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_sched_proc_exec(void);
-
-/**
- * @brief Attach only the sched_proc_fork tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_sched_proc_fork(void);
-
-/**
- * @brief Detach only the sched_proc_fork tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_sched_proc_fork(void);
-
-/**
- * @brief Attach only the page_fault_user tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_page_fault_user(void);
-
-/**
- * @brief Detach only the page_fault_user tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_page_fault_user(void);
-
-/**
- * @brief Attach only the page_fault_kernel tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_page_fault_kernel(void);
-
-/**
- * @brief Detach only the page_fault_kernel tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_page_fault_kernel(void);
-
-/**
- * @brief Attach only the signal_deliver tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_signal_deliver(void);
-
-/**
- * @brief Detach only the signal_deliver tracepoint
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_signal_deliver(void);
-
-/*
- * @brief Attach only the connect TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_connect_toctou_mitigation_progs(void);
-
-/**
- * @brief Detach only the connect TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_connect_toctou_mitigation_progs(void);
-
-/**
- * @brief Attach only the creat TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_creat_toctou_mitigation_progs(void);
-
-/**
- * @brief Detach only the creat TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_creat_toctou_mitigation_progs(void);
-
-/**
- * @brief Attach only the open TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_open_toctou_mitigation_progs(void);
-
-/**
- * @brief Detach only the open TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_open_toctou_mitigation_progs(void);
-
-/**
- * @brief Attach only the openat TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_openat_toctou_mitigation_progs(void);
-
-/**
- * @brief Detach only the openat TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_openat_toctou_mitigation_progs(void);
-
-/**
- * @brief Attach only the openat2 TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_attach_openat2_toctou_mitigation_progs(void);
-
-/**
- * @brief Detach only the openat2 TOCTOU mitigation programs.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_detach_openat2_toctou_mitigation_progs(void);
 
 /////////////////////////////
 // MANAGE RINGBUFFERS
@@ -460,32 +269,6 @@ uint64_t pman_get_probe_api_ver(void);
 uint64_t pman_get_probe_schema_ver(void);
 
 /**
- * @brief Some sys exit bpf programs exceed the maximum complexity
- * so they have to tail-call other programs. To do that, they
- * need a particular tail table that we call `syscall_exit_extra_tail_table`.
- *
- * syscall_exit_extra_tail_table(sys_exit_extra_code, program_fd).
- *
- * `sys_exit_extra_code` is an enum defined in
- * `/driver/ppm_events_public.h`
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_fill_syscall_exit_extra_tail_table(void);
-
-/**
- * @brief The syscall exit dispatcher will look into this table
- * to understand which programs it has to call:
- *
- * -> SYSCALL EXIT TAIL TABLE
- * syscall_exit_tail_table(syscall_id, exit_program_fd).
- * Returns the fd of the right bpf program to call.
- *
- * @return `0` on success, `errno` in case of error.
- */
-int pman_fill_syscalls_tail_table(void);
-
-/**
  * @brief Performs all necessary operations on maps before the
  * loading phase:
  * - Fill read-only global variables.
@@ -514,6 +297,26 @@ int pman_finalize_maps_after_loading(void);
  * @return `0` on success, `errno` in case of error.
  */
 int pman_mark_single_64bit_syscall(int syscall_id, bool interesting);
+
+/////////////////////////////
+// ITERATORS
+/////////////////////////////
+
+int32_t pman_iter_fetch_task(const struct scap_fetch_callbacks* callbacks,
+                             uint32_t tid,
+                             scap_threadinfo* tinfo,
+                             char* error);
+int32_t pman_iter_fetch_tasks(const struct scap_fetch_callbacks* callbacks, char* error);
+int32_t pman_iter_fetch_proc_file(const struct scap_fetch_callbacks* callbacks,
+                                  uint32_t pid,
+                                  uint32_t fd,
+                                  char* error);
+int32_t pman_iter_fetch_proc_files(const struct scap_fetch_callbacks* callbacks,
+                                   uint32_t pid,
+                                   bool must_fetch_sockets,
+                                   uint64_t* num_files_fetched,
+                                   char* error);
+int32_t pman_iter_fetch_procs_files(const struct scap_fetch_callbacks* callbacks, char* error);
 
 #ifdef __cplusplus
 }

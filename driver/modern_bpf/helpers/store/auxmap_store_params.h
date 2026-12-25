@@ -59,14 +59,86 @@
 // GET AUXILIARY MAP
 ////////////////////////////////
 
-/**
- * @brief Get the auxiliary map pointer for the current CPU.
+/* Take this segment if it is free, or already ours.
  *
- * @return pointer to the auxmap
+ * The claim has to be indivisible: the filler can be preempted between reading the owner and
+ * writing it, and two tasks that both come out of that window holding the same segment write
+ * over each other's event. cmpxchg is the whole point of this function.
+ *
+ * The non-atomic path is only selected on kernels without the 5.12 atomics, and there the
+ * tracepoint holds preemption off around the probe, so a filler cannot be interrupted mid-claim
+ * and the store cannot race. See g_bpf_atomics.
  */
-static __always_inline struct auxiliary_map *auxmap__get() {
-	return maps__get_auxiliary_map();
+static __always_inline bool auxmap__claim(struct auxiliary_map *auxmap, uint64_t me) {
+	if(g_bpf_atomics) {
+		const uint64_t prev = __sync_val_compare_and_swap(&auxmap->owner, 0, me);
+		return prev == 0 || prev == me;
+	}
+
+	const uint64_t owner = READ_ONCE(auxmap->owner);
+	if(owner != 0 && owner != me) {
+		return false;
+	}
+	WRITE_ONCE(auxmap->owner, me);
+	return true;
 }
+
+/* Claim a segment of this CPU's pool for this task. A segment this task already owns counts as
+ * free, so one left claimed by a build that never reached submit is reused rather than stranded.
+ *
+ * @return the claimed segment, or NULL if none is free.
+ */
+static __always_inline struct auxiliary_map *auxmap__get(void) {
+	const uint64_t me = bpf_get_current_pid_tgid();
+	const uint32_t base = maps__auxiliary_map_base();
+
+	/* Search by index, look up once afterwards: see auxmap__resume(). DEPTH means "none". */
+	uint32_t slot = AUXMAP_POOL_DEPTH;
+
+#pragma clang loop unroll(full)
+	for(uint32_t i = 0; i < AUXMAP_POOL_DEPTH; i++) {
+		if(slot != AUXMAP_POOL_DEPTH) {
+			continue;
+		}
+		struct auxiliary_map *auxmap = maps__get_auxiliary_map_slot(base + i);
+		if(!auxmap) {
+			/* For the verifier only; the map is sized n_possible_cpus *
+			 * AUXMAP_POOL_DEPTH. Break, not continue: a lookup only fails past
+			 * max_entries. */
+			break;
+		}
+		if(auxmap__claim(auxmap, me)) {
+			slot = i;
+		}
+	}
+
+	/* Every segment is in use, so drop this event. */
+	if(slot == AUXMAP_POOL_DEPTH) {
+		struct counter_map *counter = maps__get_counter_map();
+		if(counter) {
+			/* Attempted before dropped, and never one without the other: consumers divide
+			 * n_drops by n_evts and require every drop to be in both. */
+			counter->n_evts++;
+			counter->n_drops_auxmap_pool_full++;
+		}
+		return NULL;
+	}
+
+	/* Cannot fail: slot came from a lookup that already succeeded. */
+	return maps__get_auxiliary_map_slot(base + slot);
+}
+
+/* Release the claim. Until this runs, a build arriving on this CPU takes another segment.
+ */
+static __always_inline void auxmap__put(struct auxiliary_map *auxmap) {
+	WRITE_ONCE(auxmap->owner, 0);
+}
+
+#ifdef BPF_ITERATOR_SUPPORT
+static __always_inline struct auxiliary_map *auxmap_iter__get() {
+	return maps__get_iter_auxiliary_map();
+}
+#endif /* BPF_ITERATOR_SUPPORT */
 
 /////////////////////////////////
 // STORE EVENT HEADER INTO THE AUXILIARY MAP
@@ -86,10 +158,149 @@ static __always_inline struct auxiliary_map *auxmap__get() {
  */
 static __always_inline void auxmap__preload_event_header(struct auxiliary_map *auxmap,
                                                          uint16_t event_type) {
+	uint8_t nparams = maps__get_event_num_params(event_type);
+
+	/*
+	 * Avoid byte-by-byte stores from writing packed header fields directly.
+	 * `struct ppm_evt_hdr` is packed, so field assignments can be lowered to
+	 * byte stores. By building the header as a local value and copying it with
+	 * __builtin_memcpy, clang can lower the copy into wider stores at naturally
+	 * aligned destination offsets (ts/tid/len/type).
+	 */
+	struct ppm_evt_hdr hdr = {0};
+	hdr.ts = maps__get_boot_time() + bpf_ktime_get_boot_ns();
+	hdr.tid = bpf_get_current_pid_tgid() & 0xffffffff;
+	hdr.type = event_type;
+	hdr.nparams = nparams;
+	__builtin_memcpy(&auxmap->data[0], &hdr, sizeof(struct ppm_evt_hdr));
+
+	auxmap->payload_pos = sizeof(struct ppm_evt_hdr) + nparams * sizeof(uint16_t);
+	auxmap->lengths_pos = sizeof(struct ppm_evt_hdr);
+	auxmap->event_type = event_type;
+}
+
+/* Find a segment this task owns anywhere in the array, rather than in this CPU's pool.
+ *
+ * Inlined, even though it only runs for a build that changed CPU and a subprogram would be
+ * walked once per program instead of once per resume site: every caller of auxmap__resume()
+ * tail-calls, and a program that both tail-calls and calls a subprogram is rejected unless the
+ * JIT compiled it. Nothing else in the probe pairs the two, and needing a working JIT to load at
+ * all is the worse trade.
+ *
+ * @return the index into `auxiliary_maps`, or AUXMAP_POOL_NO_SLOT if this task owns nothing.
+ */
+static __always_inline uint32_t auxmap__find_owned_slot(const uint64_t me) {
+	const uint32_t entries = g_auxmap_pool_entries;
+
+	for(uint32_t i = 0; i < entries; i++) {
+		struct auxiliary_map *auxmap = maps__get_auxiliary_map_slot(i);
+		if(!auxmap) {
+			/* For the verifier only: the bound is the array's own size. */
+			break;
+		}
+		if(READ_ONCE(auxmap->owner) == me) {
+			return i;
+		}
+	}
+	return AUXMAP_POOL_NO_SLOT;
+}
+
+/* The segment this build already owns in this CPU's pool, claiming nothing.
+ *
+ * For code that runs in the middle of a build and cannot be handed the pointer -- a bpf_loop
+ * callback, whose context cannot carry a map value pointer. Such code must not call
+ * auxmap__get(): that claims, and "a segment this task already owns counts as free" only makes
+ * it return the right one when the build happens to hold the first free slot.
+ *
+ * @return the segment, or NULL if this CPU's pool holds none of this task's.
+ */
+static __always_inline struct auxiliary_map *auxmap__owned(void) {
+	const uint64_t me = bpf_get_current_pid_tgid();
+	const uint32_t base = maps__auxiliary_map_base();
+
+	/* An index out of the loop rather than a pointer: a map value pointer per iteration
+	 * multiplies the verifier's work by the slot count, which recvmmsg_x cannot afford. */
+	uint32_t slot = AUXMAP_POOL_DEPTH;
+
+#pragma clang loop unroll(full)
+	for(uint32_t i = 0; i < AUXMAP_POOL_DEPTH; i++) {
+		if(slot != AUXMAP_POOL_DEPTH) {
+			continue;
+		}
+		struct auxiliary_map *auxmap = maps__get_auxiliary_map_slot(base + i);
+		if(auxmap && READ_ONCE(auxmap->owner) == me) {
+			slot = i;
+		}
+	}
+
+	if(slot == AUXMAP_POOL_DEPTH) {
+		return NULL;
+	}
+	return maps__get_auxiliary_map_slot(base + slot);
+}
+
+/**
+ * @brief Recover the segment this build was using, at the top of a tail-called continuation.
+ * The BPF stack does not survive a tail call and ctx is read-only, so it is found by owner.
+ *
+ * @return the segment, or NULL if this build lost it: the caller must return without submitting.
+ */
+static __always_inline struct auxiliary_map *auxmap__resume(void) {
+	struct auxiliary_map *auxmap = auxmap__owned();
+	if(auxmap) {
+		return auxmap;
+	}
+
+	/* Not in this CPU's pool, which does not mean the segment is gone: a preempted filler can
+	 * also have been migrated -- a BPF program on a tracepoint is only pinned to its CPU from
+	 * 7.0 -- and then this is the wrong pool to look in. */
+	const uint32_t owned = auxmap__find_owned_slot(bpf_get_current_pid_tgid());
+	if(owned != AUXMAP_POOL_NO_SLOT) {
+		auxmap = maps__get_auxiliary_map_slot(owned);
+		if(auxmap) {
+			struct counter_map *counter = maps__get_counter_map();
+			if(counter) {
+				counter->n_auxmap_migrations++;
+			}
+			return auxmap;
+		}
+	}
+
+	/* The build this was continuing is gone: another event claimed its segment while it was
+	 * suspended. Counted as attempted here rather than at auxmap__submit_event(), which this
+	 * build will never reach, and in both drop counters, the tail-call count being a subset of
+	 * the total. */
+	struct counter_map *counter = maps__get_counter_map();
+	if(counter) {
+		counter->n_evts++;
+		counter->n_drops_auxmap_reentrancy++;
+		counter->n_drops_auxmap_reentrancy_tail_call++;
+	}
+	return NULL;
+}
+
+#ifdef BPF_ITERATOR_SUPPORT
+
+/**
+ * @brief Push the iterator event header inside the auxiliary map.
+ *
+ * Please note: we call this method `preload` since we cannot completely fill the event header. When
+ * we call this method we don't know yet the overall size of the event, we discover it only at the
+ * end of the collection phase. We have to use the `auxmap__finalize_event_header` to "finalize" the
+ * header, inserting also the total event length.
+ *
+ * @param auxmap pointer to the auxmap in which we are writing our iterator event header.
+ * @param tgid_pid This is `tgid << 32 | pid`, where `tgid` and `pid` are the thread group id and
+ * the thread id of the task the iterator event is related to.
+ * @param event_type This is the type of the iterator event that we are writing into the map.
+ */
+static __always_inline void auxmap_iter__preload_event_header(struct auxiliary_map *auxmap,
+                                                              uint64_t tgid_pid,
+                                                              uint16_t event_type) {
 	struct ppm_evt_hdr *hdr = (struct ppm_evt_hdr *)auxmap->data;
 	uint8_t nparams = maps__get_event_num_params(event_type);
-	hdr->ts = maps__get_boot_time() + bpf_ktime_get_boot_ns();
-	hdr->tid = bpf_get_current_pid_tgid() & 0xffffffff;
+	hdr->ts = 0;  // The timestamp field is currently not used.
+	hdr->tid = tgid_pid;
 	hdr->type = event_type;
 	hdr->nparams = nparams;
 	auxmap->payload_pos = sizeof(struct ppm_evt_hdr) + nparams * sizeof(uint16_t);
@@ -97,8 +308,10 @@ static __always_inline void auxmap__preload_event_header(struct auxiliary_map *a
 	auxmap->event_type = event_type;
 }
 
+#endif /* BPF_ITERATOR_SUPPORT */
+
 /**
- * @brief Finalize the header writing the overall event len.
+ * @brief Finalize the event header writing the overall event len.
  *
  * @param auxmap pointer to the auxmap in which we are writing our event header.
  */
@@ -107,8 +320,21 @@ static __always_inline void auxmap__finalize_event_header(struct auxiliary_map *
 	hdr->len = auxmap->payload_pos;
 }
 
+#ifdef BPF_ITERATOR_SUPPORT
+
+/**
+ * @brief Finalize the iterator event header writing the overall event len.
+ *
+ * @param auxmap pointer to the auxmap in which we are writing our iterator event header.
+ */
+static __always_inline void auxmap_iter__finalize_event_header(struct auxiliary_map *auxmap) {
+	auxmap__finalize_event_header(auxmap);
+}
+
+#endif /* BPF_ITERATOR_SUPPORT */
+
 /////////////////////////////////
-// COPY EVENT FROM AUXMAP TO RINGBUF
+// COPY EVENT FROM AUXMAP TO RINGBUF/SEQ FILE
 ////////////////////////////////
 
 /**
@@ -119,16 +345,29 @@ static __always_inline void auxmap__finalize_event_header(struct auxiliary_map *
  * @param auxmap pointer to the auxmap in which we have already written the entire event.
  */
 static __always_inline void auxmap__submit_event(struct auxiliary_map *auxmap) {
+	struct counter_map *counter = maps__get_counter_map();
+
+	if(READ_ONCE(auxmap->owner) != bpf_get_current_pid_tgid()) {
+		if(counter) {
+			/* The n_evts++ below is unreachable now, so count the attempt here: this event
+			 * was built, it just cannot be shipped. */
+			counter->n_evts++;
+			counter->n_drops_auxmap_reentrancy++;
+		}
+		return;
+	}
+
+	if(!counter) {
+		auxmap__put(auxmap);
+		return;
+	}
+
 	struct ringbuf_map *rb = maps__get_ringbuf_map();
 	if(!rb) {
 		/* This should never happen in tail-called exit programs because we check it in `sys_exit`
 		 * dispatcher. It can happen in TOCTOU mitigation programs. */
 		bpf_printk("FAILURE: unable to obtain the ring buffer");
-		return;
-	}
-
-	struct counter_map *counter = maps__get_counter_map();
-	if(!counter) {
+		auxmap__put(auxmap);
 		return;
 	}
 
@@ -138,6 +377,7 @@ static __always_inline void auxmap__submit_event(struct auxiliary_map *auxmap) {
 
 	if(auxmap->payload_pos > MAX_EVENT_SIZE) {
 		counter->n_drops_max_event_size++;
+		auxmap__put(auxmap);
 		return;
 	}
 
@@ -149,7 +389,68 @@ static __always_inline void auxmap__submit_event(struct auxiliary_map *auxmap) {
 		counter->n_drops_buffer++;
 		compute_event_types_stats(auxmap->event_type, counter);
 	}
+	auxmap__put(auxmap);
 }
+
+#ifdef BPF_ITERATOR_SUPPORT
+
+/**
+ * @brief Copy the entire event from the auxiliary map to the seq file.
+ * If the event is correctly copied in the seq file, it is accounted as sent; in case of
+ * unrecoverable errors, it is accounted as dropped.
+ *
+ * @param auxmap pointer to the auxmap in which we have already written the entire event.
+ * @param seq pointer to the sequential file the event must be written to.
+ * @return one of the following values, that must directly be returned by the calling BPF iterator
+ * program:
+ * - `0` on success, or when the event exceeds the seq file's fixed backing buffer size: in the
+ * latter case the event is dropped and no write is attempted, so no overflow flag is set and the
+ * kernel advances to the next object without error.
+ * - `1` when `bpf_seq_write()` fails because the backing buffer had prior data that did not leave
+ * enough room: the kernel interprets this as "retry the same object", flushing the existing data to
+ * userspace; on the subsequent run the object is re-presented to the BPF program with an empty
+ * buffer, so the event may still be delivered.
+ */
+static __always_inline int auxmap_iter__submit_event(struct auxiliary_map *auxmap,
+                                                     struct seq_file *seq) {
+	struct iter_counters *counters = maps__get_iter_counters();
+	if(!counters) {
+		return 0;
+	}
+
+	if(auxmap->payload_pos > MAX_ITER_EVENT_SIZE) {
+		counters->n_drops_max_event_size++;
+		return 0;
+	}
+
+	const uint16_t evt_type = auxmap->event_type;
+	const size_t seq_count = seq->count;
+	const size_t seq_size = seq->size;
+
+	/* If the buffer is currently empty and the event still exceeds the full backing buffer size,
+	 * no amount of flushing will ever allow it to fit. In this case we must NOT call
+	 * `bpf_seq_write()`: doing so would set the seq overflow flag, causing the kernel to return
+	 * `-E2BIG` to userspace without advancing `seq->index`, which results in the same oversized
+	 * event being retried on every subsequent `read()` indefinitely. Instead, drop the event here
+	 * and return 0 with no write: the kernel sees a clean return, advances normally to the next
+	 * object, and no error is surfaced to userspace. */
+	if(seq_count == 0 && auxmap->payload_pos >= seq_size) {
+		account_iter_event_drop(evt_type, counters);
+		return 0;
+	}
+
+	/* After the guard above, `bpf_seq_write()` can only fail when the buffer already contains data
+	 * from previous objects (`seq_count > 0`) and the remaining space is insufficient.
+	 * Return 1 so the kernel flushes the buffer and re-presents the current object. */
+	if(bpf_seq_write(seq, auxmap->data, auxmap->payload_pos) < 0) {
+		return 1;
+	}
+
+	account_iter_event_processed(evt_type, counters);
+	return 0;
+}
+
+#endif /* BPF_ITERATOR_SUPPORT */
 
 /////////////////////////////////
 // STORE EVENT PARAMS INTO THE AUXILIARY MAP
@@ -163,6 +464,12 @@ static __always_inline void auxmap__submit_event(struct auxiliary_map *auxmap) {
  * to save the overall param len into the `lengths_array` seen into
  * `helpers/base/push_data.h` file.
  */
+
+/* Kfuncs used to mark RCU critical sections. For sleepable programs, their usage is required to
+ * avoid the verifier marking pointers as untrusted.
+ */
+extern void bpf_rcu_read_lock(void) __ksym __weak;
+extern void bpf_rcu_read_unlock(void) __ksym __weak;
 
 /**
  * @brief This function must be used when we are not able to correctly
@@ -224,6 +531,7 @@ static __always_inline void auxmap__store_u8_param(struct auxiliary_map *auxmap,
  * @brief This helper should be used to store unsigned 16 bit params.
  * The following types are compatible with this helper:
  * - PT_UINT16
+ * - PT_PORT
  *
  * @param auxmap pointer to the auxmap in which we are storing the param.
  * @param param param to store
@@ -243,6 +551,7 @@ static __always_inline void auxmap__store_u16_param(struct auxiliary_map *auxmap
  * - PT_MODE
  * - PT_FLAGS32
  * - PT_ENUMFLAGS32
+ * - PT_IPV4ADDR
  *
  * @param auxmap pointer to the auxmap in which we are storing the param.
  * @param param param to store
@@ -265,6 +574,20 @@ static __always_inline void auxmap__store_u32_param(struct auxiliary_map *auxmap
 static __always_inline void auxmap__store_u64_param(struct auxiliary_map *auxmap, uint64_t param) {
 	push__u64(auxmap->data, &auxmap->payload_pos, param);
 	push__param_len(auxmap->data, &auxmap->lengths_pos, sizeof(uint64_t));
+}
+
+/**
+ * @brief This helper should be used to store IPv6 address params.
+ * The following types are compatible with this helper:
+ * - PT_IPV6ADDR
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the param.
+ * @param addr IPv6 address to store
+ */
+static __always_inline void auxmap__store_ipv6_addr_param(struct auxiliary_map *auxmap,
+                                                          uint32_t addr[4]) {
+	push__ipv6(auxmap->data, &auxmap->payload_pos, addr);
+	push__param_len(auxmap->data, &auxmap->lengths_pos, IPV6_SIZE);
 }
 
 /**
@@ -337,6 +660,41 @@ static __always_inline uint16_t auxmap__store_bytebuf_param(struct auxiliary_map
 }
 
 /**
+ * NOTE: this helper relies on specific features and doesn't implement any fallback mechanism for
+ * them. See `push__user_task_bytebuf()` for more information.
+ *
+ * @brief This helper stores the bytebuf pointed by `bytebuf_pointer` into the auxmap.
+ * `bytebuf_pointer` must be a pointer in the user space memory of the provided task. The bytebuf
+ * has a fixed len `len_to_read`. If we are not able to read exactly `len_to_read` bytes we will
+ * push an empty param in the map, so param_len=0.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the param.
+ * @param bytebuf_pointer pointer to the bytebuf in the user space memory of `task`.
+ * @param len_to_read bytes that we need to read from the pointer.
+ * @param task task from which user space memory we need to read.
+ * @return number of bytes read.
+ */
+static __always_inline uint16_t auxmap__store_user_task_bytebuf_param(struct auxiliary_map *auxmap,
+                                                                      unsigned long bytebuf_pointer,
+                                                                      uint16_t len_to_read,
+                                                                      struct task_struct *task) {
+	uint16_t bytebuf_len = 0;
+	/* This check is just for performance reasons. */
+	if(bytebuf_pointer && len_to_read > 0) {
+		bytebuf_len = push__user_task_bytebuf(auxmap->data,
+		                                      &auxmap->payload_pos,
+		                                      bytebuf_pointer,
+		                                      len_to_read,
+		                                      task);
+	}
+	/* If we are not able to push anything with `push__user_task_bytebuf`. `bytebuf_len` will be
+	 * equal to `0` so we will send an empty param to userspace.
+	 */
+	push__param_len(auxmap->data, &auxmap->lengths_pos, bytebuf_len);
+	return bytebuf_len;
+}
+
+/**
  * @brief This helper stores a char buffer array as a byte buffer into the auxmap.
  *
  * @param auxmap pointer to the auxmap in which we are storing the param.
@@ -364,6 +722,42 @@ static __always_inline void auxmap__store_charbufarray_as_bytebuf(struct auxilia
 	 */
 	if(auxmap__store_bytebuf_param(auxmap, start_pointer, len_to_read, USER) > 0) {
 		// maybe we read only part of the last argument so we need to put a `\0` at the end.
+		push__previous_character(auxmap->data, &auxmap->payload_pos, '\0');
+	}
+}
+
+/**
+ * NOTE: this helper relies on specific features and doesn't implement any fallback mechanism for
+ * them. See `auxmap__store_user_task_bytebuf_param()` for more information.
+ *
+ * @brief This helper stores a char buffer array from the user memory of the provided task into the
+ * auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the param.
+ * @param start_pointer pointer where we start to read.
+ * @param len_to_read len that we can ideally read.
+ * @param max_len max len that we can read.
+ * @param task task from which user space memory we need to read.
+ */
+static __always_inline void auxmap__store_user_task_charbufarray_param(struct auxiliary_map *auxmap,
+                                                                       unsigned long start_pointer,
+                                                                       uint16_t len_to_read,
+                                                                       uint16_t max_len,
+                                                                       struct task_struct *task) {
+	/* Here we read an array of charbufs starting from a pointer. We could also read the array
+	 * element per element but since we know the total len we read it as a `bytebuf`. Since this is
+	 * an array of charbufs, the `\0` after every argument are preserved. We just need to add a
+	 * final `\0` in case data are too long and we have a partial read.
+	 */
+	if(len_to_read >= max_len) {
+		len_to_read = max_len;
+	}
+
+	/* If `auxmap__store_user_task_bytebuf_param()` returns 0 we will send an empty param. We don't
+	 * need the final `\0`.
+	 */
+	if(auxmap__store_user_task_bytebuf_param(auxmap, start_pointer, len_to_read, task) > 0) {
+		/* Ensure there is a final `\0` at the end of the pushed data. */
 		push__previous_character(auxmap->data, &auxmap->payload_pos, '\0');
 	}
 }
@@ -411,6 +805,17 @@ static __always_inline void auxmap__store_exe_args_failure(struct auxiliary_map 
 	 */
 	uint64_t initial_payload_pos = auxmap->payload_pos;
 	uint16_t args_len = 0;
+	/* Precompute the budget for args so the loop only tracks one variable,
+	 * reducing verifier range-tracking complexity on kernel 7.0+.
+	 */
+	uint16_t args_space = (exe_len < MAX_PROC_ARG_ENV) ? (MAX_PROC_ARG_ENV - exe_len) : 0;
+	/* No room left for args. Skip the loop to avoid advancing `payload_pos`
+	 * without a matching length, which would desync subsequent params.
+	 */
+	if(args_space == 0) {
+		push__param_len(auxmap->data, &auxmap->lengths_pos, 0);
+		return;
+	}
 	/* Index 1 because we skip the `exe` */
 	for(uint8_t index = 1; index < MAX_CHARBUF_POINTERS; ++index) {
 		if(bpf_probe_read_user(&charbuf_pointer, sizeof(charbuf_pointer), &array[index])) {
@@ -428,8 +833,8 @@ static __always_inline void auxmap__store_exe_args_failure(struct auxiliary_map 
 		                          USER);
 
 		/* the sum of `exe` + `args` should be `<= MAX_PROC_ARG_ENV` */
-		if(args_len + exe_len >= MAX_PROC_ARG_ENV) {
-			args_len = MAX_PROC_ARG_ENV - exe_len;
+		if(args_len >= args_space) {
+			args_len = args_space;
 			break;
 		}
 	}
@@ -662,7 +1067,7 @@ static __always_inline void auxmap__store_socktuple_param(struct auxiliary_map *
 	/* Get the socket family directly from the socket */
 	uint16_t socket_family = 0;
 	struct file *file = extract__file_struct_from_fd(socket_fd);
-	struct socket *socket = get_sock_from_file(file);
+	struct socket *socket = extract__socket_from_file(file);
 	if(socket == NULL) {
 		auxmap__store_empty_param(auxmap);
 		return;
@@ -1143,6 +1548,148 @@ static __always_inline void auxmap__store_iovec_data_param(struct auxiliary_map 
 	}
 }
 
+/* bpf_loop()-based variant of the native iovec data store, for use inside the
+ * sendmmsg_x/recvmmsg_x bpf_loop callbacks.
+ *
+ * The plain for(j < MAX_IOVCNT) loop in auxmap__store_iovec_data_param_64 is a
+ * bounded loop. When it sits inside a bpf_loop callback, stricter kernel
+ * verifiers re-explore the whole 32-iteration loop on every fixed-point pass of
+ * the outer callback, multiplying processed instructions. Replacing it with a
+ * bpf_loop helper makes the verifier check the per-iteration body once instead,
+ * collapsing that multiplication and keeping the program under the
+ * processed-instruction limit.
+ *
+ * The loop callback cannot carry a map-value (auxmap) pointer through the
+ * bpf_loop context, so it re-fetches this build's segment via auxmap__owned()
+ * and re-derives the iovec scratch area. It must not use auxmap__get(): that
+ * claims a segment, and the one it claims is the first free slot, which is this
+ * build's only when the build holds the first slot. Mutable loop state lives in
+ * the context. */
+typedef struct {
+	unsigned long iov_cnt;
+	unsigned long len_to_read;
+	unsigned long total_size_to_read;
+	bool truncated;
+} iovec_data_loop_ctx_t;
+
+static long iovec_data_loop_callback(uint32_t index, void *ctx) {
+	iovec_data_loop_ctx_t *c = (iovec_data_loop_ctx_t *)ctx;
+
+	if(c->total_size_to_read > c->len_to_read) {
+		c->total_size_to_read = c->len_to_read;
+		return 1;
+	}
+	if(index >= c->iov_cnt) {
+		return 1;
+	}
+
+	struct auxiliary_map *auxmap = auxmap__owned();
+	if(!auxmap) {
+		return 1;
+	}
+
+	/* Mask the index so the verifier can bound the map-value access. */
+	uint32_t j = index & (MAX_IOVCNT - 1);
+	const struct iovec *iovec = (const struct iovec *)&auxmap->data[MAX_PARAM_SIZE];
+
+	uint16_t bytes_read = push__bytebuf(auxmap->data,
+	                                    &auxmap->payload_pos,
+	                                    (unsigned long)iovec[j].iov_base,
+	                                    iovec[j].iov_len,
+	                                    USER);
+	if(!bytes_read) {
+		c->truncated = true;
+		return 1;
+	}
+	c->total_size_to_read += bytes_read;
+	return 0;
+}
+
+static __noinline void auxmap__store_iovec_data_param_64_bpf_loop(struct auxiliary_map *auxmap,
+                                                                  unsigned long iov_pointer,
+                                                                  unsigned long iov_cnt,
+                                                                  unsigned long len_to_read) {
+	/* We use the second part of our auxmap as a scratch space. */
+	unsigned long total_iovec_size = iov_cnt * bpf_core_type_size(struct iovec);
+
+	if(bpf_probe_read_user((void *)&auxmap->data[MAX_PARAM_SIZE],
+	                       SAFE_ACCESS(total_iovec_size),
+	                       (void *)iov_pointer)) {
+		/* in case of NULL iovec vector we return an empty param */
+		push__param_len(auxmap->data, &auxmap->lengths_pos, 0);
+		return;
+	}
+
+	uint64_t initial_payload_pos = auxmap->payload_pos;
+	iovec_data_loop_ctx_t ctx = {
+	        .iov_cnt = iov_cnt,
+	        .len_to_read = len_to_read,
+	        .total_size_to_read = 0,
+	        .truncated = false,
+	};
+
+	bpf_loop(MAX_IOVCNT, iovec_data_loop_callback, &ctx, 0);
+
+	/* Same len enforcement as the for-loop version: when we did not stop early
+	 * on a failed read, clamp payload_pos so we never exceed len_to_read. */
+	if(!ctx.truncated) {
+		auxmap->payload_pos = initial_payload_pos + ctx.total_size_to_read;
+	}
+	push__param_len(auxmap->data, &auxmap->lengths_pos, ctx.total_size_to_read);
+}
+
+/* Native bpf_loop iovec store wrapped in a __noinline boundary. handle_exit()
+ * for sendmmsg_x/recvmmsg_x runs as a bpf_loop callback, and stricter verifiers
+ * re-explore everything INLINED into that callback on every SCC fixed-point
+ * pass. Keeping the ia32 dispatch and the bpf_loop call behind a __noinline
+ * function means they are verified once instead of being multiplied by that
+ * re-exploration — which is what keeps the program under the 1M
+ * processed-instruction limit. */
+static __noinline void auxmap__store_iovec_data_param_mmsg_bpf_loop(struct auxiliary_map *auxmap,
+                                                                    unsigned long iov_pointer,
+                                                                    unsigned long iov_cnt,
+                                                                    unsigned long len_to_read) {
+	if(bpf_in_ia32_syscall()) {
+		/* ia32 (compat) path keeps the bounded for-loop (rare; compat layout). */
+		auxmap__store_iovec_data_param_32(auxmap, iov_pointer, iov_cnt, len_to_read);
+	} else {
+		auxmap__store_iovec_data_param_64_bpf_loop(auxmap, iov_pointer, iov_cnt, len_to_read);
+	}
+}
+
+/* Defined later in this header; used by the selector below for the legacy path. */
+static __noinline void auxmap__store_iovec_data_param_noinline(struct auxiliary_map *auxmap,
+                                                               unsigned long iov_pointer,
+                                                               unsigned long iov_cnt,
+                                                               unsigned long len_to_read);
+
+/* mmsg iovec data store selector. handle_exit() is shared by the bpf_loop
+ * programs (sendmmsg_x/recvmmsg_x, loaded only when the bpf_loop helper is
+ * available) and the legacy single-message programs
+ * (sendmmsg_old_x/recvmmsg_old_x, loaded when it is NOT).
+ *
+ * `use_bpf_loop` is a compile-time constant supplied by each caller, NOT a CO-RE
+ * feature probe: some kernels expose BPF_FUNC_loop in their BTF enum without
+ * implementing the helper, so bpf_core_enum_value_exists() would wrongly route
+ * the legacy program through bpf_loop and fail to load with "invalid func
+ * unknown#181". Because the constant is propagated through this __always_inline
+ * selector, it collapses to a single call to the matching __noinline store: the
+ * legacy program references only the for-loop store (never the bpf_loop helper,
+ * independent of BTF), while the bpf_loop program keeps the __noinline boundary
+ * that bounds its verifier work. The legacy path handles a single message and is
+ * not subject to the SCC blowup, so the for-loop store is correct there. */
+static __always_inline void auxmap__store_iovec_data_param_mmsg(struct auxiliary_map *auxmap,
+                                                                unsigned long iov_pointer,
+                                                                unsigned long iov_cnt,
+                                                                unsigned long len_to_read,
+                                                                bool use_bpf_loop) {
+	if(use_bpf_loop) {
+		auxmap__store_iovec_data_param_mmsg_bpf_loop(auxmap, iov_pointer, iov_cnt, len_to_read);
+	} else {
+		auxmap__store_iovec_data_param_noinline(auxmap, iov_pointer, iov_cnt, len_to_read);
+	}
+}
+
 /**
  * @brief Store the size extracted from a `user_msghdr` struct.
  * Please note: the size is an unsigned 32 bit value so
@@ -1279,6 +1826,36 @@ static __always_inline void auxmap__store_ptrace_data_param(struct auxiliary_map
 		break;
 	}
 	push__param_len(auxmap->data, &auxmap->lengths_pos, total_size_to_push);
+}
+
+/**
+ * @brief Store a keyctl arg as PT_DYN.
+ *  Wire format: 1-byte index (PPM_KEYCTL_IDX_INT64 or PPM_KEYCTL_IDX_CHARBUF) + value.
+ *  For INT64: val is cast to int64_t and stored as 8 bytes.
+ *  For CHARBUF: val is treated as a user-space pointer to a null-terminated string.
+ */
+static __always_inline void auxmap__store_keyctl_param(struct auxiliary_map *auxmap,
+                                                       uint8_t idx,
+                                                       unsigned long val) {
+	switch(idx) {
+	case PPM_KEYCTL_IDX_CHARBUF: {
+		push__u8(auxmap->data, &auxmap->payload_pos, idx);
+		uint16_t charbuf_len = 0;
+		if(val) {
+			charbuf_len = push__charbuf(auxmap->data, &auxmap->payload_pos, val, MAX_PATH, USER);
+		}
+		push__param_len(auxmap->data, &auxmap->lengths_pos, sizeof(uint8_t) + charbuf_len);
+		break;
+	}
+	case PPM_KEYCTL_IDX_INT64:
+		push__u8(auxmap->data, &auxmap->payload_pos, idx);
+		push__s64(auxmap->data, &auxmap->payload_pos, (int64_t)val);
+		push__param_len(auxmap->data, &auxmap->lengths_pos, sizeof(uint8_t) + sizeof(int64_t));
+		break;
+	default:
+		push__param_len(auxmap->data, &auxmap->lengths_pos, 0);
+		break;
+	}
 }
 
 /**
@@ -1567,9 +2144,7 @@ static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs,
 	 *  - writev
 	 *  - pwritev
 	 *  - recvmsg
-	 *  - recvmmsg
 	 *  - sendmsg
-	 *  - sendmmsg
 	 *  - send
 	 *  - recv
 	 *  - recvfrom
@@ -1589,9 +2164,7 @@ static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs,
 	 *  - writev
 	 *  - pwritev
 	 *  - recvmsg
-	 *  - recvmmsg
 	 *  - sendmsg
-	 *  - sendmmsg
 	 */
 	unsigned long args[5] = {0};
 	struct sockaddr *sockaddr = NULL;
@@ -1626,31 +2199,6 @@ static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs,
 		}
 	} break;
 
-	case PPME_SOCKET_RECVMMSG_X:
-	case PPME_SOCKET_SENDMMSG_X: {
-		// To avoid verifier stack size issues, sendmmsg and recvmmsg directly pass args
-		// in dynamic_snaplen_args.
-		// This also gives a small perf boost while using `bpf_loop` because we don't need
-		// to re-fetch first 3 syscall args at every iteration.
-		__builtin_memcpy(args, input_args->mm_args, 3 * sizeof(unsigned long));
-		if(bpf_in_ia32_syscall()) {
-			struct compat_mmsghdr *mmh_ptr = (struct compat_mmsghdr *)args[1];
-			if(likely(bpf_probe_read_user(&msg_mh.compat_mmh,
-			                              bpf_core_type_size(struct compat_mmsghdr),
-			                              (void *)(mmh_ptr + input_args->mmsg_index)) == 0)) {
-				sockaddr = (struct sockaddr *)(unsigned long)(msg_mh.compat_mmh.msg_hdr.msg_name);
-			}
-			// in any case we break the switch.
-			break;
-		}
-		struct mmsghdr *mmh_ptr = (struct mmsghdr *)args[1];
-		if(bpf_probe_read_user(&msg_mh.mmh,
-		                       bpf_core_type_size(struct mmsghdr),
-		                       (void *)(mmh_ptr + input_args->mmsg_index)) == 0) {
-			sockaddr = (struct sockaddr *)msg_mh.mmh.msg_hdr.msg_name;
-		}
-	} break;
-
 	default:
 		extract__network_args(args, 3, regs);
 		break;
@@ -1663,7 +2211,7 @@ static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs,
 	}
 
 	struct file *file = extract__file_struct_from_fd(socket_fd);
-	struct socket *socket = get_sock_from_file(file);
+	struct socket *socket = extract__socket_from_file(file);
 	if(socket == NULL) {
 		return;
 	}
@@ -1777,6 +2325,108 @@ static __always_inline void apply_dynamic_snaplen(struct pt_regs *regs,
 		{
 			*snaplen = *snaplen > SNAPLEN_EXTENDED ? *snaplen : SNAPLEN_EXTENDED;
 		}
+		return;
+	}
+}
+
+/* __noinline wrappers for use inside bpf_loop() callbacks.
+ *
+ * Kernel 6.19 commit f597664 introduced aggressive SCC analysis for implicit
+ * loops in bpf_loop() callbacks, causing the verifier to explore far more
+ * states. Inlining large helpers into these callbacks exceeds the 1M verified
+ * instruction limit. These __noinline wrappers are verified once as BPF
+ * subprograms and reused at each call site, keeping the callback complexity
+ * under the limit. Only bpf_loop() callbacks should use these; all other
+ * callers should use the __always_inline originals directly.
+ */
+static __noinline void auxmap__store_socktuple_param_noinline(struct auxiliary_map *auxmap,
+                                                              uint32_t socket_fd,
+                                                              int direction,
+                                                              struct sockaddr *usrsockaddr) {
+	auxmap__store_socktuple_param(auxmap, socket_fd, direction, usrsockaddr);
+}
+
+static __noinline void auxmap__submit_event_noinline(struct auxiliary_map *auxmap) {
+	auxmap__submit_event(auxmap);
+}
+
+static __noinline void auxmap__store_iovec_data_param_noinline(struct auxiliary_map *auxmap,
+                                                               unsigned long iov_pointer,
+                                                               unsigned long iov_cnt,
+                                                               unsigned long len_to_read) {
+	auxmap__store_iovec_data_param(auxmap, iov_pointer, iov_cnt, len_to_read);
+}
+
+/* Slim port-range-only variant of apply_dynamic_snaplen for sendmmsg/recvmmsg
+ * bpf_loop callbacks. The full apply_dynamic_snaplen carries large locals
+ * (msg_mh union, DPI buf, multi-event switch) whose stack allocation pushes
+ * the 3-frame combined stack (program -> bpf_loop callback -> noinline callee)
+ * over the 512-byte verifier limit. This version only contains the code paths
+ * reachable when only_port_range is true, keeping the frame small enough.
+ *
+ * @param snaplen    pointer to the current snaplen value (may be increased)
+ * @param socket_fd  the socket file descriptor (first syscall arg)
+ * @param sockaddr   userspace sockaddr from the message header (may be NULL);
+ *                   used as fallback for port_remote on unconnected sockets
+ */
+static __noinline void apply_dynamic_snaplen_port_range(uint16_t *snaplen,
+                                                        int32_t socket_fd,
+                                                        struct sockaddr *sockaddr) {
+	if(!maps__get_do_dynamic_snaplen()) {
+		return;
+	}
+
+	if(socket_fd < 0) {
+		return;
+	}
+
+	struct file *file = extract__file_struct_from_fd(socket_fd);
+	struct socket *socket = extract__socket_from_file(file);
+	if(socket == NULL) {
+		return;
+	}
+	struct sock *sk = BPF_CORE_READ(socket, sk);
+	if(sk == NULL) {
+		return;
+	}
+
+	uint16_t port_local = 0;
+	uint16_t port_remote = 0;
+
+	uint16_t socket_family = BPF_CORE_READ(sk, __sk_common.skc_family);
+	if(socket_family == AF_INET || socket_family == AF_INET6) {
+		struct inet_sock *inet = (struct inet_sock *)sk;
+		BPF_CORE_READ_INTO(&port_local, inet, inet_sport);
+		BPF_CORE_READ_INTO(&port_remote, sk, __sk_common.skc_dport);
+		port_local = ntohs(port_local);
+		port_remote = ntohs(port_remote);
+
+		/* For unconnected sockets (e.g. UDP sendto) skc_dport is 0;
+		 * fall back to the per-message sockaddr (userspace).
+		 */
+		if(port_remote == 0 && sockaddr != NULL) {
+			__be16 sa_port = 0;
+			if(socket_family == AF_INET) {
+				sa_port = BPF_CORE_READ_USER((struct sockaddr_in *)sockaddr, sin_port);
+			} else {
+				sa_port = BPF_CORE_READ_USER((struct sockaddr_in6 *)sockaddr, sin6_port);
+			}
+			port_remote = ntohs(sa_port);
+		}
+	}
+
+	uint16_t min_port = maps__get_fullcapture_port_range_start();
+	uint16_t max_port = maps__get_fullcapture_port_range_end();
+
+	if(max_port > 0 && ((port_local >= min_port && port_local <= max_port) ||
+	                    (port_remote >= min_port && port_remote <= max_port))) {
+		*snaplen = *snaplen > SNAPLEN_FULLCAPTURE_PORT ? *snaplen : SNAPLEN_FULLCAPTURE_PORT;
+		return;
+	} else if(port_remote == maps__get_statsd_port()) {
+		*snaplen = *snaplen > SNAPLEN_EXTENDED ? *snaplen : SNAPLEN_EXTENDED;
+		return;
+	} else if(port_remote == PPM_PORT_DNS) {
+		*snaplen = *snaplen > SNAPLEN_DNS_UDP ? *snaplen : SNAPLEN_DNS_UDP;
 		return;
 	}
 }
@@ -1932,11 +2582,225 @@ static __always_inline void auxmap__store_d_path_approx(struct auxiliary_map *au
 	                            KERNEL);
 }
 
-static __always_inline void auxmap__store_pgid(struct auxiliary_map *auxmap,
-                                               struct task_struct *task) {
-	pid_t pgid = 0;
-	struct pid *pid_struct = NULL;
-	READ_TASK_FIELD_INTO(&pid_struct, task, signal, pids[PIDTYPE_PGID]);
-	BPF_CORE_READ_INTO(&pgid, pid_struct, numbers[0].nr);
-	auxmap__store_s64_param(auxmap, (int64_t)pgid);
+/**
+ * NOTE: the usage of this helper will cause the verifier to reject the program in case any of the
+ * following conditions is not met:
+ * - the kernel must support the `bpf_d_path()` eBPF helper
+ * - the kernel must support calling `bpf_d_path()` eBPF helper from the calling program type since
+ *   the helper introduction.
+ * Valid program types:
+ * - `iter/task`
+ * - `iter/task_file`
+ * Use the `auxmap__store_d_path_exact_sleepable()` sleepable variant in case of a sleepable
+ * program that meets the aforementioned preconditions.
+ *
+ * @brief This helper stores a path as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param path pointer to the path to be stored.
+ */
+static __always_inline void auxmap__store_d_path_exact(struct auxiliary_map *auxmap,
+                                                       struct path *path) {
+	uint16_t written_bytes =
+	        push__d_path(auxmap->data, &auxmap->payload_pos, path, MAX_COMPONENT_LEN);
+	push__param_len(auxmap->data, &auxmap->lengths_pos, written_bytes);
+}
+
+/**
+ * NOTE: the usage of this helper will cause the verifier to reject the program under the same
+ * circumstances under which any program using `auxmap__store_d_path_exact()` is rejected.
+ * Additionally, it must be called from sleepable programs and after entering an RCU critical
+ * section, or the verifier will complain about the untrustedness of `path`.
+ * Valid program types:
+ * - `iter.s/task`
+ * - `iter.s/task_file`
+ *
+ * @brief This helper stores a path as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param path pointer to the path to be stored.
+ */
+static __always_inline void auxmap__store_d_path_exact_sleepable(struct auxiliary_map *auxmap,
+                                                                 struct path *path) {
+	auxmap__store_d_path_exact(auxmap, path);
+}
+
+/**
+ * NOTE: this helper is limited to programs whose type supports calling `bpf_d_path()` eBPF helper
+ * since the helper introduction. It will call `auxmap__store_d_path_exact()` if the helper is
+ * available, `auxmap__store_d_path_approx()` otherwise.
+ * Valid program types:
+ * - `iter/task`
+ * - `iter/task_file`
+ *
+ * @brief This helper stores a path as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param path pointer to the path to be stored.
+ */
+static __always_inline void auxmap__store_d_path(struct auxiliary_map *auxmap, struct path *path) {
+	if(!bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_d_path) ||
+	   bpf_core_enum_value(enum bpf_func_id, BPF_FUNC_d_path) != BPF_FUNC_d_path) {
+		auxmap__store_d_path_approx(auxmap, path);
+		return;
+	}
+	auxmap__store_d_path_exact(auxmap, path);
+}
+
+/**
+ * @brief This helper stores the file's path as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param file pointer to the file whose path must be stored.
+ */
+static __always_inline void auxmap__store_file_path(struct auxiliary_map *auxmap,
+                                                    struct file *file) {
+	if(file) {
+		auxmap__store_d_path_approx(auxmap, &file->f_path);
+	} else {
+		auxmap__store_empty_param(auxmap);
+	}
+}
+
+/**
+ * @brief This helper stores the task's exe file path as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param task pointer to the task whose exe file path must be stored.
+ */
+static __always_inline void auxmap__store_task_exe_file_path(struct auxiliary_map *auxmap,
+                                                             struct task_struct *task) {
+	struct file *exe_file = extract__exe_file_from_task(task);
+	auxmap__store_file_path(auxmap, exe_file);
+}
+
+/**
+ * NOTE: the usage of this helper will cause the verifier to reject the program under the same
+ * circumstances under which any program using `auxmap__store_d_path_exact_sleepable()` is rejected.
+ * Additionally, if the kernel provides support for `bpf_rcu_read_{lock,unlock}()` kfuncs, the
+ * kernel must support calling them from the calling program type since the kfuncs introduction.
+ * Valid program types:
+ * - `iter.s/task`
+ * - `iter.s/task_file`
+ * See `auxmap__store_task_exe_file_path()` for a version working on non-sleepable programs.
+ *
+ * @brief This helper stores the task's exe file path as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param task pointer to the task whose exe file path must be stored.
+ */
+static __always_inline void auxmap__store_task_exe_file_path_sleepable(struct auxiliary_map *auxmap,
+                                                                       struct task_struct *task) {
+	if(!bpf_rcu_read_lock) {
+		auxmap__store_task_exe_file_path(auxmap, task);
+		return;
+	}
+
+	// Access RCU critical section to avoid pointer being declassified to untrusted.
+	bpf_rcu_read_lock();
+	struct file *exe_file = extract__exe_file_from_task(task);
+	if(exe_file) {
+		auxmap__store_d_path_exact_sleepable(auxmap, &exe_file->f_path);
+	} else {
+		auxmap__store_empty_param(auxmap);
+	}
+	bpf_rcu_read_unlock();
+}
+
+/**
+ * @brief This helper stores the task's cwd as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param task pointer to the task whose cwd must be stored.
+ */
+static __always_inline void auxmap__store_task_cwd(struct auxiliary_map *auxmap,
+                                                   struct task_struct *task) {
+	struct fs_struct *task_fs = READ_TASK_FIELD(task, fs);
+	if(task_fs) {
+		auxmap__store_d_path_approx(auxmap, &task_fs->pwd);
+	} else {
+		auxmap__store_empty_param(auxmap);
+	}
+}
+
+/**
+ * NOTE: the usage of this helper will cause the verifier to reject the program under the same
+ * circumstances under which any program using `auxmap__store_d_path_exact_sleepable()` is rejected.
+ * Additionally, if the kernel provides support for `bpf_rcu_read_{lock,unlock}()` kfuncs, the
+ * kernel must support calling them from the calling program type since the kfuncs introduction.
+ * Valid program types:
+ * - `iter.s/task`
+ * - `iter.s/task_file`
+ * See `auxmap__store_task_cwd()` for a version working on non-sleepable programs.
+ *
+ * @brief This helper stores the task's cwd as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param task pointer to the task whose cwd must be stored.
+ */
+static __always_inline void auxmap__store_task_cwd_sleepable(struct auxiliary_map *auxmap,
+                                                             struct task_struct *task) {
+	if(!bpf_rcu_read_lock) {
+		auxmap__store_task_cwd(auxmap, task);
+		return;
+	}
+
+	// Access RCU critical section to avoid pointer being declassified to untrusted.
+	bpf_rcu_read_lock();
+	struct fs_struct *task_fs = READ_TASK_FIELD(task, fs);
+	if(task_fs) {
+		auxmap__store_d_path_exact_sleepable(auxmap, &task_fs->pwd);
+	} else {
+		auxmap__store_empty_param(auxmap);
+	}
+	bpf_rcu_read_unlock();
+}
+
+/**
+ * @brief This helper stores the task's root folder as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param task pointer to the task whose root folder must be stored.
+ */
+static __always_inline void auxmap__store_task_root(struct auxiliary_map *auxmap,
+                                                    struct task_struct *task) {
+	struct fs_struct *task_fs = READ_TASK_FIELD(task, fs);
+	if(task_fs) {
+		auxmap__store_d_path_approx(auxmap, &task_fs->root);
+	} else {
+		auxmap__store_empty_param(auxmap);
+	}
+}
+
+/**
+ * NOTE: the usage of this helper will cause the verifier to reject the program under the same
+ * circumstances under which any program using `auxmap__store_d_path_exact_sleepable()` is rejected.
+ * Additionally, if the kernel provides support for `bpf_rcu_read_{lock,unlock}()` kfuncs, the
+ * kernel must support calling them from the calling program type since the kfuncs introduction.
+ * Valid program types:
+ * - `iter.s/task`
+ * - `iter.s/task_file`
+ * See `auxmap__store_task_root()` for a version working on non-sleepable programs.
+ *
+ * @brief This helper stores the task's root folder as a charbuf into the auxmap.
+ *
+ * @param auxmap pointer to the auxmap in which we are storing the path.
+ * @param task pointer to the task whose root folder must be stored.
+ */
+static __always_inline void auxmap__store_task_root_sleepable(struct auxiliary_map *auxmap,
+                                                              struct task_struct *task) {
+	if(!bpf_rcu_read_lock) {
+		auxmap__store_task_root(auxmap, task);
+		return;
+	}
+
+	// Access RCU critical section to avoid pointer being declassified to untrusted.
+	bpf_rcu_read_lock();
+	struct fs_struct *task_fs = READ_TASK_FIELD(task, fs);
+	if(task_fs) {
+		auxmap__store_d_path_exact_sleepable(auxmap, &task_fs->root);
+	} else {
+		auxmap__store_empty_param(auxmap);
+	}
+	bpf_rcu_read_unlock();
 }

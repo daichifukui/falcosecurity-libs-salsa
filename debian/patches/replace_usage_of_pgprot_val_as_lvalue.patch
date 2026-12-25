@@ -1,0 +1,49 @@
+From: Leonardo Di Giovanna <leonardodigiovanna1@gmail.com>
+Date: Tue, 29 Sep 2026 10:42:33 +0200
+Subject: replace usage of pgprot_val() as lvalue
+
+Origin: upstream, https://github.com/falcosecurity/libs/commit/87d99144df0719aed9cc9a762844c44be99f6b9c
+Bug: https://github.com/falcosecurity/libs/issues/2936
+Bug-Ubuntu: https://bugs.launchpad.net/bugs/2138348
+Last-Update: 2026-05-27
+
+Commit bb2598c0d31b replaced `pgprot_val()` macro definition on s390x
+with an inline function definition: this means that `pgprot_val()`
+cannot be used as an lvalue anymore. Change approach and directly assign
+the value returned by `__pgprot()`, which is supported on all architectures.
+Notice that `pgprot_val()` can still be used as an rvalue.
+---
+ driver/main.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/driver/main.c b/driver/main.c
+index f74292e..e5b3d8a 100644
+--- a/driver/main.c
++++ b/driver/main.c
+@@ -1164,7 +1164,7 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma) {
+ 
+ 			pfn = vmalloc_to_pfn(vmalloc_area_ptr);
+ 
+-			pgprot_val(vma->vm_page_prot) = pgprot_val(PAGE_SHARED) | _PAGE_ENC;
++			vma->vm_page_prot = __pgprot(pgprot_val(PAGE_SHARED) | _PAGE_ENC);
+ 			ret = remap_pfn_range(vma, useraddr, pfn, PAGE_SIZE, vma->vm_page_prot);
+ 			if(ret < 0) {
+ 				pr_err("remap_pfn_range failed (1)\n");
+@@ -1202,7 +1202,7 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma) {
+ 			while(mlength > 0) {
+ 				pfn = vmalloc_to_pfn(vmalloc_area_ptr);
+ 
+-				pgprot_val(vma->vm_page_prot) = pgprot_val(PAGE_SHARED) | _PAGE_ENC;
++				vma->vm_page_prot = __pgprot(pgprot_val(PAGE_SHARED) | _PAGE_ENC);
+ 				ret = remap_pfn_range(vma, useraddr, pfn, PAGE_SIZE, vma->vm_page_prot);
+ 				if(ret < 0) {
+ 					pr_err("remap_pfn_range failed (1)\n");
+@@ -1225,7 +1225,7 @@ static int ppm_mmap(struct file *filp, struct vm_area_struct *vma) {
+ 			while(mlength > 0) {
+ 				pfn = vmalloc_to_pfn(vmalloc_area_ptr);
+ 
+-				pgprot_val(vma->vm_page_prot) = pgprot_val(PAGE_SHARED) | _PAGE_ENC;
++				vma->vm_page_prot = __pgprot(pgprot_val(PAGE_SHARED) | _PAGE_ENC);
+ 				ret = remap_pfn_range(vma, useraddr, pfn, PAGE_SIZE, vma->vm_page_prot);
+ 				if(ret < 0) {
+ 					pr_err("remap_pfn_range failed (1)\n");

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR MIT
 /*
 
-Copyright (C) 2023 The Falco Authors.
+Copyright (C) 2026 The Falco Authors.
 
 This file is dual licensed under either the MIT or GPL 2. See MIT.txt
 or GPL2.txt for full copies of the license.
@@ -123,6 +123,34 @@ int f_sys_generic(struct event_filler_arguments *args) {
 		res = val_to_ring(args, (uint64_t) "<out of bound>", 0, false, 0);
 		CHECK_RES(res);
 	}
+
+	return add_sentinel(args);
+}
+
+int f_sys_close_range_x(struct event_filler_arguments *args) {
+	int64_t retval = 0;
+	int64_t res = 0;
+	unsigned long val = 0;
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	CHECK_RES(res);
+
+	/* Parameter 2: first (type: PT_UINT32) */
+	syscall_get_arguments_deprecated(args, 0, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	CHECK_RES(res);
+
+	/* Parameter 3: last (type: PT_UINT32) */
+	syscall_get_arguments_deprecated(args, 1, 1, &val);
+	res = val_to_ring(args, val, 0, true, 0);
+	CHECK_RES(res);
+
+	/* Parameter 4: flags (type: PT_FLAGS32) */
+	syscall_get_arguments_deprecated(args, 2, 1, &val);
+	res = val_to_ring(args, close_range_flags_to_scap(val), 0, false, 0);
+	CHECK_RES(res);
 
 	return add_sentinel(args);
 }
@@ -1015,8 +1043,8 @@ cgroups_error:
 		/*
 		 * clone-only parameters
 		 */
-		uint32_t euid = from_kuid_munged(current_user_ns(), current_euid());
-		uint32_t egid = from_kgid_munged(current_user_ns(), current_egid());
+		uint32_t euid = from_kuid(&init_user_ns, current_euid());
+		uint32_t egid = from_kgid(&init_user_ns, current_egid());
 		int64_t in_pidns = 0;
 		struct pid_namespace *pidns = task_active_pid_ns(current);
 
@@ -1185,7 +1213,7 @@ cgroups_error:
 		CHECK_RES(res);
 
 		/* Parameter 19: loginuid (type: PT_UID) */
-		loginuid = from_kuid(current_user_ns(), audit_get_loginuid(current));
+		loginuid = from_kuid(&init_user_ns, audit_get_loginuid(current));
 		res = val_to_ring(args, loginuid, 0, false, 0);
 		CHECK_RES(res);
 
@@ -1328,7 +1356,7 @@ cgroups_error:
 		CHECK_RES(res);
 
 		/* Parameter 27: euid (type: PT_UID) */
-		euid = from_kuid_munged(current_user_ns(), current_euid());
+		euid = from_kuid(&init_user_ns, current_euid());
 		res = val_to_ring(args, euid, 0, false, 0);
 		CHECK_RES(res);
 
@@ -1341,7 +1369,7 @@ cgroups_error:
 		CHECK_RES(res);
 
 		/* Parameter 30: egid (type: PT_GID) */
-		egid = from_kgid_munged(current_user_ns(), current_egid());
+		egid = from_kgid(&init_user_ns, current_egid());
 		res = val_to_ring(args, egid, 0, false, 0);
 		CHECK_RES(res);
 
@@ -1911,6 +1939,7 @@ int f_sys_accept4_x(struct event_filler_arguments *args) {
 	unsigned long srvskfd;
 	int err = 0;
 	struct socket *sock;
+	unsigned long flags = 0;
 
 	/* Parameter 1: fd (type: PT_FD) */
 	fd = (int64_t)(int32_t)syscall_get_return_value(current, args->regs);
@@ -1962,12 +1991,8 @@ int f_sys_accept4_x(struct event_filler_arguments *args) {
 	CHECK_RES(res);
 
 	/* Parameter 6: flags (type: PT_FLAGS32) */
-	/*
-	 * push the flags into the ring.
-	 * XXX we don't support flags yet and so we just return zero
-	 */
-	/* res = val_to_ring(args, args->socketcall_args[3]); */
-	res = val_to_ring(args, 0, 0, false, 0);
+	syscall_get_arguments_deprecated(args, 3, 1, &flags);
+	res = val_to_ring(args, socket_flags_to_scap(flags), 0, false, 0);
 	CHECK_RES(res);
 
 	return add_sentinel(args);
@@ -4606,6 +4631,11 @@ int f_sys_fcntl_x(struct event_filler_arguments *args) {
 	res = val_to_ring(args, fcntl_cmd_to_scap(val), 0, false, 0);
 	CHECK_RES(res);
 
+	/* Parameter 4: arg (type: PT_UINT64) */
+	syscall_get_arguments_deprecated(args, 2, 1, &val);
+	res = val_to_ring(args, (uint64_t)val, 0, false, 0);
+	CHECK_RES(res);
+
 	return add_sentinel(args);
 }
 
@@ -5565,6 +5595,7 @@ int f_sys_io_uring_register_x(struct event_filler_arguments *args) {
 
 int f_sys_timerfd_create_x(struct event_filler_arguments *args) {
 	int64_t retval;
+	int64_t val;
 	int res;
 
 	/* Parameter 1: res (type: PT_FD) */
@@ -5574,12 +5605,14 @@ int f_sys_timerfd_create_x(struct event_filler_arguments *args) {
 
 	/* Parameter 2: clockid (type: PT_UINT8) */
 	/* Send `0`. */
-	res = val_to_ring(args, 0, 0, false, 0);
+	syscall_get_arguments_deprecated(args, 0, 1, &val);
+	res = val_to_ring(args, (uint8_t)val, 0, false, 0);
 	CHECK_RES(res);
 
 	/* Parameter 3: flags (type: PT_UINT8) */
 	/* Send `0`. */
-	res = val_to_ring(args, 0, 0, false, 0);
+	syscall_get_arguments_deprecated(args, 1, 1, &val);
+	res = val_to_ring(args, timerfd_create_flags_to_scap((int32_t)val), 0, false, 0);
 	CHECK_RES(res);
 
 	return add_sentinel(args);
@@ -7029,6 +7062,11 @@ int f_sys_socket_x(struct event_filler_arguments *args) {
 	res = val_to_ring(args, val, 0, true, 0);
 	CHECK_RES(res);
 
+	/* Parameter 5: flags (type: PT_FLAGS32) */
+	syscall_get_arguments_deprecated(args, 1, 1, &val);
+	res = val_to_ring(args, socket_flags_to_scap(val), 0, false, 0);
+	CHECK_RES(res);
+
 	return add_sentinel(args);
 }
 
@@ -7718,7 +7756,7 @@ cgroups_error:
 	CHECK_RES(res);
 
 	/* Parameter 19: loginuid (type: PT_UID) */
-	loginuid = from_kuid(current_user_ns(), audit_get_loginuid(current));
+	loginuid = from_kuid(&init_user_ns, audit_get_loginuid(current));
 	res = val_to_ring(args, loginuid, 0, false, 0);
 	CHECK_RES(res);
 
@@ -7857,7 +7895,7 @@ cgroups_error:
 	CHECK_RES(res);
 
 	/* Parameter 27: euid (type: PT_UID) */
-	euid = from_kuid_munged(current_user_ns(), current_euid());
+	euid = from_kuid(&init_user_ns, current_euid());
 	res = val_to_ring(args, euid, 0, false, 0);
 	CHECK_RES(res);
 
@@ -7870,7 +7908,7 @@ cgroups_error:
 	CHECK_RES(res);
 
 	/* Parameter 30: egid (type: PT_GID) */
-	egid = from_kgid_munged(current_user_ns(), current_egid());
+	egid = from_kgid(&init_user_ns, current_egid());
 	res = val_to_ring(args, egid, 0, false, 0);
 	CHECK_RES(res);
 
@@ -7903,8 +7941,8 @@ int f_sched_prog_fork(struct event_filler_arguments *args) {
 	long swap = 0;
 	int available = STR_STORAGE_SIZE;
 	uint32_t flags = 0;
-	uint32_t euid = task_euid(child).val;
-	uint32_t egid = child->cred->egid.val;
+	uint32_t euid = from_kuid(&init_user_ns, task_cred_xxx(child, euid));
+	uint32_t egid = from_kgid(&init_user_ns, child->cred->egid);
 	struct pid_namespace *pidns = task_active_pid_ns(child);
 	uint64_t pidns_init_start_time = 0;
 
@@ -8588,6 +8626,196 @@ int f_sys_setresuid_x(struct event_filler_arguments *args) {
 	uid = (uint32_t)val;
 	res = val_to_ring(args, uid, 0, false, 0);
 	CHECK_RES(res);
+
+	return add_sentinel(args);
+}
+
+int f_sys_keyctl_x(struct event_filler_arguments *args) {
+	int res;
+	int retval;
+	unsigned long operation;
+	unsigned long arg2, arg3, arg4, arg5;
+
+	/* Parameter 1: res (type: PT_ERRNO) */
+	retval = (int64_t)syscall_get_return_value(current, args->regs);
+	res = val_to_ring(args, retval, 0, false, 0);
+	CHECK_RES(res);
+
+	/* Parameter 2: operation (type: PT_ENUMFLAGS32) */
+	syscall_get_arguments_deprecated(args, 0, 1, &operation);
+	operation = keyctl_operation_to_scap(operation);
+	res = val_to_ring(args, operation, 0, false, 0);
+	CHECK_RES(res);
+
+	/* Parameters 3-6: arg2, arg3, arg4, arg5 (all PT_DYN) */
+	switch(operation) {
+	case PPM_KEYCTL_SESSION_TO_PARENT:
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	case PPM_KEYCTL_JOIN_SESSION_KEYRING:
+		/* arg2 = const char *name */
+		syscall_get_arguments_deprecated(args, 1, 1, &arg2);
+		res = val_to_ring(args, arg2, 0, true, PPM_KEYCTL_IDX_CHARBUF);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	case PPM_KEYCTL_REVOKE:
+	case PPM_KEYCTL_CLEAR:
+	case PPM_KEYCTL_SET_REQKEY_KEYRING:
+	case PPM_KEYCTL_ASSUME_AUTHORITY:
+	case PPM_KEYCTL_INVALIDATE:
+		syscall_get_arguments_deprecated(args, 1, 1, &arg2);
+		res = val_to_ring(args, arg2, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	case PPM_KEYCTL_GET_KEYRING_ID:
+	case PPM_KEYCTL_SETPERM:
+	case PPM_KEYCTL_LINK:
+	case PPM_KEYCTL_UNLINK:
+	case PPM_KEYCTL_SET_TIMEOUT:
+	case PPM_KEYCTL_GET_PERSISTENT:
+	case PPM_KEYCTL_CAPABILITIES:
+		syscall_get_arguments_deprecated(args, 1, 1, &arg2);
+		syscall_get_arguments_deprecated(args, 2, 1, &arg3);
+		res = val_to_ring(args, arg2, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg3, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	case PPM_KEYCTL_UPDATE:
+	case PPM_KEYCTL_CHOWN:
+	case PPM_KEYCTL_DESCRIBE:
+	case PPM_KEYCTL_READ:
+	case PPM_KEYCTL_NEGATE:
+	case PPM_KEYCTL_GET_SECURITY:
+	case PPM_KEYCTL_WATCH_KEY:
+		syscall_get_arguments_deprecated(args, 1, 1, &arg2);
+		syscall_get_arguments_deprecated(args, 2, 1, &arg3);
+		syscall_get_arguments_deprecated(args, 3, 1, &arg4);
+		res = val_to_ring(args, arg2, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg3, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg4, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	case PPM_KEYCTL_RESTRICT_KEYRING:
+		/* arg3 = const char *type, arg4 = const char *restriction */
+		syscall_get_arguments_deprecated(args, 1, 1, &arg2);
+		syscall_get_arguments_deprecated(args, 2, 1, &arg3);
+		syscall_get_arguments_deprecated(args, 3, 1, &arg4);
+		res = val_to_ring(args, arg2, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg3, 0, true, PPM_KEYCTL_IDX_CHARBUF);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg4, 0, true, PPM_KEYCTL_IDX_CHARBUF);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	case PPM_KEYCTL_PKEY_QUERY:
+		/* arg3 = 0 (reserved), arg4 = const char *info */
+		syscall_get_arguments_deprecated(args, 1, 1, &arg2);
+		syscall_get_arguments_deprecated(args, 2, 1, &arg3);
+		syscall_get_arguments_deprecated(args, 3, 1, &arg4);
+		res = val_to_ring(args, arg2, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg3, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg4, 0, true, PPM_KEYCTL_IDX_CHARBUF);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	case PPM_KEYCTL_SEARCH:
+		/* arg3 = const char *type, arg4 = const char *description */
+		syscall_get_arguments_deprecated(args, 1, 1, &arg2);
+		syscall_get_arguments_deprecated(args, 2, 1, &arg3);
+		syscall_get_arguments_deprecated(args, 3, 1, &arg4);
+		syscall_get_arguments_deprecated(args, 4, 1, &arg5);
+		res = val_to_ring(args, arg2, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg3, 0, true, PPM_KEYCTL_IDX_CHARBUF);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg4, 0, true, PPM_KEYCTL_IDX_CHARBUF);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg5, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	case PPM_KEYCTL_INSTANTIATE:
+	case PPM_KEYCTL_REJECT:
+	case PPM_KEYCTL_INSTANTIATE_IOV:
+	case PPM_KEYCTL_DH_COMPUTE:
+	case PPM_KEYCTL_MOVE:
+		syscall_get_arguments_deprecated(args, 1, 1, &arg2);
+		syscall_get_arguments_deprecated(args, 2, 1, &arg3);
+		syscall_get_arguments_deprecated(args, 3, 1, &arg4);
+		syscall_get_arguments_deprecated(args, 4, 1, &arg5);
+		res = val_to_ring(args, arg2, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg3, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg4, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg5, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	case PPM_KEYCTL_PKEY_ENCRYPT:
+	case PPM_KEYCTL_PKEY_DECRYPT:
+	case PPM_KEYCTL_PKEY_SIGN:
+	case PPM_KEYCTL_PKEY_VERIFY:
+		/* arg3 = const char *info, arg4 = data pointer */
+		syscall_get_arguments_deprecated(args, 1, 1, &arg2);
+		syscall_get_arguments_deprecated(args, 2, 1, &arg3);
+		syscall_get_arguments_deprecated(args, 3, 1, &arg4);
+		syscall_get_arguments_deprecated(args, 4, 1, &arg5);
+		res = val_to_ring(args, arg2, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg3, 0, true, PPM_KEYCTL_IDX_CHARBUF);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg4, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, arg5, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	default:
+#ifdef _DEBUG
+		pr_info("unsupported keyctl op %lu", operation);
+#endif  // _DEBUG
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		res = val_to_ring(args, 0, 0, false, PPM_KEYCTL_IDX_INT64);
+		CHECK_RES(res);
+		break;
+	}
 
 	return add_sentinel(args);
 }

@@ -57,8 +57,8 @@ public:
 	//
 	// Processing entry point
 	//
-	void process_event(sinsp_evt& evt, sinsp_parser_verdict& verdict);
-	void event_cleanup(sinsp_evt& evt);
+	void process_event(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
+	static void event_cleanup(sinsp_evt& evt);
 
 	bool reset(sinsp_evt& evt) const;
 
@@ -79,7 +79,7 @@ private:
 	//
 	// Helpers
 	//
-	inline void store_event(sinsp_evt& evt);
+	inline void store_event(sinsp_evt& evt) const;
 	inline void set_event_source(sinsp_evt& evt) const;
 
 	//
@@ -98,11 +98,13 @@ private:
 	void parse_connect_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
 	void parse_accept_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
 	void parse_close_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
+	void parse_close_range_exit(sinsp_evt& evt) const;
 	static void parse_thread_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict);
 	void parse_memfd_create_exit(sinsp_evt& evt, scap_fd_type type) const;
 	void parse_pidfd_open_exit(sinsp_evt& evt) const;
 	void parse_pidfd_getfd_exit(sinsp_evt& evt) const;
-	inline void parse_rw_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
+	inline void parse_read_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
+	inline void parse_write_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
 	void parse_sendfile_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
 	void parse_eventfd_eventfd2_exit(sinsp_evt& evt) const;
 	void parse_bind_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
@@ -112,10 +114,10 @@ private:
 	void parse_shutdown_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
 	void parse_dup_exit(sinsp_evt& evt, sinsp_parser_verdict& verdict) const;
 	void parse_single_param_fd_exit(sinsp_evt& evt, scap_fd_type type) const;
-	void parse_getrlimit_setrlimit_exit(sinsp_evt& evt) const;
+	static void parse_getrlimit_setrlimit_exit(sinsp_evt& evt);
 	void parse_prlimit_exit(sinsp_evt& evt) const;
-	void parse_fcntl_exit(sinsp_evt& evt) const;
-	static void parse_prctl_exit_event(sinsp_evt& evt);
+	static void parse_fcntl_exit(sinsp_evt& evt);
+	static void parse_prctl_exit(sinsp_evt& evt);
 	static void parse_context_switch(sinsp_evt& evt);
 	static void parse_brk_mmap_mmap2_munmap__exit(sinsp_evt& evt);
 	void parse_setresuid_exit(sinsp_evt& evt) const;
@@ -155,8 +157,7 @@ private:
 	                                           const uint8_t* enter_addr_data,
 	                                           bool can_resolve_hostname_and_port);
 	static inline void fill_client_socket_info_from_addr(sinsp_evt& evt,
-	                                                     const uint8_t* packed_data,
-	                                                     bool can_resolve_hostname_and_port);
+	                                                     const uint8_t* packed_data);
 	// Set `dip` and `dport` to the addresses of an IPv6 address and port, by taking them from one
 	// of the provided source of data. The choice is made depending on the availability and on
 	// TOCTOU mitigation considerations.
@@ -183,10 +184,8 @@ private:
 	                                                    const uint8_t* exit_addr_data,
 	                                                    const uint8_t* enter_addr_data,
 	                                                    const char*& dpath);
-	// Encode a fd name by leveraging the provided unix tuple components. It uses `evt`'s underlying
-	// storage as fd name storage.
-	static inline const char* encode_unix_tuple_fd_name(sinsp_evt& evt,
-	                                                    uint64_t src,
+	// Encode a fd name by leveraging the provided unix tuple components and return it.
+	static inline std::string encode_unix_tuple_fd_name(uint64_t src,
 	                                                    uint64_t dst,
 	                                                    const char* path);
 
@@ -194,7 +193,8 @@ private:
 	                       int64_t fd,
 	                       uint32_t domain,
 	                       uint32_t type,
-	                       uint32_t protocol) const;
+	                       uint32_t protocol,
+	                       uint32_t flags) const;
 	inline void infer_send_sendto_sendmsg_fdinfo(sinsp_evt& evt) const;
 	inline void add_pipe(sinsp_evt& evt, int64_t fd, uint64_t ino, uint32_t openflags) const;
 	// Return false if the update didn't happen (for example because the tuple is NULL)

@@ -16,6 +16,10 @@ limitations under the License.
 
 */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -40,51 +44,437 @@ limitations under the License.
 #include <libscap/strerror.h>
 #include <libscap/clock_helpers.h>
 #include <libscap/debug_log_helpers.h>
+#include <libscap/linux/read_helpers.h>
+#include <libscap/linux/str_helpers.h>
+#include <libscap/scap_likely.h>
 
-int32_t scap_proc_fill_cwd(char* error, char* procdirname, struct scap_threadinfo* tinfo) {
-	int target_res;
+// Check that the provided string literal prefixes the line.
+// note: use this only with a string literal.
+#define BEGIN_WITH_LITERAL(line_start, line_len, str_literal) \
+	(((line_len) >= sizeof(str_literal) - 1) &&               \
+	 (memcmp(line_start, str_literal, sizeof(str_literal) - 1) == 0))
+
+static void parse_procfs_proc_pid_status_tgid_line(const char* const line,
+                                                   struct scap_threadinfo* tinfo) {
+	uint64_t tgid;
+	if(str_parse_u64(line, sizeof("Tgid:") - 1, 10, &tgid)) {
+		tinfo->pid = tgid;
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_uid_line(const char* const line,
+                                                  struct scap_threadinfo* tinfo) {
+	uint64_t ruid, euid;
+	if(str_parse_two_u64(line, sizeof("Uid:") - 1, 10, &ruid, &euid) == 2) {
+		tinfo->uid = (uint32_t)euid;  // Just save euid.
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_gid_line(const char* const line,
+                                                  struct scap_threadinfo* tinfo) {
+	uint64_t rgid, egid;
+	if(str_parse_two_u64(line, sizeof("Gid:") - 1, 10, &rgid, &egid) == 2) {
+		tinfo->gid = (uint32_t)egid;  // Just save egid.
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_cap_inh_line(const char* const line,
+                                                      struct scap_threadinfo* tinfo) {
+	uint64_t cap_inheritable;
+	if(str_parse_u64(line, sizeof("CapInh:") - 1, 16, &cap_inheritable)) {
+		tinfo->cap_inheritable = cap_inheritable;
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_cap_prm_line(const char* const line,
+                                                      struct scap_threadinfo* tinfo) {
+	uint64_t cap_permitted;
+	if(str_parse_u64(line, sizeof("CapPrm:") - 1, 16, &cap_permitted)) {
+		tinfo->cap_permitted = cap_permitted;
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_cap_eff_line(const char* const line,
+                                                      struct scap_threadinfo* tinfo) {
+	uint64_t cap_effective;
+	if(str_parse_u64(line, sizeof("CapEff:") - 1, 16, &cap_effective)) {
+		tinfo->cap_effective = cap_effective;
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_ppid_line(const char* const line,
+                                                   struct scap_threadinfo* tinfo) {
+	uint64_t ptid;
+	if(str_parse_u64(line, sizeof("PPid:") - 1, 10, &ptid)) {
+		tinfo->ptid = (uint32_t)ptid;
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_vmsize_line(const char* const line,
+                                                     struct scap_threadinfo* tinfo) {
+	uint64_t vmsize_kb;
+	if(str_parse_u64(line, sizeof("VmSize:") - 1, 10, &vmsize_kb)) {
+		tinfo->vmsize_kb = (uint32_t)vmsize_kb;
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_vmrss_line(const char* const line,
+                                                    struct scap_threadinfo* tinfo) {
+	uint64_t vmrss_kb;
+	if(str_parse_u64(line, sizeof("VmRSS:") - 1, 10, &vmrss_kb)) {
+		tinfo->vmrss_kb = (uint32_t)vmrss_kb;
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_vmswap_line(const char* const line,
+                                                     struct scap_threadinfo* tinfo) {
+	uint64_t vmswap_kb;
+	if(str_parse_u64(line, sizeof("VmSwap:") - 1, 10, &vmswap_kb)) {
+		tinfo->vmswap_kb = (uint32_t)vmswap_kb;
+	} else {
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_nspid_line(const char* const line,
+                                                    struct scap_threadinfo* tinfo) {
+	// note: this logic doesn't work with multiple nested PID namespaces, but I'm not sure if we
+	// support them.
+	uint64_t unused, vtid;
+	const int found = str_parse_two_u64(line, sizeof("NSpid:") - 1, 10, &unused, &vtid);
+	if(found == 2) {
+		tinfo->vtid = vtid;  // Found nested ID.
+	} else if(found == 1) {
+		tinfo->vtid = tinfo->tid;  // Host process case.
+	} else {
+		tinfo->vtid = tinfo->tid;  // Malformed.
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_nstgid_line(const char* const line,
+                                                     struct scap_threadinfo* tinfo) {
+	// note: this logic doesn't work with multiple nested PID namespaces, but I'm not sure if we
+	// support them.
+	uint64_t unused, vpid;
+	const int found = str_parse_two_u64(line, sizeof("NStgid:") - 1, 10, &unused, &vpid);
+	if(found == 2) {
+		tinfo->vpid = vpid;  // Found nested ID.
+	} else if(found == 1) {
+		tinfo->vpid = tinfo->pid;  // Host process case.
+	} else {
+		tinfo->vpid = tinfo->pid;  // Malformed.
+		ASSERT(false);
+	}
+}
+
+static void parse_procfs_proc_pid_status_nspgid_line(const char* const line,
+                                                     struct scap_threadinfo* tinfo) {
+	// note: this logic doesn't work with multiple nested PID namespaces, but I'm not sure if we
+	// support them.
+	uint64_t pgid, vpgid;
+	// note: do nothing if the process is in root PID namespace (i.e.: `found` is 1).
+	const int found = str_parse_two_u64(line, sizeof("NSpgid:") - 1, 10, &pgid, &vpgid);
+	if(found == 2) {
+		tinfo->pgid = pgid;
+		tinfo->vpgid = vpgid;
+	} else if(found == 0) {
+		ASSERT(false);
+	}
+}
+
+#define EXPECTED_PIDINFO_NFOUND 7
+#define EXPECTED_CAPS_NFOUND 3
+#define EXPECTED_VM_NFOUND 3
+
+struct parse_procfs_proc_pid_status_counters {
+	uint32_t pidinfo_nfound;
+	uint32_t caps_nfound;
+	uint32_t vm_nfound;
+};
+
+// Parse a single line in /proc/pid/status. Line must be a NUL-terminated (even empty) string (in
+// other words, line must contain at least 1 character).
+static void parse_procfs_proc_pid_status_line(
+        const char* const line,
+        const size_t line_len,
+        struct scap_threadinfo* tinfo,
+        struct parse_procfs_proc_pid_status_counters* counters) {
+	const char first_char = *line;
+	// note: the following switch case logic helps to avoid much of the comparisons in two ways:
+	// - if the first letter doesn't match any of the case, all other comparisons are skipped
+	// - if the first letter matches, only few comparisons are performed.
+	switch(first_char) {
+	case 'T':
+		if(MEMCMP_LITERAL(line, line_len, "Tgid:")) {
+			counters->pidinfo_nfound++;
+			parse_procfs_proc_pid_status_tgid_line(line, tinfo);
+		}
+		break;
+	case 'U':
+		if(MEMCMP_LITERAL(line, line_len, "Uid:")) {
+			counters->pidinfo_nfound++;
+			parse_procfs_proc_pid_status_uid_line(line, tinfo);
+		}
+		break;
+	case 'G':
+		if(MEMCMP_LITERAL(line, line_len, "Gid:")) {
+			counters->pidinfo_nfound++;
+			parse_procfs_proc_pid_status_gid_line(line, tinfo);
+		}
+		break;
+	case 'C':
+		if(MEMCMP_LITERAL(line, line_len, "CapInh:")) {
+			counters->caps_nfound++;
+			parse_procfs_proc_pid_status_cap_inh_line(line, tinfo);
+		} else if(MEMCMP_LITERAL(line, line_len, "CapPrm:")) {
+			counters->caps_nfound++;
+			parse_procfs_proc_pid_status_cap_prm_line(line, tinfo);
+		} else if(MEMCMP_LITERAL(line, line_len, "CapEff:")) {
+			counters->caps_nfound++;
+			parse_procfs_proc_pid_status_cap_eff_line(line, tinfo);
+		}
+		break;
+	case 'P':
+		if(MEMCMP_LITERAL(line, line_len, "PPid:")) {
+			counters->pidinfo_nfound++;
+			parse_procfs_proc_pid_status_ppid_line(line, tinfo);
+		}
+		break;
+	case 'V':
+		if(MEMCMP_LITERAL(line, line_len, "VmSize:")) {
+			counters->vm_nfound++;
+			parse_procfs_proc_pid_status_vmsize_line(line, tinfo);
+		} else if(MEMCMP_LITERAL(line, line_len, "VmRSS:")) {
+			counters->vm_nfound++;
+			parse_procfs_proc_pid_status_vmrss_line(line, tinfo);
+		} else if(MEMCMP_LITERAL(line, line_len, "VmSwap:")) {
+			counters->vm_nfound++;
+			parse_procfs_proc_pid_status_vmswap_line(line, tinfo);
+		}
+		break;
+	case 'N':
+		if(MEMCMP_LITERAL(line, line_len, "NSpid:")) {
+			counters->pidinfo_nfound++;
+			parse_procfs_proc_pid_status_nspid_line(line, tinfo);
+		} else if(MEMCMP_LITERAL(line, line_len, "NSpgid:")) {
+			counters->pidinfo_nfound++;
+			parse_procfs_proc_pid_status_nspgid_line(line, tinfo);
+		} else if(MEMCMP_LITERAL(line, line_len, "NStgid:")) {
+			counters->pidinfo_nfound++;
+			parse_procfs_proc_pid_status_nstgid_line(line, tinfo);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+static int32_t parse_procfs_proc_pid_status_impl(const int fd,
+                                                 const char* const filename,
+                                                 struct scap_threadinfo* tinfo,
+                                                 char* error) {
+	char buff[4096];
+	// `bytes_in_buff` accounts for the total amount of data currently present in `buff`.
+	size_t bytes_in_buff = 0;
+	struct parse_procfs_proc_pid_status_counters counters = {0, 0, 0};
+	while(1) {
+		const ssize_t read_bytes = read(fd, buff + bytes_in_buff, sizeof(buff) - bytes_in_buff);
+		if(read_bytes < 0) {
+			if(errno == EINTR) {  // Re-attempt upon signal.
+				continue;
+			}
+			return scap_errprintf(error, errno, "can't read status file %s", filename);
+		}
+		if(read_bytes == 0) {  // EOF
+			// We must fetch all pidinfo information.
+			ASSERT(counters.pidinfo_nfound == EXPECTED_PIDINFO_NFOUND);
+			// Capability info may not be found, but it's all or nothing.
+			ASSERT(counters.caps_nfound == 0 || counters.caps_nfound == EXPECTED_CAPS_NFOUND);
+			// VM info may not be found, but it's all or nothing.
+			ASSERT(counters.vm_nfound == 0 || counters.vm_nfound == EXPECTED_VM_NFOUND);
+			return SCAP_SUCCESS;
+		}
+		bytes_in_buff += read_bytes;
+
+		// Calculate the buffer valid data range, consisting of all read data up to the last '\n'
+		// (i.e. excluding the trailing truncated new line, if present).
+		// note: if we cannot find any '\n', we set `buff_valid_len` to 0 and see later if we can
+		// recover a complete line with a shift logic and a subsequent read.
+		// optimization: search for '\n' only in the new read data, because we are sure any old data
+		// doesn't contain it.
+		const char* const new_data_start = buff + bytes_in_buff - read_bytes;
+		const char* const last_newline = memrchr(new_data_start, '\n', read_bytes);
+		const size_t buff_valid_len = last_newline ? last_newline - buff + 1 : 0;
+
+		const char* line_start = buff;
+		const char* buff_valid_end = buff + buff_valid_len;
+
+		// note: if `buff_valid_len` is 0, this loop doesn't run.
+		while(line_start < buff_valid_end) {
+			char* const line_end = memchr(line_start, '\n', buff_valid_end - line_start);
+			if(!line_end) {
+				// bug: if we enter the loop, the range [line_start, buff_valid_end] contains '\n',
+				// so it's impossible to end up here.
+				ASSERT(false);
+				return scap_errprintf(
+				        error,
+				        0,
+				        "bug found while parsing status file %s: unexpected line with no newline",
+				        filename);
+			}
+
+			const size_t line_len = line_end - line_start;
+
+			// Replace '\n' with '\0' to make string-related API work.
+			// note: the original '\n' is restored at the end of the iteration.
+			*line_end = '\0';
+
+			parse_procfs_proc_pid_status_line(line_start, line_len, tinfo, &counters);
+
+			// Restore the original '\n' character.
+			*line_end = '\n';
+
+			// Skip remaining logic if we gathered all needed information.
+			if(counters.pidinfo_nfound == EXPECTED_PIDINFO_NFOUND &&
+			   counters.caps_nfound == EXPECTED_CAPS_NFOUND &&
+			   counters.vm_nfound == EXPECTED_VM_NFOUND) {
+				return SCAP_SUCCESS;
+			}
+
+			line_start = line_end + 1;
+		}
+
+		// Apply shifting logic to move the truncated trailing line (if any) at the beginning of the
+		// buffer.
+		// note: this remove from the buffer any processed data, that is data in the range
+		// [buff, buff+buff_valid_len]).
+		// note: the shift is not applied if we haven't processed any data in this iteration.
+		const size_t buff_unprocessed_data_len = bytes_in_buff - buff_valid_len;
+		if(buff_unprocessed_data_len > 0 && buff_valid_len > 0) {
+			memmove(buff, buff + buff_valid_len, buff_unprocessed_data_len);
+		}
+		// Now the buffer contains only unprocessed data.
+		bytes_in_buff = buff_unprocessed_data_len;
+		if(bytes_in_buff == sizeof(buff)) {
+			// It is almost impossible we filled the entire buffer with something not containing any
+			// '\n' character. We don't have much to do here: just returning.
+			ASSERT(false);
+			return SCAP_SUCCESS;
+		}
+	}
+	// This is unreachable!
+	ASSERT(false);
+	return scap_errprintf(
+	        error,
+	        0,
+	        "bug found while parsing status file %s: control should never reach any statement "
+	        "after the outer while loop in parse_procfs_proc_pid_status_impl()!",
+	        filename);
+}
+
+static int32_t parse_procfs_proc_pid_status(const char* const procfs_proc_dir,
+                                            struct scap_threadinfo* tinfo,
+                                            char* error) {
 	char filename[SCAP_MAX_PATH_SIZE];
-
-	snprintf(filename, sizeof(filename), "%scwd", procdirname);
-
-	target_res = readlink(filename, tinfo->cwd, sizeof(tinfo->cwd) - 1);
-	if(target_res <= 0) {
-		return scap_errprintf(error, errno, "readlink %s failed", filename);
+	snprintf(filename, sizeof(filename), "%sstatus", procfs_proc_dir);
+	const int fd = open(filename, O_RDONLY, 0);
+	if(fd == -1) {
+		return scap_errprintf(error, errno, "can't open status file %s", filename);
 	}
 
-	tinfo->cwd[target_res] = '\0';
+	const int32_t res = parse_procfs_proc_pid_status_impl(fd, filename, tinfo, error);
+	close(fd);
+	return res;
+}
+
+static int32_t parse_procfs_proc_pid_stat_impl(const int fd,
+                                               const char* const filename,
+                                               struct scap_threadinfo* tinfo,
+                                               char* error) {
+	char buffer[4096];
+	const ssize_t read_bytes = read_exact(fd, buffer, sizeof(buffer) - 1);
+	if(read_bytes <= 0) {
+		ASSERT(false);
+		return scap_errprintf(error, errno, "can't read stat file %s", filename);
+	}
+	buffer[read_bytes] = '\0';
+
+	// The process name is enclosed in parentheses, i.e: "(<proc_name>)". Parse only the content
+	// after the closing parenthesis. The "+= 2" skip the parenthesis and the space after it.
+	const char* content_to_parse = strrchr(buffer, ')');
+	if(content_to_parse == NULL) {
+		ASSERT(false);
+		return scap_errprintf(error, 0, "can't find closing parenthesis in stat file %s", filename);
+	}
+	content_to_parse += 2;
+
+	int64_t pgid;
+	int64_t sid;
+	uint32_t tty;
+	uint64_t pfminor;
+	uint64_t pfmajor;
+
+	if(sscanf(content_to_parse,
+	          "%*s %*d %" PRId64 " %" PRId64 " %" PRIu32 " %*d %*d %" PRIu64 " %*d %" PRIu64,
+	          &pgid,     // 3. PGID
+	          &sid,      // 4. SID
+	          &tty,      // 5. TTY
+	          &pfminor,  // 8. MinFlt
+	          &pfmajor   // 10. MajFlt
+	          ) != 5) {
+		ASSERT(false);
+		return scap_errprintf(error, 0, "can't read expected fields from stat file %s", filename);
+	}
+
+	// Set pgid only if it is not already set (this typically happens because we couldn't extract it
+	// from /proc/[pid]/status.
+	if(tinfo->pgid == -1) {
+		tinfo->pgid = pgid;
+	}
+	tinfo->sid = (uint64_t)sid;
+	tinfo->tty = tty;
+	tinfo->pfminor = pfminor;
+	tinfo->pfmajor = pfmajor;
 	return SCAP_SUCCESS;
 }
 
-int32_t scap_proc_fill_info_from_stats(char* error,
-                                       char* procdirname,
-                                       struct scap_threadinfo* tinfo) {
+static int32_t parse_procfs_proc_pid_stat(const char* const procfs_proc_dir,
+                                          struct scap_threadinfo* tinfo,
+                                          char* error) {
 	char filename[SCAP_MAX_PATH_SIZE];
-	uint32_t pidinfo_nfound = 0;
-	uint32_t caps_nfound = 0;
-	uint32_t vm_nfound = 0;
-	int64_t tmp;
-	uint32_t uid;
-	uint64_t tgid;
-	uint64_t cap_permitted;
-	uint64_t cap_effective;
-	uint64_t cap_inheritable;
-	uint64_t ppid;
-	uint64_t vpid;
-	uint64_t vtid;
-	int64_t sid;
-	int64_t pgid;
-	int64_t vpgid;
-	uint32_t vmsize_kb;
-	uint32_t vmrss_kb;
-	uint32_t vmswap_kb;
-	uint64_t pfmajor;
-	uint64_t pfminor;
-	uint32_t tty;
-	char line[512];
-	char tmpc;
-	char* s;
+	snprintf(filename, sizeof(filename), "%sstat", procfs_proc_dir);
+	const int fd = open(filename, O_RDONLY, 0);
+	if(fd == -1) {
+		return scap_errprintf(error, errno, "can't open stat file %s", filename);
+	}
 
+	const int32_t res = parse_procfs_proc_pid_stat_impl(fd, filename, tinfo, error);
+	close(fd);
+	return res;
+}
+
+int32_t scap_proc_fill_info_from_stats(char* error,
+                                       const char* procdirname,
+                                       struct scap_threadinfo* tinfo) {
 	tinfo->uid = (uint32_t)-1;
 	tinfo->ptid = (uint32_t)-1LL;
 	tinfo->sid = 0;
@@ -98,199 +488,12 @@ int32_t scap_proc_fill_info_from_stats(char* error,
 	tinfo->filtered_out = 0;
 	tinfo->tty = 0;
 
-	snprintf(filename, sizeof(filename), "%sstatus", procdirname);
-
-	FILE* f = fopen(filename, "r");
-	if(f == NULL) {
-		ASSERT(false);
-		return scap_errprintf(error, errno, "open status file %s failed", filename);
+	const int32_t res = parse_procfs_proc_pid_status(procdirname, tinfo, error);
+	if(res != SCAP_SUCCESS) {
+		return res;
 	}
 
-	while(fgets(line, sizeof(line), f) != NULL) {
-		if(strstr(line, "Tgid") == line) {
-			pidinfo_nfound++;
-
-			if(sscanf(line, "Tgid: %" PRIu64, &tgid) == 1) {
-				tinfo->pid = tgid;
-			} else {
-				ASSERT(false);
-			}
-		}
-		if(strstr(line, "Uid") == line) {
-			pidinfo_nfound++;
-
-			if(sscanf(line, "Uid: %" PRIu64 " %" PRIu32, &tmp, &uid) == 2) {
-				tinfo->uid = uid;
-			} else {
-				ASSERT(false);
-			}
-		} else if(strstr(line, "Gid") == line) {
-			pidinfo_nfound++;
-
-			if(sscanf(line, "Gid: %" PRIu64 " %" PRIu32, &tmp, &uid) == 2) {
-				tinfo->gid = uid;
-			} else {
-				ASSERT(false);
-			}
-		}
-		if(strstr(line, "CapInh") == line) {
-			caps_nfound++;
-
-			if(sscanf(line, "CapInh: %" PRIx64, &cap_inheritable) == 1) {
-				tinfo->cap_inheritable = cap_inheritable;
-			} else {
-				ASSERT(false);
-			}
-		}
-		if(strstr(line, "CapPrm") == line) {
-			caps_nfound++;
-
-			if(sscanf(line, "CapPrm: %" PRIx64, &cap_permitted) == 1) {
-				tinfo->cap_permitted = cap_permitted;
-			} else {
-				ASSERT(false);
-			}
-		}
-		if(strstr(line, "CapEff") == line) {
-			caps_nfound++;
-
-			if(sscanf(line, "CapEff: %" PRIx64, &cap_effective) == 1) {
-				tinfo->cap_effective = cap_effective;
-			} else {
-				ASSERT(false);
-			}
-		} else if(strstr(line, "PPid") == line) {
-			pidinfo_nfound++;
-
-			if(sscanf(line, "PPid: %" PRIu64, &ppid) == 1) {
-				tinfo->ptid = ppid;
-			} else {
-				ASSERT(false);
-			}
-		} else if(strstr(line, "VmSize:") == line) {
-			vm_nfound++;
-
-			if(sscanf(line, "VmSize: %" PRIu32, &vmsize_kb) == 1) {
-				tinfo->vmsize_kb = vmsize_kb;
-			} else {
-				ASSERT(false);
-			}
-		} else if(strstr(line, "VmRSS:") == line) {
-			vm_nfound++;
-
-			if(sscanf(line, "VmRSS: %" PRIu32, &vmrss_kb) == 1) {
-				tinfo->vmrss_kb = vmrss_kb;
-			} else {
-				ASSERT(false);
-			}
-		} else if(strstr(line, "VmSwap:") == line) {
-			vm_nfound++;
-
-			if(sscanf(line, "VmSwap: %" PRIu32, &vmswap_kb) == 1) {
-				tinfo->vmswap_kb = vmswap_kb;
-			} else {
-				ASSERT(false);
-			}
-		} else if(strstr(line, "NSpid:") == line) {
-			pidinfo_nfound++;
-			if(sscanf(line, "NSpid: %*u %" PRIu64, &vtid) == 1) {
-				tinfo->vtid = vtid;
-			} else {
-				tinfo->vtid = tinfo->tid;
-			}
-		} else if(strstr(line, "NSpgid:") == line) {
-			pidinfo_nfound++;
-			// We are assuming that the second id in the line is the vpgid we are looking for.
-			// This is not true in case of nested pid namespaces, but i'm not sure we support them.
-			if(sscanf(line, "NSpgid: %" PRIu64 " %" PRIu64, &pgid, &vpgid) == 2) {
-				tinfo->vpgid = vpgid;
-				tinfo->pgid = pgid;
-			}
-		} else if(strstr(line, "NStgid:") == line) {
-			pidinfo_nfound++;
-			if(sscanf(line, "NStgid: %*u %" PRIu64, &vpid) == 1) {
-				tinfo->vpid = vpid;
-			} else {
-				tinfo->vpid = tinfo->pid;
-			}
-		}
-
-		if(pidinfo_nfound == 7 && caps_nfound == 3 && vm_nfound == 3) {
-			break;
-		}
-	}
-
-	// We must fetch all pidinfo information
-	ASSERT(pidinfo_nfound == 7);
-
-	// Capability info may not be found, but it's all or nothing
-	ASSERT(caps_nfound == 0 || caps_nfound == 3);
-
-	// VM info may not be found, but it's all or nothing
-	ASSERT(vm_nfound == 0 || vm_nfound == 3);
-
-	fclose(f);
-
-	snprintf(filename, sizeof(filename), "%sstat", procdirname);
-
-	f = fopen(filename, "r");
-	if(f == NULL) {
-		ASSERT(false);
-		return scap_errprintf(error, errno, "read stat file %s failed", filename);
-	}
-
-	size_t ssres = fread(line, 1, sizeof(line) - 1, f);
-	if(ssres == 0) {
-		ASSERT(false);
-		fclose(f);
-		return scap_errprintf(error, errno, "Could not read from stat file %s", filename);
-	}
-	line[ssres] = 0;
-
-	s = strrchr(line, ')');
-	if(s == NULL) {
-		ASSERT(false);
-		fclose(f);
-		return scap_errprintf(error, 0, "Could not find closing bracket in stat file %s", filename);
-	}
-
-	//
-	// Extract the line content
-	//
-	if(sscanf(s + 2,
-	          "%c %" PRId64 " %" PRId64 " %" PRId64 " %" PRIu32 " %" PRId64 " %" PRId64 " %" PRId64
-	          " %" PRId64 " %" PRId64,
-	          &tmpc,
-	          &tmp,
-	          &pgid,
-	          &sid,
-	          &tty,
-	          &tmp,
-	          &tmp,
-	          &pfminor,
-	          &tmp,
-	          &pfmajor) != 10) {
-		ASSERT(false);
-		fclose(f);
-		return scap_errprintf(error,
-		                      0,
-		                      "Could not read expected fields from stat file %s",
-		                      filename);
-	}
-
-	tinfo->pfmajor = pfmajor;
-	tinfo->pfminor = pfminor;
-	tinfo->sid = (uint64_t)sid;
-
-	// If we did not find pgid above in /proc/[pid]/status, we use the one from /proc/[pid]/stat
-	if(tinfo->pgid == -1) {
-		tinfo->pgid = pgid;
-	}
-
-	tinfo->tty = tty;
-
-	fclose(f);
-	return SCAP_SUCCESS;
+	return parse_procfs_proc_pid_stat(procdirname, tinfo, error);
 }
 
 //
@@ -357,48 +560,37 @@ static int32_t scap_get_vpid(struct scap_linux_platform* platform, int64_t pid, 
 	return SCAP_FAILURE;
 }
 
-int32_t scap_proc_fill_root(char* error, struct scap_threadinfo* tinfo, const char* procdirname) {
-	char root_path[SCAP_MAX_PATH_SIZE];
-	snprintf(root_path, sizeof(root_path), "%sroot", procdirname);
-	ssize_t r = readlink(root_path, tinfo->root, sizeof(tinfo->root) - 1);
-	if(r > 0) {
-		tinfo->root[r] = '\0';
+int32_t parse_procfs_proc_pid_loginuid(const char* const procfs_proc_dir,
+                                       struct scap_threadinfo* tinfo,
+                                       char* error) {
+	char filename[SCAP_MAX_PATH_SIZE];
+	snprintf(filename, sizeof(filename), "%sloginuid", procfs_proc_dir);
+	const int fd = open(filename, O_RDONLY, 0);
+	if(fd == -1) {
+		// If Linux kernel is built with CONFIG_AUDIT=n, loginuid management (and associated /proc
+		// file) is not implemented. Record default loginuid value of invalid uid in this case.
+		tinfo->loginuid = UINT32_MAX;
 		return SCAP_SUCCESS;
-	} else {
-		return scap_errprintf(error, errno, "readlink %s failed", root_path);
 	}
-}
 
-int32_t scap_proc_fill_loginuid(char* error,
-                                struct scap_threadinfo* tinfo,
-                                const char* procdirname) {
-	uint32_t loginuid;
-	char loginuid_path[SCAP_MAX_PATH_SIZE];
-	char line[512];
-	snprintf(loginuid_path, sizeof(loginuid_path), "%sloginuid", procdirname);
-	FILE* f = fopen(loginuid_path, "r");
-	if(f == NULL) {
-		// If Linux kernel is built with CONFIG_AUDIT=n, loginuid management
-		// (and associated /proc file) is not implemented.
-		// Record default loginuid value of invalid uid in this case.
-		tinfo->loginuid = (uint32_t)UINT32_MAX;
-		return SCAP_SUCCESS;
+	// Use a 32-bytes buffer as loginuid is a 32-bit number (max 10 digits).
+	char buff[32];
+	const ssize_t read_bytes = read_exact(fd, buff, sizeof(buff) - 1);
+	close(fd);
+	if(read_bytes <= 0) {
+		return scap_errprintf(error, errno, "can't read loginuid file %s", filename);
 	}
-	if(fgets(line, sizeof(line), f) == NULL) {
+	buff[read_bytes] = '\0';
+
+	uint64_t loginuid;
+	if(!str_parse_u64(buff, 0, 10, &loginuid)) {
 		ASSERT(false);
-		fclose(f);
-		return scap_errprintf(error, errno, "Could not read loginuid from %s", loginuid_path);
+		return scap_errprintf(error, 0, "can't parse loginuid in loginuid file %s", filename);
 	}
 
-	fclose(f);
-
-	if(sscanf(line, "%" PRIu32, &loginuid) == 1) {
-		tinfo->loginuid = loginuid;
-		return SCAP_SUCCESS;
-	} else {
-		ASSERT(false);
-		return scap_errprintf(error, 0, "Could not read loginuid from %s", loginuid_path);
-	}
+	// note: loginuid could be unset (-1), but this conversion still works in that case.
+	tinfo->loginuid = (uint32_t)loginuid;
+	return SCAP_SUCCESS;
 }
 
 int32_t scap_proc_fill_exe_ino_ctime_mtime(char* error,
@@ -484,6 +676,240 @@ int32_t scap_proc_fill_exe_writable(char* error,
 	return SCAP_SUCCESS;
 }
 
+// This is taken from kernel source tree:
+// https://elixir.bootlin.com/linux/v6.18.4/source/include/linux/sched.h#L3
+#define TASK_COMM_LEN 16
+
+// Read /proc/<pid>/comm into `buff`. `buff_len` must be greater than 0.
+// note: the comm file content can be up to `TASK_COMM_LEN` bytes long (15 valid characters + '\n').
+static int32_t read_procfs_proc_pid_comm(const char* const procfs_proc_dir,
+                                         char* const buff,
+                                         const size_t buff_len,
+                                         char* const error) {
+	char filename[SCAP_MAX_PATH_SIZE];
+	snprintf(filename, sizeof(filename), "%scomm", procfs_proc_dir);
+	const int fd = open(filename, O_RDONLY, 0);
+	if(fd == -1) {
+		return scap_errprintf(error, errno, "can't open comm file %s", filename);
+	}
+
+	ASSERT(buff_len >= TASK_COMM_LEN);
+	const ssize_t read_bytes = read_exact(fd, buff, buff_len);
+	if(read_bytes > 0) {
+		buff[read_bytes - 1] = '\0';  // Replace trailing '\n', if present.
+	} else {
+		buff[0] = '\0';
+	}
+	close(fd);
+	return SCAP_SUCCESS;
+}
+
+// Read /proc/<pid>/environ into `buff`. `buff_len` must be greater than 0.
+// path. Return the amount of data read into `read_len`.
+static int32_t read_procfs_proc_pid_environ(const char* const procfs_proc_dir,
+                                            char* const buff,
+                                            const size_t buff_len,
+                                            uint16_t* read_len,
+                                            char* const error) {
+	char filename[SCAP_MAX_PATH_SIZE];
+	snprintf(filename, sizeof(filename), "%senviron", procfs_proc_dir);
+	const int fd = open(filename, O_RDONLY, 0);
+	if(fd == -1) {
+		return scap_errprintf(error, errno, "can't open environ file %s", filename);
+	}
+
+	ASSERT(buff_len >= SCAP_MAX_ENV_SIZE);
+	const ssize_t read_bytes = read_exact(fd, buff, buff_len);
+	if(read_bytes > 0) {
+		buff[read_bytes - 1] = '\0';  // Replace trailing '\0'.
+		*read_len = (uint16_t)read_bytes;
+	} else {
+		buff[0] = '\0';
+		*read_len = 0;
+	}
+	close(fd);
+	return SCAP_SUCCESS;
+}
+
+// Read /proc/<pid>/cmdline into `buff`. `buff_len` must be greater than 0.
+// path. Return the amount of data read into `read_len`.
+static int32_t read_procfs_proc_pid_cmdline(const char* const procfs_proc_dir,
+                                            char* const buff,
+                                            const size_t buff_len,
+                                            size_t* read_len,
+                                            char* const error) {
+	char filename[SCAP_MAX_PATH_SIZE];
+	snprintf(filename, sizeof(filename), "%scmdline", procfs_proc_dir);
+	const int fd = open(filename, O_RDONLY, 0);
+	if(fd == -1) {
+		return scap_errprintf(error, errno, "can't open cmdline file %s", filename);
+	}
+
+	ASSERT(buff_len >= SCAP_MAX_ARGS_SIZE);
+	const ssize_t read_bytes = read_exact(fd, buff, buff_len);
+	if(read_bytes > 0) {
+		buff[read_bytes - 1] = '\0';  // Replace trailing '\0'.
+		*read_len = read_bytes;
+	} else {
+		buff[0] = '\0';
+		*read_len = 0;
+	}
+	close(fd);
+	return SCAP_SUCCESS;
+}
+
+// Set `tinfo->exe`, `tinfo->args` and `tinfo->args_len` fields by leveraging information extracted
+// from `cmdline_buff`. `cmdline_buff` must be NUL-terminated.
+static void set_tinfo_exe_and_args_from_cmdline(struct scap_threadinfo* tinfo,
+                                                const char* const cmdline_buff,
+                                                const uint16_t cmdline_buff_len) {
+	if(cmdline_buff_len == 0) {
+		tinfo->args_len = 0;
+		tinfo->args[0] = 0;
+		tinfo->exe[0] = 0;
+		return;
+	}
+
+	// We always count also the terminator so `+1`.
+	// note: this could be exactly `cmdline_buff_len`.
+	snprintf(tinfo->exe, sizeof(tinfo->exe), "%s", cmdline_buff);
+
+	// note: if `exe_len` is `cmdline_buff_len`, tinfo->args_len is set to 0.
+	const size_t exe_len = strlen(cmdline_buff) + 1;
+	tinfo->args_len = cmdline_buff_len - (uint16_t)exe_len;
+	ASSERT(tinfo->args_len <= sizeof(tinfo->args));
+	if(tinfo->args_len > 0) {
+		memcpy(tinfo->args, cmdline_buff + exe_len, tinfo->args_len);
+		tinfo->args[tinfo->args_len - 1] = 0;
+	} else {
+		tinfo->args_len = 0;
+		tinfo->args[0] = 0;
+	}
+}
+
+// Read /proc/<pid>/cwd into `buff`. `buff_len` must be greater than 1.
+static int32_t read_procfs_proc_pid_cwd(const char* const procfs_proc_dir,
+                                        char* const buff,
+                                        const size_t buff_len,
+                                        char* const error) {
+	char filename[SCAP_MAX_PATH_SIZE];
+	snprintf(filename, sizeof(filename), "%scwd", procfs_proc_dir);
+	const ssize_t read_bytes = readlink(filename, buff, buff_len - 1);
+	if(read_bytes <= 0) {
+		return scap_errprintf(error, errno, "readlink failed on %s", filename);
+	}
+	buff[read_bytes] = '\0';
+	return SCAP_SUCCESS;
+}
+
+// Read /proc/<pid>/root into `buff`. `buff_len` must be greater than 1.
+static int32_t read_procfs_proc_pid_root(const char* const procfs_proc_dir,
+                                         char* const buff,
+                                         const size_t buff_len,
+                                         char* const error) {
+	char filename[SCAP_MAX_PATH_SIZE];
+	snprintf(filename, sizeof(filename), "%sroot", procfs_proc_dir);
+	const ssize_t read_bytes = readlink(filename, buff, buff_len - 1);
+	if(read_bytes <= 0) {
+		return scap_errprintf(error, errno, "readlink failed on %s", filename);
+	}
+	buff[read_bytes] = '\0';
+	return SCAP_SUCCESS;
+}
+
+// Creates callbacks for linux vtable's `fetch_*` APIs.
+static struct scap_fetch_callbacks linux_vtable_fetch_callbacks(
+        const struct scap_proclist* proclist) {
+	const struct scap_fetch_callbacks callbacks = {
+	        .proc_entry_cb = proclist->m_callbacks.m_proc_entry_cb,
+	        .ctx = proclist->m_callbacks.m_callback_context};
+	return callbacks;
+}
+
+// Wrapper making calls to linux vtable's `.fetch_thread()` API ergonomic.
+static int32_t linux_vtable_fetch_thread(const struct scap_linux_platform* linux_platform,
+                                         const struct scap_proclist* proclist,
+                                         const int64_t tid,
+                                         scap_threadinfo* tinfo_storage,
+                                         char* error) {
+	if(!linux_platform->m_linux_vtable || !linux_platform->m_linux_vtable->fetch_thread) {
+		return SCAP_NOT_SUPPORTED;
+	}
+
+	const struct scap_fetch_callbacks callbacks = linux_vtable_fetch_callbacks(proclist);
+	return linux_platform->m_linux_vtable->fetch_thread(linux_platform->m_engine,
+	                                                    &callbacks,
+	                                                    tid,
+	                                                    tinfo_storage,
+	                                                    error);
+}
+
+// Wrapper making calls to linux vtable's `.fetch_threads()` API ergonomic.
+static int32_t linux_vtable_fetch_threads(const struct scap_linux_platform* linux_platform,
+                                          const struct scap_proclist* proclist,
+                                          char* error) {
+	if(!linux_platform->m_linux_vtable || !linux_platform->m_linux_vtable->fetch_threads) {
+		return SCAP_NOT_SUPPORTED;
+	}
+
+	const struct scap_fetch_callbacks callbacks = linux_vtable_fetch_callbacks(proclist);
+	return linux_platform->m_linux_vtable->fetch_threads(linux_platform->m_engine,
+	                                                     &callbacks,
+	                                                     error);
+}
+
+// Wrapper making calls to linux vtable's `.fetch_proc_file()` API ergonomic.
+static int32_t linux_vtable_fetch_proc_file(const struct scap_linux_platform* linux_platform,
+                                            const struct scap_proclist* proclist,
+                                            const uint32_t pid,
+                                            const uint32_t fd,
+                                            char* error) {
+	if(!linux_platform->m_linux_vtable || !linux_platform->m_linux_vtable->fetch_proc_file) {
+		return SCAP_NOT_SUPPORTED;
+	}
+
+	const struct scap_fetch_callbacks callbacks = linux_vtable_fetch_callbacks(proclist);
+	return linux_platform->m_linux_vtable->fetch_proc_file(linux_platform->m_engine,
+	                                                       &callbacks,
+	                                                       pid,
+	                                                       fd,
+	                                                       error);
+}
+
+// Wrapper making calls to linux vtable's `.fetch_proc_files()` API ergonomic.
+static int32_t linux_vtable_fetch_proc_files(const struct scap_linux_platform* linux_platform,
+                                             const struct scap_proclist* proclist,
+                                             const scap_threadinfo* tinfo,
+                                             const bool must_fetch_sockets,
+                                             uint64_t* num_files_fetched,
+                                             char* error) {
+	if(!linux_platform->m_linux_vtable || !linux_platform->m_linux_vtable->fetch_proc_files) {
+		return SCAP_NOT_SUPPORTED;
+	}
+
+	const struct scap_fetch_callbacks callbacks = linux_vtable_fetch_callbacks(proclist);
+	return linux_platform->m_linux_vtable->fetch_proc_files(linux_platform->m_engine,
+	                                                        &callbacks,
+	                                                        tinfo->pid,
+	                                                        must_fetch_sockets,
+	                                                        num_files_fetched,
+	                                                        error);
+}
+
+// Wrapper making calls to linux vtable's `.fetch_procs_files()` API ergonomic.
+static int32_t linux_vtable_fetch_procs_files(const struct scap_linux_platform* linux_platform,
+                                              const struct scap_proclist* proclist,
+                                              char* error) {
+	if(!linux_platform->m_linux_vtable || !linux_platform->m_linux_vtable->fetch_procs_files) {
+		return SCAP_NOT_SUPPORTED;
+	}
+
+	const struct scap_fetch_callbacks callbacks = linux_vtable_fetch_callbacks(proclist);
+	return linux_platform->m_linux_vtable->fetch_procs_files(linux_platform->m_engine,
+	                                                         &callbacks,
+	                                                         error);
+}
+
 //
 // Add a process to the list by parsing its entry under /proc
 //
@@ -494,170 +920,82 @@ static int32_t scap_proc_add_from_proc(struct scap_linux_platform* linux_platfor
                                        struct scap_ns_socket_list** sockets_by_ns,
                                        uint64_t* num_fds_ret,
                                        char* error) {
-	char dir_name[256];
-	char target_name[SCAP_MAX_PATH_SIZE];
-	int target_res;
-	char filename[252];
-	char line[SCAP_MAX_ENV_SIZE];
-	struct scap_threadinfo tinfo = {};
-	FILE* f;
-	size_t filesize;
-	size_t exe_len;
-	int32_t res = SCAP_SUCCESS;
-	struct stat dirstat;
+	char dir_name[SCAP_MAX_PATH_SIZE];
+	snprintf(dir_name, sizeof(dir_name), "%s/%u/", procdirname, tid);
 
+	// Gather the command line.
+	char cmdline_buff[SCAP_MAX_ARGS_SIZE];
+	size_t cmdline_len = 0;
+	int32_t res = read_procfs_proc_pid_cmdline(dir_name,
+	                                           cmdline_buff,
+	                                           SCAP_MAX_ARGS_SIZE,
+	                                           &cmdline_len,
+	                                           error);
+	if(res == SCAP_FAILURE) {
+		return res;
+	}
+	ASSERT(cmdline_len <= SCAP_MAX_ARGS_SIZE);
+
+	// Gather the executable full path.
+	char filename[SCAP_MAX_PATH_SIZE];
+	snprintf(filename, sizeof(filename), "%sexe", dir_name);
+	char target_name[SCAP_MAX_PATH_SIZE];
+	const ssize_t target_res = readlink(filename, target_name, sizeof(target_name) - 1);
+
+	// Here we have a logic determining if we accept the current process. It leverages information
+	// gathered while reading the command line and the executable full path.
+	if(cmdline_len == 0) {
+		// This could be a kernel thread, a zombie, or a weird user process. We want to accept weird
+		// user processes, and to disambiguate them from the other categories we also check the
+		// result of gathering the executable full path.
+		if(target_res <= 0) {
+			return scap_errprintf(error, 0, "skipped kernel/zombie thread (no cmdline, no exe)");
+		}
+		target_name[target_res] = '\0';
+	} else {
+		// This is a valid process, and we want to accept it even if we couldn't retrieve the
+		// executable full path.
+		if(target_res <= 0) {
+			target_name[0] = '\0';
+		} else {
+			target_name[target_res] = '\0';
+		}
+	}
+
+	struct scap_threadinfo tinfo = {};
 	memset(&tinfo, 0, sizeof(scap_threadinfo));
 
-	snprintf(dir_name, sizeof(dir_name), "%s/%u/", procdirname, tid);
-	snprintf(filename, sizeof(filename), "%sexe", dir_name);
-
-	//
-	// Gather the executable full name
-	//
-	target_res = readlink(
-	        filename,
-	        target_name,
-	        sizeof(target_name) -
-	                1);  // Getting the target of the exe, i.e. to which binary it points to
-
-	if(target_res <= 0) {
-		//
-		// No exe. This either
-		//  - a kernel thread (if there is no cmdline). In that case we skip it.
-		//  - a process that has been containerized or has some weird thing going on. In that case
-		//    we accept it.
-		//
-		snprintf(filename, sizeof(filename), "%scmdline", dir_name);
-		f = fopen(filename, "r");
-		if(f == NULL) {
-			return scap_errprintf(error, errno, "can't find valid proc dir in %s", dir_name);
-		}
-
-		ASSERT(sizeof(line) >= SCAP_MAX_PATH_SIZE);
-
-		if(fgets(line, SCAP_MAX_PATH_SIZE, f) == NULL) {
-			fclose(f);
-			return scap_errprintf(error, errno, "can't read cmdline file %s", filename);
-		} else {
-			fclose(f);
-		}
-
-		target_name[0] = 0;
-	} else {
-		// null-terminate target_name (readlink() does not append a null byte)
-		target_name[target_res] = 0;
-	}
-
 	tinfo.tid = tid;
-
 	tinfo.fdlist = NULL;
 
-	//
-	// Gathers the exepath
-	//
+	// Set exepath.
 	snprintf(tinfo.exepath, sizeof(tinfo.exepath), "%s", target_name);
 
-	//
-	// Gather the command name
-	//
-	snprintf(filename, sizeof(filename), "%scomm", dir_name);
-
-	f = fopen(filename, "r");
-	if(f == NULL) {
-		return scap_errprintf(error, errno, "can't open %s", filename);
-	} else {
-		ASSERT(sizeof(line) >= SCAP_MAX_PATH_SIZE);
-
-		filesize = fread(line, 1, SCAP_MAX_ARGS_SIZE, f);
-		if(filesize > 0) {
-			// In case `comm` is greater than `SCAP_MAX_ARGS_SIZE` it could be
-			// truncated so we put a `/0` at the end manually.
-			line[filesize - 1] = 0;
-			snprintf(tinfo.comm, SCAP_MAX_PATH_SIZE, "%s", line);
-		} else {
-			tinfo.comm[0] = 0;
-		}
-		fclose(f);
+	// Gather and set the command name.
+	res = read_procfs_proc_pid_comm(dir_name, tinfo.comm, sizeof(tinfo.comm), error);
+	if(res == SCAP_FAILURE) {
+		return res;
 	}
 
-	//
-	// Gather the command line
-	//
-	snprintf(filename, sizeof(filename), "%scmdline", dir_name);
+	// Set exe and args from command line.
+	set_tinfo_exe_and_args_from_cmdline(&tinfo, cmdline_buff, (uint16_t)cmdline_len);
 
-	f = fopen(filename, "r");
-	if(f == NULL) {
-		return scap_errprintf(error, errno, "can't open cmdline file %s", filename);
-	} else {
-		ASSERT(sizeof(line) >= SCAP_MAX_ARGS_SIZE);
-
-		filesize = fread(line, 1, SCAP_MAX_ARGS_SIZE, f);
-		if(filesize > 0) {
-			// In case `args` is greater than `SCAP_MAX_ARGS_SIZE` it could be
-			// truncated so we put a `/0` at the end manually.
-			line[filesize - 1] = 0;
-
-			// We always count also the terminator so `+1`
-			// Please note that this could be exactly `SCAP_MAX_ARGS_SIZE`
-			exe_len = strlen(line) + 1;
-
-			snprintf(tinfo.exe, SCAP_MAX_PATH_SIZE, "%s", line);
-
-			// Please note if `exe_len` is `SCAP_MAX_ARGS_SIZE` we will return an empty `args`.
-			tinfo.args_len = filesize - exe_len;
-			if(tinfo.args_len > 0) {
-				memcpy(tinfo.args, line + exe_len, tinfo.args_len);
-				tinfo.args[tinfo.args_len - 1] = 0;
-			} else {
-				tinfo.args_len = 0;
-				tinfo.args[0] = 0;
-			}
-		} else {
-			tinfo.args_len = 0;
-			tinfo.args[0] = 0;
-			tinfo.exe[0] = 0;
-		}
-
-		fclose(f);
-	}
-
-	//
-	// Gather the environment
-	//
-	snprintf(filename, sizeof(filename), "%senviron", dir_name);
-
-	f = fopen(filename, "r");
-	if(f == NULL) {
-		return scap_errprintf(error, errno, "can't open environ file %s", filename);
-	} else {
-		ASSERT(sizeof(line) >= SCAP_MAX_ENV_SIZE);
-
-		filesize = fread(line, 1, SCAP_MAX_ENV_SIZE, f);
-
-		if(filesize > 0) {
-			line[filesize - 1] = 0;
-
-			tinfo.env_len = filesize;
-
-			memcpy(tinfo.env, line, tinfo.env_len);
-			tinfo.env[SCAP_MAX_ENV_SIZE - 1] = 0;
-		} else {
-			tinfo.env[0] = 0;
-			tinfo.env_len = 0;
-		}
-
-		fclose(f);
+	// Gather and set the environment.
+	res = read_procfs_proc_pid_environ(dir_name,
+	                                   tinfo.env,
+	                                   sizeof(tinfo.env),
+	                                   &tinfo.env_len,
+	                                   error);
+	if(res == SCAP_FAILURE) {
+		return res;
 	}
 
 	//
 	// set the current working directory of the process
 	//
-	if(SCAP_FAILURE == scap_proc_fill_cwd(linux_platform->m_lasterr, dir_name, &tinfo)) {
-		return scap_errprintf(error,
-		                      0,
-		                      "can't fill cwd for %s (%s)",
-		                      dir_name,
-		                      linux_platform->m_lasterr);
+	res = read_procfs_proc_pid_cwd(dir_name, tinfo.cwd, sizeof(tinfo.cwd), error);
+	if(res == SCAP_FAILURE) {
+		return res;
 	}
 
 	//
@@ -712,27 +1050,22 @@ static int32_t scap_proc_add_from_proc(struct scap_linux_platform* linux_platfor
 	//
 	// set the current root of the process
 	//
-	if(SCAP_FAILURE == scap_proc_fill_root(linux_platform->m_lasterr, &tinfo, dir_name)) {
-		return scap_errprintf(error,
-		                      0,
-		                      "can't fill root for %s (%s)",
-		                      dir_name,
-		                      linux_platform->m_lasterr);
+	res = read_procfs_proc_pid_root(dir_name, tinfo.root, sizeof(tinfo.root), error);
+	if(res == SCAP_FAILURE) {
+		return res;
 	}
 
 	//
 	// set the loginuid
 	//
-	if(SCAP_FAILURE == scap_proc_fill_loginuid(linux_platform->m_lasterr, &tinfo, dir_name)) {
-		return scap_errprintf(error,
-		                      0,
-		                      "can't fill loginuid for %s (%s)",
-		                      dir_name,
-		                      linux_platform->m_lasterr);
+	res = parse_procfs_proc_pid_loginuid(dir_name, &tinfo, error);
+	if(res == SCAP_FAILURE) {
+		return res;
 	}
 
 	// Container start time for host processes will be equal to when the
 	// host init started
+	struct stat dirstat;
 	char proc_cmdline[SCAP_MAX_PATH_SIZE];
 	snprintf(proc_cmdline, sizeof(proc_cmdline), "%scmdline", dir_name);
 	if(stat(proc_cmdline, &dirstat) == 0) {
@@ -789,70 +1122,54 @@ static int32_t scap_proc_add_from_proc(struct scap_linux_platform* linux_platfor
 	                                      NULL,
 	                                      &new_tinfo);
 
-	//
-	// Only add fds for processes, not threads
-	//
-	if(new_tinfo->pid == new_tinfo->tid) {
-		res = scap_fd_scan_fd_dir(linux_platform,
-		                          proclist,
-		                          dir_name,
-		                          new_tinfo,
-		                          sockets_by_ns,
-		                          num_fds_ret,
-		                          error);
+	// Retrieve files only if this is the main thread.
+	if(new_tinfo->pid != new_tinfo->tid) {
+		return SCAP_SUCCESS;
 	}
 
-	return res;
-}
-
-static int32_t single_thread_proc_callback(void* context,
-                                           char* error,
-                                           int64_t tid,
-                                           scap_threadinfo* tinfo,
-                                           scap_fdinfo* fdinfo,
-                                           scap_threadinfo** new_tinfo) {
-	scap_threadinfo* out_proc = (scap_threadinfo*)context;
-
-	*out_proc = *tinfo;
-	if(new_tinfo) {
-		*new_tinfo = out_proc;
+	const bool must_fetch_sockets = *sockets_by_ns != (void*)-1;
+	res = linux_vtable_fetch_proc_files(linux_platform,
+	                                    proclist,
+	                                    new_tinfo,
+	                                    must_fetch_sockets,
+	                                    num_fds_ret,
+	                                    error);
+	if(res != SCAP_NOT_SUPPORTED) {
+		return res;
 	}
-	return SCAP_SUCCESS;
+
+	return scap_fd_scan_fd_dir(linux_platform,
+	                           proclist,
+	                           dir_name,
+	                           new_tinfo->pid,
+	                           new_tinfo,
+	                           sockets_by_ns,
+	                           num_fds_ret,
+	                           error);
 }
 
-//
-// Read a single thread info from /proc
-//
+// Read a single thread from the provided proc dir.
 int32_t scap_proc_read_thread(struct scap_linux_platform* linux_platform,
+                              struct scap_proclist* proclist,
                               char* procdirname,
                               uint64_t tid,
-                              struct scap_threadinfo* tinfo,
                               char* error,
                               bool scan_sockets) {
-	struct scap_proclist single_thread_proclist;
-
-	init_proclist(&single_thread_proclist,
-	              (scap_proc_callbacks){default_refresh_start_end_callback,
-	                                    default_refresh_start_end_callback,
-	                                    single_thread_proc_callback,
-	                                    tinfo});
-
 	struct scap_ns_socket_list* sockets_by_ns = NULL;
 
-	int32_t res;
 	char add_error[SCAP_LASTERR_SIZE];
 
 	if(!scan_sockets) {
 		sockets_by_ns = (void*)-1;
 	}
 
-	res = scap_proc_add_from_proc(linux_platform,
-	                              &single_thread_proclist,
-	                              tid,
-	                              procdirname,
-	                              &sockets_by_ns,
-	                              NULL,
-	                              add_error);
+	const int32_t res = scap_proc_add_from_proc(linux_platform,
+	                                            proclist,
+	                                            tid,
+	                                            procdirname,
+	                                            &sockets_by_ns,
+	                                            NULL,
+	                                            add_error);
 	if(res != SCAP_SUCCESS) {
 		scap_errprintf(error,
 		               0,
@@ -862,11 +1179,179 @@ int32_t scap_proc_read_thread(struct scap_linux_platform* linux_platform,
 		               add_error);
 	}
 
-	if(sockets_by_ns != NULL && sockets_by_ns != (void*)-1) {
+	if(scan_sockets && sockets_by_ns != NULL) {
 		scap_fd_free_ns_sockets_list(&sockets_by_ns);
 	}
 
 	return res;
+}
+
+// Return true if `str` stores the numeric directory name for a process/task under procfs.
+static bool is_xid_filename(const char* str) {
+	if(str == NULL || *str == '\0') {
+		return false;
+	}
+	for(; *str != '\0'; str++) {
+		if(!isdigit((unsigned char)*str)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Scan all files in the main file table for all processes under /proc.
+static int32_t fetch_procfs_procs_files(struct scap_linux_platform* linux_platform,
+                                        struct scap_proclist* proclist,
+                                        char* procfs_dir_path,
+                                        char* error) {
+	DIR* procfs_dir = opendir(procfs_dir_path);
+	if(procfs_dir == NULL) {
+		scap_errprintf(error, errno, "error opening the %s directory", procfs_dir_path);
+		return SCAP_NOTFOUND;
+	}
+
+	// Do timing tracking only if one or both of the timing parameters is configured to non-zero.
+	const bool do_timing = linux_platform->m_proc_scan_timeout_ms != SCAP_PROC_SCAN_TIMEOUT_NONE ||
+	                       linux_platform->m_proc_scan_log_interval_ms != SCAP_PROC_SCAN_LOG_NONE;
+	uint64_t monotonic_ts_context = SCAP_GET_CUR_TS_MS_CONTEXT_INIT;
+	uint64_t start_ts_ms = 0;
+	uint64_t last_log_ts_ms = 0;
+	uint64_t last_proc_ts_ms = 0;
+	uint64_t cur_ts_ms = 0;
+	uint64_t min_proc_time_ms = UINT64_MAX;
+	uint64_t max_proc_time_ms = 0;
+	if(do_timing) {
+		start_ts_ms = scap_get_monotonic_ts_ms(&monotonic_ts_context);
+		last_log_ts_ms = start_ts_ms;
+		last_proc_ts_ms = start_ts_ms;
+	}
+
+	uint64_t num_procs_processed = 0;
+	uint64_t total_num_fds = 0;
+	uint32_t last_pid_processed = 0;
+
+	char procfs_proc_dir[SCAP_MAX_PATH_SIZE];
+	struct scap_ns_socket_list* sockets_by_ns = NULL;
+	bool timeout_expired = false;
+
+	while(!timeout_expired) {
+		const struct dirent* procfs_dir_entry = readdir(procfs_dir);
+		if(procfs_dir_entry == NULL) {
+			break;
+		}
+
+		if(!is_xid_filename(procfs_dir_entry->d_name)) {
+			continue;
+		}
+
+		// Gather the process PID, which is the directory name.
+		const uint32_t pid = (uint32_t)atoi(procfs_dir_entry->d_name);
+
+		snprintf(procfs_proc_dir, sizeof(procfs_proc_dir), "%s/%u/", procfs_dir_path, pid);
+
+		// Gather all files for this process.
+		uint64_t num_fds_this_proc;
+		const int32_t res = scap_fd_scan_fd_dir(linux_platform,
+		                                        proclist,
+		                                        procfs_proc_dir,
+		                                        pid,
+		                                        NULL,
+		                                        &sockets_by_ns,
+		                                        &num_fds_this_proc,
+		                                        error);
+		if(res != SCAP_SUCCESS) {
+			continue;
+		}
+
+		// Process files successfully processed.
+		last_pid_processed = pid;
+		num_procs_processed++;
+		total_num_fds += num_fds_this_proc;
+
+		// After successful processing of a process, perform timing processing if configured.
+		if(!do_timing) {
+			continue;
+		}
+
+		cur_ts_ms = scap_get_monotonic_ts_ms(&monotonic_ts_context);
+		const uint64_t total_elapsed_time_ms = cur_ts_ms - start_ts_ms;
+
+		const uint64_t this_proc_elapsed_time_ms = cur_ts_ms - last_proc_ts_ms;
+		last_proc_ts_ms = cur_ts_ms;
+
+		if(this_proc_elapsed_time_ms < min_proc_time_ms) {
+			min_proc_time_ms = this_proc_elapsed_time_ms;
+		}
+		if(this_proc_elapsed_time_ms > max_proc_time_ms) {
+			max_proc_time_ms = this_proc_elapsed_time_ms;
+		}
+
+		if(linux_platform->m_proc_scan_log_interval_ms != SCAP_PROC_SCAN_LOG_NONE) {
+			const uint64_t log_elapsed_time_ms = cur_ts_ms - last_log_ts_ms;
+			if(log_elapsed_time_ms >= linux_platform->m_proc_scan_log_interval_ms) {
+				scap_debug_log(linux_platform,
+				               "proc_files_scan: %ld proc in %ld ms, avg=%ld/min=%ld/max=%ld, "
+				               "last pid %ld, num_fds %ld",
+				               num_procs_processed,
+				               total_elapsed_time_ms,
+				               total_elapsed_time_ms / num_procs_processed,
+				               min_proc_time_ms,
+				               max_proc_time_ms,
+				               last_pid_processed,
+				               total_num_fds);
+				last_log_ts_ms = cur_ts_ms;
+			}
+		}
+
+		if(linux_platform->m_proc_scan_timeout_ms != SCAP_PROC_SCAN_TIMEOUT_NONE) {
+			if(total_elapsed_time_ms >= linux_platform->m_proc_scan_timeout_ms) {
+				timeout_expired = true;
+			}
+		}
+	}
+
+	closedir(procfs_dir);
+	if(sockets_by_ns != NULL) {
+		scap_fd_free_ns_sockets_list(&sockets_by_ns);
+	}
+
+	// Perform timing processing if configured.
+	if(!do_timing) {
+		return SCAP_SUCCESS;
+	}
+
+	cur_ts_ms = scap_get_monotonic_ts_ms(&monotonic_ts_context);
+	const uint64_t total_elapsed_time_ms = cur_ts_ms - start_ts_ms;
+	const uint64_t avg_proc_time_ms =
+	        num_procs_processed != 0 ? total_elapsed_time_ms / num_procs_processed : 0;
+
+	if(timeout_expired) {
+		scap_debug_log(linux_platform,
+		               "proc_files_scan TIMEOUT (%ld ms): %ld proc in %ld ms, "
+		               "avg=%ld/min=%ld/max=%ld, last pid %ld, num_fds %ld",
+		               linux_platform->m_proc_scan_timeout_ms,
+		               num_procs_processed,
+		               total_elapsed_time_ms,
+		               avg_proc_time_ms,
+		               min_proc_time_ms,
+		               max_proc_time_ms,
+		               last_pid_processed,
+		               total_num_fds);
+	} else if(linux_platform->m_proc_scan_log_interval_ms != SCAP_PROC_SCAN_LOG_NONE &&
+	          num_procs_processed != 0) {
+		scap_debug_log(linux_platform,
+		               "proc_files_scan DONE: %ld proc in %ld ms, avg=%ld/min=%ld/max=%ld, "
+		               "last pid %ld, num_fds %ld",
+		               num_procs_processed,
+		               total_elapsed_time_ms,
+		               avg_proc_time_ms,
+		               min_proc_time_ms,
+		               max_proc_time_ms,
+		               last_pid_processed,
+		               total_num_fds);
+	}
+
+	return SCAP_SUCCESS;
 }
 
 //
@@ -923,7 +1408,7 @@ static int32_t _scap_proc_scan_proc_dir_impl(struct scap_linux_platform* linux_p
 			break;
 		}
 
-		if(strspn(dir_entry_p->d_name, "0123456789") != strlen(dir_entry_p->d_name)) {
+		if(!is_xid_filename(dir_entry_p->d_name)) {
 			continue;
 		}
 
@@ -1075,126 +1560,192 @@ static int32_t _scap_proc_scan_proc_dir_impl(struct scap_linux_platform* linux_p
 	}
 
 	closedir(dir_p);
-	if(sockets_by_ns != NULL && sockets_by_ns != (void*)-1) {
+	if(sockets_by_ns != NULL) {
 		scap_fd_free_ns_sockets_list(&sockets_by_ns);
 	}
 	return res;
 }
 
 int32_t scap_linux_getpid_global(struct scap_platform* platform, int64_t* pid, char* error) {
-	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
+	const struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
 
 	if(linux_platform->m_linux_vtable && linux_platform->m_linux_vtable->getpid_global) {
 		return linux_platform->m_linux_vtable->getpid_global(linux_platform->m_engine, pid, error);
 	}
 
 	char filename[SCAP_MAX_PATH_SIZE];
-	char line[512];
-
 	snprintf(filename, sizeof(filename), "%s/proc/self/status", scap_get_host_root());
-
-	FILE* f = fopen(filename, "r");
-	if(f == NULL) {
+	const int fd = open(filename, O_RDONLY, 0);
+	if(fd == -1) {
 		ASSERT(false);
-		return scap_errprintf(error, errno, "can not open status file %s", filename);
+		return scap_errprintf(error, errno, "can't open status file %s", filename);
 	}
 
-	while(fgets(line, sizeof(line), f) != NULL) {
-		if(sscanf(line, "Tgid: %" PRId64, pid) == 1) {
-			fclose(f);
-			return SCAP_SUCCESS;
-		}
+	// note: the "Tgid:" field appears early in the file (typically in the first few lines), so
+	// reading only the first 512 bytes is sufficient to locate it reliably.
+	char buff[512];
+	const ssize_t read_bytes = read_exact(fd, buff, sizeof(buff) - 1);
+	close(fd);
+	if(read_bytes <= 0) {
+		ASSERT(false);
+		return scap_errprintf(error, errno, "can't read status file %s", filename);
+	}
+	buff[read_bytes] = '\0';
+
+	const char* const line_start = strstr(buff, "Tgid:");
+	if(line_start == NULL) {
+		ASSERT(false);
+		return scap_errprintf(error, 0, "can't find tgid in status file %s", filename);
 	}
 
-	fclose(f);
-	return scap_errprintf(error, 0, "could not find tgid in status file %s", filename);
+	uint64_t tgid;
+	if(!str_parse_u64(line_start, sizeof("Tgid:") - 1, 10, &tgid)) {
+		ASSERT(false);
+		return scap_errprintf(error, 0, "can't parse tgid in status file %s", filename);
+	}
+
+	*pid = (int64_t)tgid;
+	return SCAP_SUCCESS;
 }
 
-int32_t scap_linux_proc_get(struct scap_platform* platform,
-                            int64_t tid,
-                            struct scap_threadinfo* tinfo,
-                            bool scan_sockets) {
+int32_t scap_linux_proc_get(struct scap_platform* platform, int64_t tid, bool scan_sockets) {
 	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
+	struct scap_proclist* proclist = &platform->m_proclist;
+	char* error = linux_platform->m_lasterr;
 
-	char filename[SCAP_MAX_PATH_SIZE];
-	snprintf(filename, sizeof(filename), "%s/proc", scap_get_host_root());
+	if(tid <= 0) {
+		return scap_errprintf(error, 0, "expected positive thread id, got: %ld", tid);
+	}
 
-	return scap_proc_read_thread(linux_platform,
-	                             filename,
-	                             tid,
-	                             tinfo,
-	                             linux_platform->m_lasterr,
-	                             scan_sockets);
+	scap_threadinfo tinfo_storage;
+	scap_threadinfo* tinfo = &tinfo_storage;
+	int32_t res = linux_vtable_fetch_thread(linux_platform, proclist, tid, tinfo, error);
+	if(res == SCAP_NOT_SUPPORTED) {
+		// Fall back to procfs process lookup.
+		char proc_dir[SCAP_MAX_PATH_SIZE];
+		snprintf(proc_dir, sizeof(proc_dir), "%s/proc", scap_get_host_root());
+		return scap_proc_read_thread(linux_platform, proclist, proc_dir, tid, error, scan_sockets);
+	}
+
+	// Do not proceed with file information gathering if we encountered an error.
+	if(res != SCAP_SUCCESS) {
+		return res;
+	}
+
+	// Retrieve files only if this is the main thread.
+	if(tinfo->pid != tinfo->tid) {
+		return SCAP_SUCCESS;
+	}
+
+	// Try to fetch the process files leveraging linux vtable's API.
+	uint64_t num_files_fetched = 0;
+	res = linux_vtable_fetch_proc_files(linux_platform,
+	                                    proclist,
+	                                    tinfo,
+	                                    scan_sockets,
+	                                    &num_files_fetched,
+	                                    error);
+	if(res != SCAP_NOT_SUPPORTED) {
+		return res;
+	}
+
+	// Fall back to procfs process files lookup.
+	char dir_name[SCAP_MAX_PATH_SIZE];
+	snprintf(dir_name, sizeof(dir_name), "%s/proc/%lu/", scap_get_host_root(), tinfo->pid);
+	struct scap_ns_socket_list* sockets_by_ns = NULL;
+	if(!scan_sockets) {
+		sockets_by_ns = (void*)-1;
+	}
+	res = scap_fd_scan_fd_dir(linux_platform,
+	                          proclist,
+	                          dir_name,
+	                          tinfo->pid,
+	                          tinfo,
+	                          &sockets_by_ns,
+	                          &num_files_fetched,
+	                          error);
+	if(sockets_by_ns != NULL && sockets_by_ns != (void*)-1) {
+		scap_fd_free_ns_sockets_list(&sockets_by_ns);
+	}
+	return res;
 }
 
 bool scap_linux_is_thread_alive(struct scap_platform* platform,
                                 int64_t pid,
                                 int64_t tid,
                                 const char* comm) {
-	char charbuf[SCAP_MAX_PATH_SIZE];
-	FILE* f;
-
-	snprintf(charbuf,
-	         sizeof(charbuf),
+	char filename[SCAP_MAX_PATH_SIZE];
+	snprintf(filename,
+	         sizeof(filename),
 	         "%s/proc/%" PRId64 "/task/%" PRId64 "/comm",
 	         scap_get_host_root(),
 	         pid,
 	         tid);
-
-	f = fopen(charbuf, "r");
-
-	if(f != NULL) {
-		if(fgets(charbuf, sizeof(charbuf), f) != NULL) {
-			if(strncmp(charbuf, comm, strlen(comm)) == 0) {
-				fclose(f);
-				return true;
-			}
-		}
-
-		fclose(f);
-	} else {
-		//
-		// If /proc/<pid>/task/<tid>/comm does not exist but /proc/<pid>/task/<tid>/exe does exist,
-		// we assume we're on an ancient OS like RHEL5 and we return true. This could generate some
-		// false positives on such old distros, and we're going to accept it.
-		//
-		snprintf(charbuf,
-		         sizeof(charbuf),
+	const int fd = open(filename, O_RDONLY, 0);
+	if(fd == -1) {
+		// If `/proc/<pid>/task/<tid>/comm` does not exist but `/proc/<pid>/task/<tid>/exe` does
+		// exist, we assume we're on an ancient OS like RHEL5 and we return true. This could
+		// generate some false positives on such old distros, and we're going to accept it.
+		snprintf(filename,
+		         sizeof(filename),
 		         "%s/proc/%" PRId64 "/task/%" PRId64 "/exe",
 		         scap_get_host_root(),
 		         pid,
 		         tid);
-		f = fopen(charbuf, "r");
-		if(f != NULL) {
-			fclose(f);
-			return true;
-		}
+		return faccessat(AT_FDCWD, filename, F_OK, 0) == 0;
 	}
 
-	return false;
+	char buff[TASK_COMM_LEN];
+	const ssize_t read_bytes = read_exact(fd, buff, sizeof(buff));
+	close(fd);
+	if(read_bytes <= 0) {
+		return false;
+	}
+	buff[read_bytes - 1] = '\0';  // Replace trailing '\n', if present.
+	return strncmp(buff, comm, strlen(comm)) == 0;
 }
 
 int32_t scap_linux_refresh_proc_table(struct scap_platform* platform,
                                       struct scap_proclist* proclist) {
-	char procdirname[SCAP_MAX_PATH_SIZE];
 	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
+	char* error = linux_platform->m_lasterr;
 
 	if(proclist->m_proclist) {
 		scap_proc_free_table(proclist);
 		proclist->m_proclist = NULL;
 	}
 
-	snprintf(procdirname, sizeof(procdirname), "%s/proc", scap_get_host_root());
 	scap_cgroup_enable_cache(&linux_platform->m_cgroups);
 	proclist->m_callbacks.m_refresh_start_cb(proclist->m_callbacks.m_callback_context);
-	int32_t ret = _scap_proc_scan_proc_dir_impl(linux_platform,
-	                                            proclist,
-	                                            procdirname,
-	                                            -1,
-	                                            linux_platform->m_lasterr);
+
+	// Try to fetch all threads leveraging linux vtable's API.
+	int32_t res = linux_vtable_fetch_threads(linux_platform, proclist, error);
+	if(res == SCAP_NOT_SUPPORTED) {
+		// Fall back to procfs processes lookup.
+		char procfs_dir_path[SCAP_MAX_PATH_SIZE];
+		snprintf(procfs_dir_path, sizeof(procfs_dir_path), "%s/proc", scap_get_host_root());
+		res = _scap_proc_scan_proc_dir_impl(linux_platform, proclist, procfs_dir_path, -1, error);
+		goto cleanup;
+	}
+
+	// Do not proceed with files information gathering if we encountered an error.
+	if(res != SCAP_SUCCESS) {
+		goto cleanup;
+	}
+
+	// Try to fetch all processes files leveraging linux vtable's API.
+	res = linux_vtable_fetch_procs_files(linux_platform, proclist, error);
+	if(res == SCAP_NOT_SUPPORTED) {
+		// Fall back to procfs files lookup.
+		char procfs_dir_path[SCAP_MAX_PATH_SIZE];
+		snprintf(procfs_dir_path, sizeof(procfs_dir_path), "%s/proc", scap_get_host_root());
+		res = fetch_procfs_procs_files(linux_platform, proclist, procfs_dir_path, error);
+	}
+
+cleanup:
 	proclist->m_callbacks.m_refresh_end_cb(proclist->m_callbacks.m_callback_context);
 	scap_cgroup_clear_cache(&linux_platform->m_cgroups);
-	return ret;
+	return res;
 }
 
 int32_t scap_linux_get_threadlist(struct scap_platform* platform,
@@ -1210,6 +1761,7 @@ int32_t scap_linux_get_threadlist(struct scap_platform* platform,
 
 	DIR* dir_p = NULL;
 	FILE* fp = NULL;
+	DIR* taskdir_p = NULL;
 	struct dirent* dir_entry_p;
 	char procdirname[SCAP_MAX_PATH_SIZE];
 
@@ -1233,9 +1785,8 @@ int32_t scap_linux_get_threadlist(struct scap_platform* platform,
 	while((dir_entry_p = readdir(dir_p)) != NULL) {
 		char tasksdirname[SCAP_MAX_PATH_SIZE];
 		struct dirent* taskdir_entry_p;
-		DIR* taskdir_p;
 
-		if(strspn(dir_entry_p->d_name, "0123456789") != strlen(dir_entry_p->d_name)) {
+		if(!is_xid_filename(dir_entry_p->d_name)) {
 			continue;
 		}
 
@@ -1257,7 +1808,7 @@ int32_t scap_linux_get_threadlist(struct scap_platform* platform,
 			unsigned long stime;
 			int tid;
 
-			if(strspn(taskdir_entry_p->d_name, "0123456789") != strlen(taskdir_entry_p->d_name)) {
+			if(!is_xid_filename(taskdir_entry_p->d_name)) {
 				continue;
 			}
 
@@ -1302,62 +1853,122 @@ int32_t scap_linux_get_threadlist(struct scap_platform* platform,
 	}
 
 error:
+	if(taskdir_p) {
+		closedir(taskdir_p);
+		taskdir_p = NULL;
+	}
+
 	if(dir_p) {
 		closedir(dir_p);
+		dir_p = NULL;
 	}
 
 	if(fp) {
 		fclose(fp);
+		fp = NULL;
 	}
+
 	return SCAP_SUCCESS;
 }
 
 int32_t scap_linux_get_fdlist(struct scap_platform* platform,
-                              struct scap_threadinfo* tinfo,
+                              scap_threadinfo* tinfo,
                               char* lasterr) {
-	int res = SCAP_SUCCESS;
-	uint64_t num_fds_ret = 0;
-	char proc_dir[SCAP_MAX_PATH_SIZE];
-	struct scap_ns_socket_list* sockets_by_ns = NULL;
+	if(!tinfo) {
+		return scap_errprintf(lasterr, 0, "tinfo must be non-NULL");
+	}
+
 	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
+	struct scap_proclist* proclist = &platform->m_proclist;
 
-	// We collect file descriptors only for the main thread
+	// Try to fetch all process files leveraging linux vtable's API.
+	int32_t res =
+	        linux_vtable_fetch_proc_files(linux_platform, proclist, tinfo, true, NULL, lasterr);
+	if(res != SCAP_NOT_SUPPORTED) {
+		return res;
+	}
+
+	// Fall back to procfs process files lookup (main thread only).
+	char proc_dir[SCAP_MAX_PATH_SIZE];
 	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%lu/", scap_get_host_root(), tinfo->pid);
-
+	struct scap_ns_socket_list* sockets_by_ns = NULL;
 	res = scap_fd_scan_fd_dir(linux_platform,
-	                          &platform->m_proclist,
+	                          proclist,
 	                          proc_dir,
+	                          tinfo->pid,
 	                          tinfo,
 	                          &sockets_by_ns,
-	                          &num_fds_ret,
+	                          NULL,
 	                          lasterr);
-	if(sockets_by_ns != NULL && sockets_by_ns != (void*)-1) {
+	if(sockets_by_ns != NULL) {
 		scap_fd_free_ns_sockets_list(&sockets_by_ns);
 	}
 	return res;
 }
 
 int32_t scap_linux_get_fdinfo(struct scap_platform* platform,
-                              struct scap_threadinfo* tinfo,
-                              int const fd,
+                              scap_threadinfo* tinfo,
+                              const int fd,
                               char* lasterr) {
-	int res = SCAP_SUCCESS;
+	if(!tinfo) {
+		return scap_errprintf(lasterr, 0, "tinfo must be non-NULL");
+	}
+
+	if(fd < 0) {
+		return scap_errprintf(lasterr, 0, "fd must be non-negative");
+	}
+
+	const struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
+	struct scap_proclist* proclist = &platform->m_proclist;
+
+	// Try to fetch the process file leveraging linux vtable's API.
+	int32_t res = linux_vtable_fetch_proc_file(linux_platform, proclist, tinfo->pid, fd, lasterr);
+	if(res != SCAP_NOT_SUPPORTED) {
+		return res;
+	}
+
+	// Fall back to procfs process file lookup (main thread only).
 	char proc_dir[SCAP_MAX_PATH_SIZE];
-	struct scap_ns_socket_list* sockets_by_ns = NULL;
-	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
-
-	// We get file descriptor info from the main thread
 	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%lu/", scap_get_host_root(), tinfo->pid);
-
+	struct scap_ns_socket_list* sockets_by_ns = NULL;
 	res = scap_fd_get_fdinfo(linux_platform,
-	                         &platform->m_proclist,
+	                         proclist,
 	                         proc_dir,
 	                         tinfo,
 	                         fd,
 	                         &sockets_by_ns,
 	                         lasterr);
-	if(sockets_by_ns != NULL && sockets_by_ns != (void*)-1) {
+	if(sockets_by_ns != NULL) {
 		scap_fd_free_ns_sockets_list(&sockets_by_ns);
 	}
 	return res;
+}
+
+int32_t scap_linux_get_file_path(struct scap_platform* platform,
+                                 const int64_t pid,
+                                 const int64_t fd,
+                                 char* path_buff,
+                                 const size_t path_buff_len,
+                                 size_t* path_len,
+                                 char* lasterr) {
+	SCAP_ASSERT_OR_RETURN(pid <= 0, lasterr, 0, "bug: pid must be positive");
+	SCAP_ASSERT_OR_RETURN(fd < 0, lasterr, 0, "bug: fd must be non-negative");
+	SCAP_ASSERT_OR_RETURN(!path_buff, lasterr, 0, "bug: path buffer must be non-NULL");
+	SCAP_ASSERT_OR_RETURN(!path_buff_len, lasterr, 0, "bug: path buffer len must not be zero");
+	SCAP_ASSERT_OR_RETURN(!path_len, lasterr, 0, "bug: path len pointer must non-NULL");
+
+	char filename[SCAP_MAX_PATH_SIZE];
+	snprintf(filename,
+	         sizeof(filename),
+	         "%s/proc/%" PRId64 "/fd/%" PRId64,
+	         scap_get_host_root(),
+	         pid,
+	         fd);
+	const ssize_t bytes_read = readlink(filename, path_buff, path_buff_len - 1);
+	if(bytes_read <= 0) {
+		return scap_errprintf(lasterr, errno, "readlink() failed on %s", filename);
+	}
+	path_buff[bytes_read] = '\0';
+	*path_len = (size_t)bytes_read;
+	return SCAP_SUCCESS;
 }

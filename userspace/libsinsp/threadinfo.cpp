@@ -21,6 +21,7 @@ limitations under the License.
 #include <limits.h>
 #endif
 #include <stdio.h>
+#include <inttypes.h>
 #include <libscap/strl.h>
 #include <libsinsp/sinsp_int.h>
 #include <libscap/scap-int.h>
@@ -36,24 +37,20 @@ static void copy_ipv6_address(uint32_t (&dest)[4], const uint32_t (&src)[4]) {
 }
 
 sinsp_threadinfo::sinsp_threadinfo(const std::shared_ptr<ctor_params>& params):
-        table_entry(params->thread_manager_dyn_fields),
+        extensible_struct(params->thread_manager_dyn_fields),
         m_params{params},
         m_fdtable{params->fdtable_factory.create()},
-        m_main_fdtable(m_fdtable.table_ptr()),
+        m_main_fdtable(&m_fdtable),
         m_args_table_adapter("args", m_args),
         m_env_table_adapter("env", m_env),
         m_cgroups_table_adapter("cgroups", m_cgroups) {
 	init();
 }
 
-libsinsp::state::static_struct::field_infos sinsp_threadinfo::static_fields() const {
-	return get_static_fields();
-}
-
-libsinsp::state::static_struct::field_infos sinsp_threadinfo::get_static_fields() {
+libsinsp::state::static_field_infos sinsp_threadinfo::get_static_fields() {
 	using self = sinsp_threadinfo;
 
-	libsinsp::state::static_struct::field_infos ret;
+	libsinsp::state::static_field_infos ret;
 	// todo(jasondellaluce): support missing fields that are vectors, maps, or sub-tables
 	DEFINE_STATIC_FIELD(ret, self, m_tid, "tid");
 	DEFINE_STATIC_FIELD(ret, self, m_pid, "pid");
@@ -67,21 +64,44 @@ libsinsp::state::static_struct::field_infos sinsp_threadinfo::get_static_fields(
 	DEFINE_STATIC_FIELD(ret, self, m_exe_upper_layer, "exe_upper_layer");
 	DEFINE_STATIC_FIELD(ret, self, m_exe_lower_layer, "exe_lower_layer");
 	DEFINE_STATIC_FIELD(ret, self, m_exe_from_memfd, "exe_from_memfd");
-	const auto table_ptr_offset = libsinsp::state::built_in_table<uint64_t>::table_ptr_offset();
-	define_static_field<libsinsp::state::base_table*>(
+	libsinsp::state::define_static_field<libsinsp::state::base_table*>(
 	        ret,
-	        OFFSETOF_STATIC_FIELD(self, m_args_table_adapter) + table_ptr_offset,
 	        "args",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        return libsinsp::state::borrowed_state_data::
+		                from<SS_PLUGIN_ST_TABLE, const libsinsp::state::base_table*>(
+		                        &c->m_args_table_adapter);
+	        },
+	        [](void*, size_t, const libsinsp::state::borrowed_state_data&) {
+		        throw sinsp_exception("attempt to write to read-only static struct field: args");
+	        },
 	        true);
-	define_static_field<libsinsp::state::base_table*>(
+	libsinsp::state::define_static_field<libsinsp::state::base_table*>(
 	        ret,
-	        OFFSETOF_STATIC_FIELD(self, m_env_table_adapter) + table_ptr_offset,
 	        "env",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        return libsinsp::state::borrowed_state_data::
+		                from<SS_PLUGIN_ST_TABLE, const libsinsp::state::base_table*>(
+		                        &c->m_env_table_adapter);
+	        },
+	        [](void*, size_t, const libsinsp::state::borrowed_state_data&) {
+		        throw sinsp_exception("attempt to write to read-only static struct field: env");
+	        },
 	        true);
-	define_static_field<libsinsp::state::base_table*>(
+	libsinsp::state::define_static_field<libsinsp::state::base_table*>(
 	        ret,
-	        OFFSETOF_STATIC_FIELD(self, m_cgroups_table_adapter) + table_ptr_offset,
 	        "cgroups",
+	        [](const void* in, size_t) -> libsinsp::state::borrowed_state_data {
+		        auto c = static_cast<const self*>(in);
+		        return libsinsp::state::borrowed_state_data::
+		                from<SS_PLUGIN_ST_TABLE, const libsinsp::state::base_table*>(
+		                        &c->m_cgroups_table_adapter);
+	        },
+	        [](void*, size_t, const libsinsp::state::borrowed_state_data&) {
+		        throw sinsp_exception("attempt to write to read-only static struct field: cgroups");
+	        },
 	        true);
 	DEFINE_STATIC_FIELD(ret, self, m_flags, "flags");
 	DEFINE_STATIC_FIELD(ret, self, m_fdlimit, "fd_limit");
@@ -561,7 +581,7 @@ void sinsp_threadinfo::set_cgroups(const cgroups_t& cgroups) {
 }
 
 sinsp_fdinfo* sinsp_threadinfo::add_fd(int64_t fd, std::shared_ptr<sinsp_fdinfo>&& fdinfo) {
-	sinsp_fdtable* fd_table_ptr = get_fd_table();
+	sinsp_fdtable* fd_table_ptr = get_fd_table_mut();
 	if(fd_table_ptr == NULL) {
 		return NULL;
 	}
@@ -576,7 +596,7 @@ sinsp_fdinfo* sinsp_threadinfo::add_fd(int64_t fd, std::shared_ptr<sinsp_fdinfo>
 }
 
 void sinsp_threadinfo::remove_fd(int64_t fd) {
-	sinsp_fdtable* fd_table_ptr = get_fd_table();
+	sinsp_fdtable* fd_table_ptr = get_fd_table_mut();
 	if(fd_table_ptr == NULL) {
 		return;
 	}
@@ -584,7 +604,7 @@ void sinsp_threadinfo::remove_fd(int64_t fd) {
 }
 
 bool sinsp_threadinfo::loop_fds(sinsp_fdtable::fdtable_const_visitor_t visitor) {
-	sinsp_fdtable* fdt = get_fd_table();
+	const sinsp_fdtable* fdt = get_fd_table();
 	if(fdt == NULL) {
 		return false;
 	}
@@ -823,37 +843,41 @@ void sinsp_threadinfo::populate_args(std::string& args, const sinsp_threadinfo* 
 	}
 }
 
-std::string sinsp_threadinfo::get_path_for_dir_fd(int64_t dir_fd) {
-	sinsp_fdinfo* dir_fdinfo = get_fd(dir_fd);
-	if(!dir_fdinfo || dir_fdinfo->m_name.empty()) {
-#ifndef _WIN32  // we will have to implement this for Windows
-		// Sad day; we don't have the directory in the tinfo's fd cache.
-		// Must manually look it up so we can resolve filenames correctly.
-		char proc_path[PATH_MAX];
-		char dirfd_path[PATH_MAX];
-		int ret;
-		snprintf(proc_path,
-		         sizeof(proc_path),
-		         "%s/proc/%lld/fd/%lld",
-		         scap_get_host_root(),
-		         (long long)m_pid,
-		         (long long)dir_fd);
-
-		ret = readlink(proc_path, dirfd_path, sizeof(dirfd_path) - 1);
-		if(ret < 0) {
-			libsinsp_logger()->log("Unable to determine path for file descriptor.",
-			                       sinsp_logger::SEV_INFO);
-			return "";
-		}
-		dirfd_path[ret] = '\0';
-		std::string rel_path_base = dirfd_path;
-		sanitize_string(rel_path_base);
-		rel_path_base.append("/");
-		libsinsp_logger()->log(std::string("Translating to ") + rel_path_base);
-		return rel_path_base;
-#endif  // _WIN32
+std::string sinsp_threadinfo::get_path_for_dir_fd(const int64_t dir_fd) {
+	if(const auto* dir_fdinfo = get_fd(dir_fd); dir_fdinfo && !dir_fdinfo->m_name.empty()) {
+		const auto& name = dir_fdinfo->m_name;
+		return name.back() == '/' ? name : name + '/';
 	}
-	return dir_fdinfo->m_name;
+
+	// Sad day; we don't have the directory in the tinfo's fd cache.
+	// Must manually look it up so we can resolve filenames correctly.
+#ifdef _WIN32
+	return "";  // We will have to implement this for Windows.
+#else
+	char dir_fd_path[PATH_MAX + 1];  // +1 accounts for trailing '/' that will be added.
+	// Pass `PATH_MAX` to leave room for '/'.
+	size_t dir_fd_path_len = 0;
+	if(scap_get_file_path(m_params->scap_plat,
+	                      m_pid,
+	                      dir_fd,
+	                      dir_fd_path,
+	                      PATH_MAX,
+	                      &dir_fd_path_len,
+	                      m_params->scap_plat_lasterr) != SCAP_SUCCESS) {
+		libsinsp_logger()->format(sinsp_logger::SEV_INFO,
+		                          "Unable to determine path for file descriptor %" PRId64
+		                          " (pid: %" PRId64 "): %s",
+		                          dir_fd,
+		                          m_pid,
+		                          m_params->scap_plat_lasterr);
+		return "";
+	}
+	if(dir_fd_path_len > 0 && dir_fd_path[dir_fd_path_len - 1] != '/') {
+		dir_fd_path[dir_fd_path_len] = '/';
+		dir_fd_path_len++;  // +1 account for trailing '/'.
+	}
+	return {dir_fd_path, dir_fd_path_len};
+#endif /* _WIN32 */
 }
 
 size_t sinsp_threadinfo::args_len() const {

@@ -28,6 +28,7 @@ limitations under the License.
 
 #include "sys_call_test.h"
 #include "subprocess.h"
+#include "file_manager.h"
 
 #include <gtest/gtest.h>
 
@@ -574,94 +575,149 @@ public:
 	int64_t m_tid;
 };
 
+static bool is_socket(const scap_fd_type type) {
+	return type == SCAP_FD_IPV4_SOCK || type == SCAP_FD_IPV6_SOCK ||
+	       type == SCAP_FD_IPV4_SERVSOCK || type == SCAP_FD_IPV6_SERVSOCK ||
+	       type == SCAP_FD_UNIX_SOCK || type == SCAP_FD_NETLINK;
+}
+
+static void validate_fdinfo_and_account(const int fd,
+                                        const sinsp_fdinfo& fdinfo,
+                                        const file_manager& manager,
+                                        file_counters& counters) {
+	const auto* spec = manager.get_file_spec(fd);
+	if(spec == nullptr) {
+		return;
+	}
+
+	EXPECT_TRUE(spec->matches(fdinfo));
+
+	if(is_socket(spec->fd_type)) {
+		counters.add_sockets(1);
+	} else {
+		counters.add_files(1);
+	}
+}
+
 TEST_F(sys_call_test, process_scap_proc_get) {
 	int callnum = 0;
+
+	file_manager file_mgr;
+	file_counters before_counters, after_no_scan_sockets_counters, after_with_scan_sockets_counters;
+
+	auto is_sleep_evt = [](sinsp_evt* evt) -> bool {
+		return evt->get_type() == PPME_SYSCALL_NANOSLEEP_X ||
+		       (evt->get_type() == PPME_GENERIC_X &&
+		        evt->get_param(0)->as<uint16_t>() == PPM_SC_CLOCK_NANOSLEEP);
+	};
 
 	//
 	// FILTER
 	//
-	event_filter_t filter = [&](sinsp_evt* evt) { return m_tid_filter(evt); };
+	event_filter_t filter = [&](sinsp_evt* evt) { return m_tid_filter(evt) && is_sleep_evt(evt); };
 
 	//
 	// TEST CODE
 	//
-	run_callback_t test = [](sinsp* inspector) {
+	run_callback_t test = [&file_mgr](sinsp* /*inspector*/) {
 		usleep(1000);
 
-		int s = socket(PF_INET, SOCK_STREAM, IPPROTO_TCP);
-		EXPECT_LT(0, s);
+		// Create different file types and account for them.
+		(void)file_mgr.add_regular_file();
+		(void)file_mgr.add_directory();
+		(void)file_mgr.add_pipes();
+		(void)file_mgr.add_event_fd();
+		(void)file_mgr.add_epoll_fd();
+		(void)file_mgr.add_inotify_fd();
+		(void)file_mgr.add_timer_fd();
+		(void)file_mgr.add_signal_fd();
+		(void)file_mgr.add_mem_fd();
+		// Sockets must be in listening or in connected state to be discoverable through a proc
+		// lookup.
+		(void)file_mgr.add_inet_listening_socket();
+		(void)file_mgr.add_inet6_listening_socket();
+		(void)file_mgr.add_unix_listening_socket();
+		(void)file_mgr.add_netlink_listening_socket();
 
-		int s1 = socket(PF_INET, SOCK_STREAM, IPPROTO_TCP);
-		EXPECT_LT(0, s);
-
-		usleep(1000000);
-
-		close(s);
-		close(s1);
+		usleep(1000);
 	};
 
 	//
-	// OUTPUT VALDATION
+	// OUTPUT VALIDATION
 	//
 	captured_event_callback_t callback = [&](const callback_param& param) {
 		sinsp_evt* e = param.m_evt;
-		uint16_t type = e->get_type();
+		const int64_t tid = e->get_tid();
+		auto* platform = param.m_inspector->get_scap_platform();
 
-		if(type == PPME_SYSCALL_NANOSLEEP_X) {
-			if(callnum == 0) {
-				scap_threadinfo scap_proc;
+		if(!is_sleep_evt(e)) {
+			return;
+		}
 
-				auto rc =
-				        scap_proc_get(param.m_inspector->get_scap_platform(), 0, &scap_proc, false);
-				EXPECT_NE(SCAP_SUCCESS, rc);
+		callnum++;
+		if(callnum == 1) {
+			auto rc = scap_proc_get(platform, 0, false);
+			EXPECT_EQ(SCAP_FAILURE, rc);
 
-				int64_t tid = e->get_tid();
-				rc = scap_proc_get(param.m_inspector->get_scap_platform(), tid, &scap_proc, false);
-				EXPECT_EQ(SCAP_SUCCESS, rc);
-			} else {
-				scap_threadinfo scap_proc;
-				scap_fdinfo* fdi;
-				scap_fdinfo* tfdi;
-				uint32_t nsocks = 0;
-				int64_t tid = e->get_tid();
+			rc = scap_proc_get(platform, tid, false);
+			EXPECT_EQ(SCAP_SUCCESS, rc);
 
-				//
-				// try with scan_sockets=true
-				//
-				auto rc = scap_proc_get(param.m_inspector->get_scap_platform(),
-				                        tid,
-				                        &scap_proc,
-				                        false);
-				EXPECT_EQ(SCAP_SUCCESS, rc);
+			const auto tinfo = param.m_inspector->m_thread_manager->find_thread(tid, true);
+			ASSERT_TRUE(tinfo);
+			const auto* fd_table = tinfo->get_fd_table();
+			ASSERT_TRUE(fd_table);
+			fd_table->const_loop([&](const int64_t fd, const sinsp_fdinfo& fdinfo) -> bool {
+				validate_fdinfo_and_account(fd, fdinfo, file_mgr, before_counters);
+				return true;
+			});
+		} else if(callnum == 2) {
+			// Try with scan_sockets=false.
+			auto rc = scap_proc_get(platform, tid, false);
+			EXPECT_EQ(SCAP_SUCCESS, rc);
 
-				HASH_ITER(hh, scap_proc.fdlist, fdi, tfdi) {
-					if(fdi->type == SCAP_FD_IPV4_SOCK) {
-						nsocks++;
-					}
-				}
+			auto tinfo = param.m_inspector->m_thread_manager->find_thread(tid, true);
+			ASSERT_TRUE(tinfo);
+			const auto* fd_table = tinfo->get_fd_table();
+			ASSERT_TRUE(fd_table);
+			fd_table->const_loop([&](const int64_t fd, const sinsp_fdinfo& fdinfo) -> bool {
+				validate_fdinfo_and_account(fd, fdinfo, file_mgr, after_no_scan_sockets_counters);
+				return true;
+			});
 
-				EXPECT_EQ(0U, nsocks);
+			// Try with scan_sockets=true.
+			rc = scap_proc_get(platform, tid, true);
+			EXPECT_EQ(SCAP_SUCCESS, rc);
 
-				//
-				// try with scan_sockets=false
-				//
-				rc = scap_proc_get(param.m_inspector->get_scap_platform(), tid, &scap_proc, true);
-				EXPECT_EQ(SCAP_SUCCESS, rc);
+			// Re-fetch pointers as they could have been invalidated by `scap_proc_get()`.
 
-				HASH_ITER(hh, scap_proc.fdlist, fdi, tfdi) {
-					if(fdi->type == SCAP_FD_IPV4_SOCK) {
-						nsocks++;
-					}
-				}
-
-				EXPECT_EQ(0U, nsocks);
-			}
-
-			callnum++;
+			tinfo = param.m_inspector->m_thread_manager->find_thread(tid, true);
+			ASSERT_TRUE(tinfo);
+			fd_table = tinfo->get_fd_table();
+			ASSERT_TRUE(fd_table);
+			fd_table->const_loop([&](const int64_t fd, const sinsp_fdinfo& fdinfo) -> bool {
+				validate_fdinfo_and_account(fd, fdinfo, file_mgr, after_with_scan_sockets_counters);
+				return true;
+			});
 		}
 	};
 
-	ASSERT_NO_FATAL_FAILURE({ event_capture::run(test, callback, filter); });
+	const after_capture_t cleanup = [&](sinsp* /*inspector*/) {
+		ASSERT_EQ(callnum, 2);
+		ASSERT_EQ(before_counters.get_num_sockets(), 0);
+		ASSERT_EQ(after_no_scan_sockets_counters.get_num_files(), file_mgr.get_num_files());
+		ASSERT_EQ(after_no_scan_sockets_counters.get_num_sockets(), 0);
+		ASSERT_EQ(after_with_scan_sockets_counters.get_num_files(), file_mgr.get_num_files());
+		ASSERT_EQ(after_with_scan_sockets_counters.get_num_sockets(), file_mgr.get_num_sockets());
+	};
+
+	ASSERT_NO_FATAL_FAILURE({
+		event_capture::run(test,
+		                   callback,
+		                   filter,
+		                   event_capture::do_nothing,
+		                   event_capture::do_nothing,
+		                   cleanup);
+	});
 }
 
 TEST_F(sys_call_test, procinfo_processchild_cpuload) {

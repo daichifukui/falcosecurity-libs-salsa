@@ -47,7 +47,7 @@ if(NOT MSVC)
 			# C++17 - C99 array designators used in C++ - avoid complaining about the option above
 			# `-Wno-format-truncation`
 			set(CMAKE_SUPPRESSED_WARNINGS
-				"${CMAKE_SUPPRESSED_WARNINGS} -Wno-c++20-designator -Wno-c99-designator -Wno-unknown-warning-option"
+				"${CMAKE_SUPPRESSED_WARNINGS} -Wno-c++20-designator -Wno-c99-designator -Wno-unknown-warning-option -Wno-vla-cxx-extension"
 			)
 		endif()
 		set(FALCOSECURITY_LIBS_COMMON_FLAGS
@@ -119,13 +119,8 @@ else() # MSVC
 	set(FALCOSECURITY_LIBS_COMMON_FLAGS
 		"-D_CRT_SECURE_NO_WARNINGS -DWIN32 /EHsc /W3 /Zi /std:c++17"
 	)
-	if(CMAKE_VERSION VERSION_LESS 3.15.0)
-		set(FALCOSECURITY_LIBS_DEBUG_FLAGS "/MTd /Od")
-		set(FALCOSECURITY_LIBS_RELEASE_FLAGS "/MT")
-	else()
-		# /MT vs /MD should be determined via CMAKE_MSVC_RUNTIME_LIBRARY
-		set(FALCOSECURITY_LIBS_DEBUG_FLAGS "/Od")
-	endif()
+	# /MT vs /MD should be determined via CMAKE_MSVC_RUNTIME_LIBRARY
+	set(FALCOSECURITY_LIBS_DEBUG_FLAGS "/Od")
 
 	set(CMAKE_C_FLAGS "${FALCOSECURITY_LIBS_COMMON_FLAGS}")
 	set(CMAKE_CXX_FLAGS "${FALCOSECURITY_LIBS_COMMON_FLAGS}")

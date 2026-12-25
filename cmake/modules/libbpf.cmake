@@ -15,6 +15,8 @@
 
 option(USE_BUNDLED_LIBBPF "Enable building of the bundled libbpf" ${USE_BUNDLED_DEPS})
 
+include(ExternalProjectToolchain)
+
 if(TARGET lbpf)
 	# we already have libbpf
 elseif(NOT USE_BUNDLED_LIBBPF)
@@ -40,11 +42,19 @@ else()
 	set(LIBBPF_INCLUDE "${LIBBPF_BUILD_DIR}/root/usr/include")
 	set(LIBBPF_LIB "${LIBBPF_BUILD_DIR}/root/usr/lib64/libbpf.a")
 
+	# The bundled libelf exposes its headers through INCLUDE_DIRECTORIES, while a system libelf is
+	# an IMPORTED target that exposes them through INTERFACE_INCLUDE_DIRECTORIES; fall back to the
+	# latter so libbpf can find <libelf.h>.
 	get_target_property(LIBELF_INCLUDE_DIR elf INCLUDE_DIRECTORIES)
+	if(NOT LIBELF_INCLUDE_DIR)
+		get_target_property(LIBELF_INCLUDE_DIR elf INTERFACE_INCLUDE_DIRECTORIES)
+	endif()
 
 	foreach(dir ${LIBELF_INCLUDE_DIR})
 		string(APPEND LIBELF_COMPILER_STRING "-I${dir} ")
 	endforeach()
+
+	falcosecurity_external_project_env(LIBBPF_EXTERNAL_PROJECT_ENV)
 
 	ExternalProject_Add(
 		libbpf
@@ -54,11 +64,12 @@ else()
 		URL_HASH "SHA256=11db86acd627e468bc48b7258c1130aba41a12c4d364f78e184fd2f5a913d861"
 		CONFIGURE_COMMAND mkdir -p build root
 		BUILD_COMMAND
-			make BUILD_STATIC_ONLY=y OBJDIR=${LIBBPF_BUILD_DIR}/build
+			${LIBBPF_EXTERNAL_PROJECT_ENV} make BUILD_STATIC_ONLY=y OBJDIR=${LIBBPF_BUILD_DIR}/build
 			DESTDIR=${LIBBPF_BUILD_DIR}/root NO_PKG_CONFIG=1
-			"EXTRA_CFLAGS=-fPIC ${LIBELF_COMPILER_STRING} -I${ZLIB_INCLUDE}" "LDFLAGS=-Wl,-Bstatic"
-			"EXTRA_LDFLAGS=-L${LIBELF_SRC}/libelf/libelf -L${ZLIB_SRC}" -C ${LIBBPF_SRC}/libbpf/src
-			install install_uapi_headers
+			# -Wno-error=discarded-qualifiers can be removed once we update to libbpf 1.7.0 or later
+			"EXTRA_CFLAGS=-fPIC ${LIBELF_COMPILER_STRING} -I${ZLIB_INCLUDE} -Wno-error=discarded-qualifiers"
+			"LDFLAGS=-Wl,-Bstatic" "EXTRA_LDFLAGS=-L${LIBELF_SRC}/libelf/libelf -L${ZLIB_SRC}" -C
+			${LIBBPF_SRC}/libbpf/src install install_uapi_headers
 		INSTALL_COMMAND ""
 		UPDATE_COMMAND ""
 		BUILD_BYPRODUCTS ${LIBBPF_LIB}

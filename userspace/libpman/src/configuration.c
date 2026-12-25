@@ -17,6 +17,8 @@ limitations under the License.
 */
 
 #include "state.h"
+#include "support_probing.h"
+
 #include <sys/resource.h>
 #include <linux/limits.h>
 #include <sys/utsname.h>
@@ -62,12 +64,22 @@ static int libbpf_print(enum libbpf_print_level level, const char *format, va_li
 	return rc;
 }
 
-void pman_clear_state() {
+static void clear_iter_state() {
+#ifdef BPF_ITERATOR_SUPPORT
+	g_state.is_tasks_dumping_supported = false;
+	g_state.is_task_files_dumping_supported = false;
+	memset(&g_state.bpf_iter_link_info_supp_info, 0, sizeof(g_state.bpf_iter_link_info_supp_info));
+#endif /* BPF_ITERATOR_SUPPORT */
+}
+
+/* Clear global state. */
+static void clear_state() {
 	g_state.skel = NULL;
 	g_state.rb_manager = NULL;
 	g_state.n_possible_cpus = 0;
 	g_state.n_interesting_cpus = 0;
 	g_state.allocate_online_only = false;
+	g_state.iterators_disabled = false;
 	g_state.n_required_buffers = 0;
 	g_state.cpus_for_each_buffer = 0;
 	g_state.ringbuf_pos = 0;
@@ -90,13 +102,47 @@ void pman_clear_state() {
 	}
 	g_state.log_buf = NULL;
 	g_state.log_buf_size = 0;
+
+	clear_iter_state();
+}
+
+static void init_iter_state(const bool disable_iterators) {
+#ifndef BPF_ITERATOR_SUPPORT
+	g_state.iterators_disabled = true;
+#else
+	// Disable everything if iterator support is disabled by configuration or the current process is
+	// not in the root PID namespace (i.e.: iterators would have full visibility on all host
+	// processes).
+	errno = 0;  // Ensure that if any error occurs, it is not a stale one.
+	g_state.iterators_disabled =
+	        disable_iterators || !iter_support_probing__is_in_root_pid_namespace();
+	if(g_state.iterators_disabled) {
+		log_msgf(FALCOSECURITY_LOG_SEV_INFO,
+		         "disabled BPF iterators (%s)",
+		         disable_iterators
+		                 ? "requested by configuration"
+		                 : "not running in the root PID namespace, or failed to determine it");
+		clear_iter_state();
+		return;
+	}
+
+	// Probe support for `bpf_iter_link_info` union and its members.
+	iter_support_probing__probe_bpf_iter_link_info_support(&g_state.bpf_iter_link_info_supp_info);
+	errno = 0;  // Make logging cleaner.
+	log_msgf(FALCOSECURITY_LOG_SEV_DEBUG,
+	         "Probed `bpf_iter_link_info` support for BPF iterators (support: %s, in-kernel "
+	         "task filtering: %s)",
+	         g_state.bpf_iter_link_info_supp_info.is_available ? "yes" : "no",
+	         g_state.bpf_iter_link_info_supp_info.is_task_filtering_supported ? "yes" : "no");
+#endif /* BPF_ITERATOR_SUPPORT */
 }
 
 int pman_init_state(falcosecurity_log_fn log_fn,
                     unsigned long buf_bytes_dim,
                     uint16_t cpus_for_each_buffer,
-                    bool allocate_online_only) {
-	char error_message[MAX_ERROR_MESSAGE_LEN];
+                    bool allocate_online_only,
+                    bool disable_iterators) {
+	clear_state();
 
 	/* `LIBBPF_STRICT_ALL` turns on all supported strict features
 	 * of libbpf to simulate libbpf v1.0 behavior.
@@ -122,14 +168,14 @@ int pman_init_state(falcosecurity_log_fn log_fn,
 	rl.rlim_max = RLIM_INFINITY;
 	rl.rlim_cur = rl.rlim_max;
 	if(setrlimit(RLIMIT_MEMLOCK, &rl)) {
-		pman_print_error("unable to bump RLIMIT_MEMLOCK to RLIM_INFINITY");
+		log_errorf("unable to bump RLIMIT_MEMLOCK to RLIM_INFINITY");
 		return -1;
 	}
 
 	/* Set the available number of CPUs inside the internal state. */
 	g_state.n_possible_cpus = libbpf_num_possible_cpus();
 	if(g_state.n_possible_cpus <= 0) {
-		pman_print_error("no available cpus");
+		log_errorf("no available cpus");
 		return -1;
 	}
 
@@ -154,14 +200,11 @@ int pman_init_state(falcosecurity_log_fn log_fn,
 	 * but `cpus_for_each_buffer` is greater than our possible CPU number!
 	 */
 	if(cpus_for_each_buffer > g_state.n_interesting_cpus) {
-		snprintf(
-		        error_message,
-		        MAX_ERROR_MESSAGE_LEN,
+		log_errorf(
 		        "buffer every '%d' CPUs, but '%d' is greater than our interesting CPU number (%d)!",
 		        cpus_for_each_buffer,
 		        cpus_for_each_buffer,
 		        g_state.n_interesting_cpus);
-		pman_print_error((const char *)error_message);
 		return -1;
 	}
 
@@ -185,6 +228,10 @@ int pman_init_state(falcosecurity_log_fn log_fn,
 	/* These will be used during the ring buffer consumption phase. */
 	g_state.last_ring_read = -1;
 	g_state.last_event_size = 0;
+
+	/* BPF iterators state initialization. */
+	init_iter_state(disable_iterators);
+
 	return 0;
 }
 
@@ -303,7 +350,7 @@ bool probe_BPF_TRACE_RAW_TP_type(void) {
 bool pman_check_support() {
 	bool res = libbpf_probe_bpf_map_type(BPF_MAP_TYPE_RINGBUF, NULL) > 0;
 	if(!res) {
-		pman_print_error("ring buffer map type is not supported");
+		log_errorf("ring buffer map type is not supported");
 		return res;
 	}
 
@@ -315,9 +362,9 @@ bool pman_check_support() {
 		// for it in the `vmlinux` file.
 		res = probe_BPF_TRACE_RAW_TP_type();
 		if(!res) {
-			// Clear the errno for `pman_print_error`
+			// Clear the errno for `log_errorf`
 			errno = 0;
-			pman_print_error("prog 'BPF_TRACE_RAW_TP' is not supported");
+			log_errorf("prog 'BPF_TRACE_RAW_TP' is not supported");
 			return res;
 		}
 	}

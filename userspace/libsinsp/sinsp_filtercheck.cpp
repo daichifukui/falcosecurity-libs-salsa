@@ -17,6 +17,7 @@ limitations under the License.
 */
 
 #include <cinttypes>
+#include <utility>
 
 #include <libsinsp/sinsp.h>
 #include <libsinsp/sinsp_int.h>
@@ -26,6 +27,8 @@ limitations under the License.
 #include <libsinsp/value_parser.h>
 
 #include <re2/re2.h>
+
+#include <libscap/scap_likely.h>
 
 #define STRPROPERTY_STORAGE_SIZE 1024
 
@@ -47,30 +50,20 @@ std::string std::to_string(boolop b) {
 	return "<unset>";
 }
 
-void sinsp_filter_check::default_re2_deleter::operator()(re2::RE2* __ptr) const {
-	std::default_delete<re2::RE2>{}(__ptr);
-}
-
 template<typename Ptr, typename... Params>
-static inline void ensure_unique_ptr_allocated(Ptr& p, Params... args) {
+static inline void ensure_unique_ptr_allocated(Ptr& p, Params&&... args) {
 	if(!p) {
-		p = std::make_unique<typename Ptr::element_type>(args...);
-	}
-}
-
-template<typename Ptr, typename... Params>
-static inline void ensure_unique_ptr_allocated_deleter(Ptr& p, Params... args) {
-	if(!p) {
-		p.reset(new typename Ptr::element_type(args...));
+		p = std::make_unique<typename Ptr::element_type>(std::forward<Params>(args)...);
 	}
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 // sinsp_filter_check implementation
 ///////////////////////////////////////////////////////////////////////////////
+sinsp_filter_check::~sinsp_filter_check() = default;
+
 sinsp_filter_check::sinsp_filter_check() {
 	m_boolop = BO_NONE;
-	m_cmpop = CO_NONE;
 	m_inspector = NULL;
 	m_field = NULL;
 	m_val_storages_min_size = (std::numeric_limits<uint32_t>::max)();
@@ -613,7 +606,7 @@ void sinsp_filter_check::add_filter_value(const char* str, uint32_t len, uint32_
 	m_vals[i] = item;
 
 	// populate operator-specific optimizations
-	if(m_cmpop == CO_IN || m_cmpop == CO_INTERSECTS) {
+	if(m_cmp.op == CO_IN || m_cmp.op == CO_INTERSECTS) {
 		// If the operator is IN or INTERSECTS, populate the map search
 		ensure_unique_ptr_allocated(m_val_storages_members);
 		m_val_storages_members->insert(item);
@@ -625,14 +618,24 @@ void sinsp_filter_check::add_filter_value(const char* str, uint32_t len, uint32_
 		if(parsed_len > m_val_storages_max_size) {
 			m_val_storages_max_size = parsed_len;
 		}
-	} else if(m_cmpop == CO_PMATCH) {
+	} else if(m_cmp.mod != CMPOP_MOD_NONE && (m_cmp.op == CO_EQ || m_cmp.op == CO_NE)) {
+		// equality-based ops with a modifier use hash-set lookup:
+		//   "== anyof (...)" → set membership in matches_any_rhs
+		//   "!= allof (...)" → set non-membership in matches_all_rhs
+		ensure_unique_ptr_allocated(m_val_storages_members);
+		m_val_storages_members->insert(item);
+	} else if(m_cmp.op == CO_PMATCH) {
 		// If the operator is CO_PMATCH, also add the value to the paths set.
 		ensure_unique_ptr_allocated(m_val_storages_paths);
 		m_val_storages_paths->add_search_path(item);
-	} else if(m_cmpop == CO_REGEX) {
-		ensure_unique_ptr_allocated_deleter(m_val_regex,
-		                                    re2::StringPiece((const char*)item.first),
-		                                    re2::RE2::POSIX);
+	} else if(m_cmp.op == CO_REGEX) {
+		auto re = std::make_unique<re2::RE2>(
+		        re2::StringPiece(reinterpret_cast<const char*>(item.first), item.second),
+		        re2::RE2::POSIX);
+		if(scap_unlikely(!re->ok())) {
+			throw sinsp_exception("invalid regex pattern: " + re->error());
+		}
+		m_val_regexes.push_back(std::move(re));
 	}
 }
 
@@ -652,8 +655,8 @@ void sinsp_filter_check::add_filter_value(std::unique_ptr<sinsp_filter_check> rh
 		        std::string(m_rhs_filter_check->get_transformed_field_info()->m_name) + "'");
 	}
 
-	if(m_cmpop == CO_PMATCH || m_cmpop == CO_REGEX) {
-		throw sinsp_exception("operator '" + std::to_string(m_cmpop) +
+	if(m_cmp.op == CO_PMATCH || m_cmp.op == CO_REGEX) {
+		throw sinsp_exception("operator '" + std::to_string(m_cmp.op) +
 		                      "' doesn't support right-hand side fields");
 	}
 
@@ -763,10 +766,10 @@ size_t sinsp_filter_check::parse_filter_value(const char* str,
 	return parsed_len;
 }
 
-bool sinsp_filter_check::compare_rhs(cmpop op,
+bool sinsp_filter_check::compare_rhs(comparator cmp,
                                      ppm_param_type type,
                                      std::vector<extract_value_t>& values) {
-	if(op == CO_EXISTS) {
+	if(cmp.op == CO_EXISTS) {
 		return true;
 	}
 
@@ -796,7 +799,7 @@ bool sinsp_filter_check::compare_rhs(cmpop op,
 			                      std::string(param_type_to_string(type)));
 		}
 		filter_value_t item(NULL, 0);
-		switch(op) {
+		switch(cmp.op) {
 		case CO_EXISTS:
 			// note: sinsp_filter_check_*::compare already discard NULL values
 			return true;
@@ -856,20 +859,28 @@ bool sinsp_filter_check::compare_rhs(cmpop op,
 			                      std::string(m_info->m_fields[m_field_id].m_name) +
 			                      "' only supports operators 'exists', 'in' and 'intersects'");
 		}
-	} else if(values.size() > 1) {
+	}
+
+	if(values.size() > 1) {
 		ASSERT(false);
 		throw sinsp_exception("non-list filter '" +
 		                      std::string(m_info->m_fields[m_field_id].m_name) +
 		                      "' expected to extract a single value, but " +
 		                      std::to_string(values.size()) + " were found");
 	}
-
-	return compare_rhs(m_cmpop, type, values[0].ptr, values[0].len);
+	if(values.empty()) {
+		return false;
+	}
+	if(cmp.mod != CMPOP_MOD_NONE) {
+		return compare_rhs_with_mod(cmp, type, values);
+	}
+	return compare_rhs(m_cmp, type, values[0].ptr, values[0].len);
 }
 
-static inline filter_value_t craft_filter_value(ppm_param_type type,
-                                                const void* value,
-                                                uint32_t len) {
+inline filter_value_t sinsp_filter_check::craft_filter_value(const ppm_param_type type,
+                                                             const void* value,
+                                                             uint32_t len,
+                                                             const cmpop op) {
 	// For raw strings, the length may not be set. So we do a strlen to find it.
 	switch(type) {
 	case PT_CHARBUF:
@@ -888,14 +899,57 @@ static inline filter_value_t craft_filter_value(ppm_param_type type,
 	default:
 		break;
 	}
-	return filter_value_t{(uint8_t*)value, len};
+
+	// Only values supplied to regex require sanitization.
+	if(op != CO_REGEX) {
+		return filter_value_t{(uint8_t*)value, len};
+	}
+
+	const std::string_view str_to_sanitize{static_cast<const char*>(value), len};
+	auto sanitized_str = utf8::sanitize_with_lazy_storage(str_to_sanitize, m_sanitized_str_storage);
+	auto ptr = reinterpret_cast<unsigned char*>(const_cast<char*>(sanitized_str.data()));
+	auto size = static_cast<uint32_t>(sanitized_str.size());
+	return filter_value_t{ptr, size};
 }
 
-bool sinsp_filter_check::compare_rhs(cmpop op,
+// Certain types only support equality-based comparison in flt_compare.
+static bool flt_type_is_eq_only(ppm_param_type type) {
+	switch(type) {
+	case PT_IPV4NET:
+	case PT_IPV6NET:
+	case PT_IPNET:
+	case PT_SOCKADDR:
+	case PT_SOCKTUPLE:
+	case PT_FDLIST:
+	case PT_SIGSET:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool sinsp_filter_check::matches_rhs_regex(const filter_value_t& item,
+                                           const uint16_t regex_idx) const {
+	if(m_val_regexes.empty() || regex_idx >= m_val_regexes.size()) {
+		ASSERT(false);
+		return false;
+	}
+
+	const auto& regex = m_val_regexes[regex_idx];
+	if(!regex) {
+		ASSERT(false);
+		return false;
+	}
+
+	const re2::StringPiece text(reinterpret_cast<const char*>(item.first), item.second);
+	return regex->Match(text, 0, item.second, re2::RE2::Anchor::ANCHOR_BOTH, nullptr, 0);
+}
+
+bool sinsp_filter_check::compare_rhs(comparator cmp,
                                      ppm_param_type type,
                                      const void* operand1,
                                      uint32_t op1_len) {
-	switch(op) {
+	switch(cmp.op) {
 	case CO_EXISTS:
 		return true;
 	case CO_IN:
@@ -904,14 +958,7 @@ bool sinsp_filter_check::compare_rhs(cmpop op,
 		// Certain filterchecks can't be done as a set
 		// membership test/group match. For these, just loop over the
 		// values and see if any value is equal.
-		switch(type) {
-		case PT_IPV4NET:
-		case PT_IPV6NET:
-		case PT_IPNET:
-		case PT_SOCKADDR:
-		case PT_SOCKTUPLE:
-		case PT_FDLIST:
-		case PT_SIGSET:
+		if(flt_type_is_eq_only(type)) {
 			for(uint16_t i = 0; i < m_vals.size(); i++) {
 				if(::flt_compare(CO_EQ,
 				                 type,
@@ -923,10 +970,10 @@ bool sinsp_filter_check::compare_rhs(cmpop op,
 				}
 			}
 			return false;
-		default:
-			auto item = craft_filter_value(type, operand1, op1_len);
+		} else {
+			const auto item = craft_filter_value(type, operand1, op1_len, cmp.op);
 
-			if(op == CO_IN || op == CO_INTERSECTS) {
+			if(cmp.op == CO_IN || cmp.op == CO_INTERSECTS) {
 				// CO_INTERSECTS is really more interesting when a filtercheck can extract
 				// multiple values, and you're comparing the set of extracted values
 				// against the set of rhs values. sinsp_filter_checks only extract a
@@ -953,32 +1000,127 @@ bool sinsp_filter_check::compare_rhs(cmpop op,
 		case PT_CHARBUF:
 		case PT_FSPATH:
 		case PT_FSRELPATH:
-			if(m_val_regex) {
-				auto item = craft_filter_value(type, operand1, op1_len);
-				re2::StringPiece s((const char*)item.first, item.second);
-				return m_val_regex
-				        ->Match(s, 0, item.second, re2::RE2::Anchor::ANCHOR_BOTH, nullptr, 0);
-			}
-			// fallthrough
+			return matches_rhs_regex(craft_filter_value(type, operand1, op1_len, cmp.op), 0);
 		default:
 			ASSERT(false);
 			return false;
 		};
 	default:
-		return (::flt_compare(op, type, operand1, filter_value_p(), op1_len, filter_value_len()));
+		return (::flt_compare(cmp, type, operand1, filter_value_p(), op1_len, filter_value_len()));
+	}
+}
+
+bool sinsp_filter_check::matches_rhs_elem(const filter_value_t& item,
+                                          uint16_t i,
+                                          comparator cmp,
+                                          ppm_param_type type) {
+	// Returns true if item matches RHS element i.
+	if(cmp.op == CO_REGEX) {
+		return matches_rhs_regex(item, i);
+	}
+	return ::flt_compare(cmp,
+	                     type,
+	                     item.first,
+	                     filter_value_p(i),
+	                     item.second,
+	                     filter_value_len(i));
+}
+
+bool sinsp_filter_check::matches_one_rhs(const filter_value_t& item,
+                                         uint16_t n_rhs,
+                                         comparator cmp,
+                                         ppm_param_type type) {
+	ASSERT(n_rhs > 0);
+	int num_matches = 0;
+	for(uint16_t i = 0; i < n_rhs; i++) {
+		if(!matches_rhs_elem(item, i, cmp, type)) {
+			continue;
+		}
+		if(++num_matches > 1) {
+			return false;
+		}
+	}
+	return num_matches == 1;
+}
+
+bool sinsp_filter_check::matches_any_rhs(const filter_value_t& item,
+                                         uint16_t n_rhs,
+                                         comparator cmp,
+                                         ppm_param_type type) {
+	ASSERT(n_rhs > 0);
+	// "== anyof (...)" can be interpreted as "is in set {...}".
+	if(cmp.op == CO_EQ && m_val_storages_members) {
+		return m_val_storages_members->find(item) != m_val_storages_members->end();
+	}
+
+	for(uint16_t i = 0; i < n_rhs; i++) {
+		if(matches_rhs_elem(item, i, cmp, type)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool sinsp_filter_check::matches_all_rhs(const filter_value_t& item,
+                                         uint16_t n_rhs,
+                                         comparator cmp,
+                                         ppm_param_type type) {
+	ASSERT(n_rhs > 0);
+	// "!= allof (...)" can be interpreted as "not in set {...}".
+	if(cmp.op == CO_NE && m_val_storages_members) {
+		return m_val_storages_members->find(item) == m_val_storages_members->end();
+	}
+
+	for(uint16_t i = 0; i < n_rhs; i++) {
+		if(!matches_rhs_elem(item, i, cmp, type)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool sinsp_filter_check::compare_rhs_with_mod(comparator cmp,
+                                              ppm_param_type type,
+                                              std::vector<extract_value_t>& values) {
+	// Certain types only support equality-based comparison in flt_compare (e.g. network
+	// and socket types); for all others the full operator is used. This mirrors the
+	// special-casing in compare_rhs for CO_IN/CO_INTERSECTS with those types. CO_NE
+	// is preserved so matches_all_rhs can apply its "v ∉ R" fast path, and CO_REGEX
+	// is preserved because it has its own per-element path.
+	if(flt_type_is_eq_only(type) && cmp.op != CO_EQ && cmp.op != CO_NE && cmp.op != CO_REGEX) {
+		cmp.op = CO_EQ;
+	}
+	const uint16_t n_rhs = cmp.op == CO_REGEX ? static_cast<uint16_t>(m_val_regexes.size())
+	                                          : static_cast<uint16_t>(m_vals.size());
+	if(n_rhs == 0) {
+		return false;
+	}
+
+	ASSERT(values.size() == 1);
+	const auto& [value_ptr, value_len] = values[0];
+	const auto filter_value = craft_filter_value(type, value_ptr, value_len, cmp.op);
+	switch(cmp.mod) {
+	case CMPOP_MOD_ONEOF:
+		return matches_one_rhs(filter_value, n_rhs, cmp, type);
+	case CMPOP_MOD_ANYOF:
+		return matches_any_rhs(filter_value, n_rhs, cmp, type);
+	case CMPOP_MOD_ALLOF:
+		return matches_all_rhs(filter_value, n_rhs, cmp, type);
+	default:
+		ASSERT(false);
+		throw sinsp_exception("unexpected modifier in compare_rhs_with_mod");
 	}
 }
 
 bool sinsp_filter_check::extract_nocache(sinsp_evt* evt,
                                          std::vector<extract_value_t>& values,
-                                         std::vector<extract_offset_t>* offsets,
-                                         bool sanitize_strings) {
+                                         std::vector<extract_offset_t>* offsets) {
 	values.clear();
 	if(offsets) {
 		offsets->clear();
 	}
 	extract_value_t val;
-	val.ptr = extract_single(evt, &val.len, sanitize_strings);
+	val.ptr = extract_single(evt, &val.len);
 	if(val.ptr != NULL) {
 		values.push_back(val);
 		if(offsets) {
@@ -989,27 +1131,23 @@ bool sinsp_filter_check::extract_nocache(sinsp_evt* evt,
 	return false;
 }
 
-uint8_t* sinsp_filter_check::extract_single(sinsp_evt* evt, uint32_t* len, bool sanitize_strings) {
+uint8_t* sinsp_filter_check::extract_single(sinsp_evt* evt, uint32_t* len) {
 	return NULL;
 }
 
-bool sinsp_filter_check::extract(sinsp_evt* evt,
-                                 std::vector<extract_value_t>& values,
-                                 bool sanitize_strings) {
-	return extract_with_offsets(evt, values, nullptr, sanitize_strings);
+bool sinsp_filter_check::extract(sinsp_evt* evt, std::vector<extract_value_t>& values) {
+	return extract_with_offsets(evt, values, nullptr);
 }
 
 bool sinsp_filter_check::extract_with_offsets(sinsp_evt* evt,
                                               std::vector<extract_value_t>& values,
-                                              std::vector<extract_offset_t>& offsets,
-                                              bool sanitize_strings) {
-	return extract_with_offsets(evt, values, &offsets, sanitize_strings);
+                                              std::vector<extract_offset_t>& offsets) {
+	return extract_with_offsets(evt, values, &offsets);
 }
 
 bool sinsp_filter_check::extract_with_offsets(sinsp_evt* evt,
                                               std::vector<extract_value_t>& values,
-                                              std::vector<extract_offset_t>* offsets,
-                                              bool sanitize_strings) {
+                                              std::vector<extract_offset_t>* offsets) {
 	if(m_cache_metrics != NULL) {
 		m_cache_metrics->m_num_extract++;
 	}
@@ -1017,8 +1155,7 @@ bool sinsp_filter_check::extract_with_offsets(sinsp_evt* evt,
 	// no cache is installed, so just default to non-cached extraction
 	if(!m_extract_cache) {
 		// extract values and apply transformers on top of them
-		return extract_nocache(evt, values, offsets, sanitize_strings) &&
-		       apply_transformers(values);
+		return extract_nocache(evt, values, offsets) && apply_transformers(values);
 	}
 
 	// cache is not valid for this event, so we perform a non-cached extraction
@@ -1028,8 +1165,7 @@ bool sinsp_filter_check::extract_with_offsets(sinsp_evt* evt,
 		// gains -- we rely on each filtercheck to keep owning the result values
 		// across different extractions
 		bool deepcopy = false;
-		auto res = extract_nocache(evt, values, offsets, sanitize_strings) &&
-		           apply_transformers(values);
+		auto res = extract_nocache(evt, values, offsets) && apply_transformers(values);
 		m_extract_cache->update(evt, res, values, deepcopy);
 		return res;
 	}
@@ -1069,7 +1205,7 @@ bool sinsp_filter_check::compare(sinsp_evt* evt) {
 
 bool sinsp_filter_check::compare_nocache(sinsp_evt* evt) {
 	m_extracted_values.clear();
-	if(!extract(evt, m_extracted_values, false)) {
+	if(!extract(evt, m_extracted_values)) {
 		return false;
 	}
 
@@ -1078,14 +1214,14 @@ bool sinsp_filter_check::compare_nocache(sinsp_evt* evt) {
 		check_rhs_field_type_consistency();
 
 		m_rhs_filter_check->m_extracted_values.clear();
-		if(!m_rhs_filter_check->extract(evt, m_rhs_filter_check->m_extracted_values, false)) {
+		if(!m_rhs_filter_check->extract(evt, m_rhs_filter_check->m_extracted_values)) {
 			return false;
 		}
 
 		populate_filter_values_with_rhs_extracted_values(m_rhs_filter_check->m_extracted_values);
 	}
 
-	return compare_rhs(m_cmpop, lhs_type, m_extracted_values);
+	return compare_rhs(m_cmp, lhs_type, m_extracted_values);
 }
 
 void sinsp_filter_check::add_transformer(filter_transformer_type trtype) {
@@ -1146,7 +1282,7 @@ void sinsp_filter_check::populate_filter_values_with_rhs_extracted_values(
 	m_vals.clear();
 
 	// These are needed for In/Intersects
-	if(m_cmpop == CO_IN || m_cmpop == CO_INTERSECTS) {
+	if(m_cmp.op == CO_IN || m_cmp.op == CO_INTERSECTS) {
 		ensure_unique_ptr_allocated(m_val_storages_members);
 		m_val_storages_members->clear();
 		m_val_storages_min_size = (std::numeric_limits<uint32_t>::max)();
@@ -1157,7 +1293,7 @@ void sinsp_filter_check::populate_filter_values_with_rhs_extracted_values(
 		filter_value_t item(v.ptr, v.len);
 		m_vals.push_back(item);
 
-		if(m_cmpop == CO_IN || m_cmpop == CO_INTERSECTS) {
+		if(m_cmp.op == CO_IN || m_cmp.op == CO_INTERSECTS) {
 			m_val_storages_members->insert(std::move(item));
 			if(v.len < m_val_storages_min_size) {
 				m_val_storages_min_size = v.len;

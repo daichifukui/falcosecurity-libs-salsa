@@ -22,6 +22,7 @@ limitations under the License.
 #define CONVERSION_DEBUGGING 0
 
 #if CONVERSION_DEBUGGING
+#include <libscap/scap_print.h>
 #define PRINT_MESSAGE(...) printf("[DEBUG]: " __VA_ARGS__)
 #define PRINT_EVENT(ev, i)   \
 	printf("\n");            \

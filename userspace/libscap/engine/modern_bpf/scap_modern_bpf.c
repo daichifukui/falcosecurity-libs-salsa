@@ -125,13 +125,7 @@ static int32_t scap_modern_bpf__configure(struct scap_engine_handle engine,
 		pman_set_statsd_port(arg1);
 		break;
 	default: {
-		struct modern_bpf_engine* handle = engine.m_handle;
-		return scap_errprintf(handle->m_lasterr,
-		                      0,
-		                      "Unsupported setting %d (args %lu, %lu)",
-		                      setting,
-		                      arg1,
-		                      arg2);
+		return scap_err_unsupported_setting(HANDLE(engine)->m_lasterr, setting, arg1, arg2);
 	}
 	}
 
@@ -233,8 +227,6 @@ int32_t scap_modern_bpf__init(scap_t* handle, scap_open_args* oargs) {
 	struct scap_engine_handle engine = handle->m_engine;
 	struct scap_modern_bpf_engine_params* params = oargs->engine_params;
 
-	pman_clear_state();
-
 	/* Some checks to test if we can use the modern BPF probe
 	 * - check the ring-buffer dimension in bytes.
 	 * - check the presence of ring buffer and of BTF.
@@ -254,7 +246,8 @@ int32_t scap_modern_bpf__init(scap_t* handle, scap_open_args* oargs) {
 	if(pman_init_state(oargs->log_fn,
 	                   params->buffer_bytes_dim,
 	                   params->cpus_for_each_buffer,
-	                   params->allocate_online_only)) {
+	                   params->allocate_online_only,
+	                   params->disable_iterators)) {
 		return scap_errprintf(handle->m_lasterr, 0, "unable to configure the libpman state.");
 	}
 
@@ -347,6 +340,51 @@ uint64_t scap_modern_bpf__get_api_version(struct scap_engine_handle engine) {
 uint64_t scap_modern_bpf__get_schema_version(struct scap_engine_handle engine) {
 	return HANDLE(engine)->m_schema_version;
 }
+
+int32_t scap_modern_bpf__fetch_task(struct scap_engine_handle engine,
+                                    const struct scap_fetch_callbacks* callbacks,
+                                    const uint32_t tid,
+                                    scap_threadinfo* tinfo,
+                                    char* error) {
+	return pman_iter_fetch_task(callbacks, tid, tinfo, error);
+}
+
+int32_t scap_modern_bpf__fetch_tasks(struct scap_engine_handle engine,
+                                     const struct scap_fetch_callbacks* callbacks,
+                                     char* error) {
+	return pman_iter_fetch_tasks(callbacks, error);
+}
+
+int32_t scap_modern_bpf__fetch_proc_file(struct scap_engine_handle engine,
+                                         const struct scap_fetch_callbacks* callbacks,
+                                         const uint32_t pid,
+                                         const uint32_t fd,
+                                         char* error) {
+	return pman_iter_fetch_proc_file(callbacks, pid, fd, error);
+}
+
+int32_t scap_modern_bpf__fetch_proc_files(struct scap_engine_handle engine,
+                                          const struct scap_fetch_callbacks* callbacks,
+                                          const uint32_t pid,
+                                          const bool must_fetch_sockets,
+                                          uint64_t* num_files_fetched,
+                                          char* error) {
+	return pman_iter_fetch_proc_files(callbacks, pid, must_fetch_sockets, num_files_fetched, error);
+}
+
+int32_t scap_modern_bpf__fetch_procs_files(struct scap_engine_handle engine,
+                                           const struct scap_fetch_callbacks* callbacks,
+                                           char* error) {
+	return pman_iter_fetch_procs_files(callbacks, error);
+}
+
+const struct scap_linux_vtable scap_modern_bpf_linux_vtable = {
+        .fetch_thread = scap_modern_bpf__fetch_task,
+        .fetch_threads = scap_modern_bpf__fetch_tasks,
+        .fetch_proc_file = scap_modern_bpf__fetch_proc_file,
+        .fetch_proc_files = scap_modern_bpf__fetch_proc_files,
+        .fetch_procs_files = scap_modern_bpf__fetch_procs_files,
+};
 
 struct scap_vtable scap_modern_bpf_engine = {
         .name = MODERN_BPF_ENGINE,

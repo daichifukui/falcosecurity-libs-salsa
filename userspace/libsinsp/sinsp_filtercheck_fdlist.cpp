@@ -22,12 +22,6 @@ limitations under the License.
 
 using namespace std;
 
-#define RETURN_EXTRACT_STRING(x)       \
-	do {                               \
-		*len = (x).size();             \
-		return (uint8_t *)(x).c_str(); \
-	} while(0)
-
 static const filtercheck_field_info sinsp_filter_check_fdlist_fields[] = {
         {PT_CHARBUF,
          EPF_NONE,
@@ -89,9 +83,7 @@ std::unique_ptr<sinsp_filter_check> sinsp_filter_check_fdlist::allocate_new() {
 	return std::make_unique<sinsp_filter_check_fdlist>();
 }
 
-uint8_t *sinsp_filter_check_fdlist::extract_single(sinsp_evt *evt,
-                                                   uint32_t *len,
-                                                   bool sanitize_strings) {
+uint8_t *sinsp_filter_check_fdlist::extract_single(sinsp_evt *evt, uint32_t *len) {
 	*len = 0;
 	ASSERT(evt);
 	const sinsp_evt_param *parinfo;
@@ -119,7 +111,7 @@ uint8_t *sinsp_filter_check_fdlist::extract_single(sinsp_evt *evt,
 		bool add_comma = true;
 		int64_t fd = *(int64_t *)(payload + pos);
 
-		sinsp_fdinfo *fdinfo = tinfo ? tinfo->get_fd(fd) : NULL;
+		const sinsp_fdinfo *fdinfo = tinfo ? tinfo->get_fd(fd) : NULL;
 
 		switch(m_field_id) {
 		case TYPE_FDNUMS: {
@@ -236,7 +228,7 @@ uint8_t *sinsp_filter_check_fdlist::extract_single(sinsp_evt *evt,
 			m_strval = m_strval.substr(0, m_strval.size() - 1);
 		}
 
-		RETURN_EXTRACT_STRING(m_strval);
+		return extract_single_string(m_strval, len);
 	} else {
 		return NULL;
 	}
