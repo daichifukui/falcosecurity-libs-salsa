@@ -11,24 +11,20 @@ compiler checks their callers, and fix every mismatch it reports:
 PRId64/PRIu64 for 64-bit values, %zx for size_t, and a uint64_t cast in
 the lseek exit test so drivers_test links on i386.
 
-The forwarded version is adapted to upstream master, which has more
-such calls in scap_procs.c and already includes <inttypes.h> in
-threadinfo.cpp.
-
 Bug-Debian: https://bugs.debian.org/1067619
 Forwarded: https://github.com/falcosecurity/libs/pull/3209
-Last-Update: 2026-12-20
+Last-Update: 2026-12-24
 ---
- test/drivers/test_suites/syscall_exit_suite/lseek_x.cpp   |    2 +-
- userspace/libscap/engine/test_input/test_input_platform.c |    3 ++-
- userspace/libscap/linux/scap_procs.c                      |    4 ++--
- userspace/libsinsp/logger.h                               |   12 +++++++++---
- userspace/libsinsp/parsers.cpp                            |    5 +++--
- userspace/libsinsp/test/test_utils.cpp                    |    2 +-
- userspace/libsinsp/thread_manager.cpp                     |    2 +-
- userspace/libsinsp/threadinfo.cpp                         |    5 +++--
- userspace/libsinsp/utils.cpp                              |    2 +-
- 9 files changed, 23 insertions(+), 14 deletions(-)
+ test/drivers/test_suites/syscall_exit_suite/lseek_x.cpp   |    2 -
+ userspace/libscap/engine/test_input/test_input_platform.c |    3 +-
+ userspace/libscap/linux/scap_procs.c                      |    8 +++---
+ userspace/libsinsp/logger.h                               |   12 +++++++---
+ userspace/libsinsp/parsers.cpp                            |    5 ++--
+ userspace/libsinsp/test/test_utils.cpp                    |    2 -
+ userspace/libsinsp/thread_manager.cpp                     |    2 -
+ userspace/libsinsp/threadinfo.cpp                         |    4 +--
+ userspace/libsinsp/utils.cpp                              |    2 -
+ 9 files changed, 24 insertions(+), 16 deletions(-)
 
 --- a/test/drivers/test_suites/syscall_exit_suite/lseek_x.cpp
 +++ b/test/drivers/test_suites/syscall_exit_suite/lseek_x.cpp
@@ -62,24 +58,42 @@ Last-Update: 2026-12-20
  
 --- a/userspace/libscap/linux/scap_procs.c
 +++ b/userspace/libscap/linux/scap_procs.c
-@@ -1322,7 +1322,7 @@ int32_t scap_linux_get_fdlist(struct sca
- 	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
+@@ -1614,7 +1614,7 @@ int32_t scap_linux_proc_get(struct scap_
+ 	char* error = linux_platform->m_lasterr;
  
- 	// We collect file descriptors only for the main thread
+ 	if(tid <= 0) {
+-		return scap_errprintf(error, 0, "expected positive thread id, got: %ld", tid);
++		return scap_errprintf(error, 0, "expected positive thread id, got: %" PRId64, tid);
+ 	}
+ 
+ 	scap_threadinfo tinfo_storage;
+@@ -1651,7 +1651,7 @@ int32_t scap_linux_proc_get(struct scap_
+ 
+ 	// Fall back to procfs process files lookup.
+ 	char dir_name[SCAP_MAX_PATH_SIZE];
+-	snprintf(dir_name, sizeof(dir_name), "%s/proc/%lu/", scap_get_host_root(), tinfo->pid);
++	snprintf(dir_name, sizeof(dir_name), "%s/proc/%" PRIu64 "/", scap_get_host_root(), tinfo->pid);
+ 	struct scap_ns_socket_list* sockets_by_ns = NULL;
+ 	if(!scan_sockets) {
+ 		sockets_by_ns = (void*)-1;
+@@ -1890,7 +1890,7 @@ int32_t scap_linux_get_fdlist(struct sca
+ 
+ 	// Fall back to procfs process files lookup (main thread only).
+ 	char proc_dir[SCAP_MAX_PATH_SIZE];
 -	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%lu/", scap_get_host_root(), tinfo->pid);
 +	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%" PRIu64 "/", scap_get_host_root(), tinfo->pid);
- 
+ 	struct scap_ns_socket_list* sockets_by_ns = NULL;
  	res = scap_fd_scan_fd_dir(linux_platform,
- 	                          &platform->m_proclist,
-@@ -1347,7 +1347,7 @@ int32_t scap_linux_get_fdinfo(struct sca
- 	struct scap_linux_platform* linux_platform = (struct scap_linux_platform*)platform;
+ 	                          proclist,
+@@ -1929,7 +1929,7 @@ int32_t scap_linux_get_fdinfo(struct sca
  
- 	// We get file descriptor info from the main thread
+ 	// Fall back to procfs process file lookup (main thread only).
+ 	char proc_dir[SCAP_MAX_PATH_SIZE];
 -	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%lu/", scap_get_host_root(), tinfo->pid);
 +	snprintf(proc_dir, sizeof(proc_dir), "%s/proc/%" PRIu64 "/", scap_get_host_root(), tinfo->pid);
- 
+ 	struct scap_ns_socket_list* sockets_by_ns = NULL;
  	res = scap_fd_get_fdinfo(linux_platform,
- 	                         &platform->m_proclist,
+ 	                         proclist,
 --- a/userspace/libsinsp/logger.h
 +++ b/userspace/libsinsp/logger.h
 @@ -25,6 +25,12 @@ limitations under the License.
@@ -122,7 +136,7 @@ Last-Update: 2026-12-20
  	 *  Returns the length of the severity string on success
 --- a/userspace/libsinsp/parsers.cpp
 +++ b/userspace/libsinsp/parsers.cpp
-@@ -2177,9 +2177,10 @@ inline void sinsp_parser::infer_send_sen
+@@ -2163,9 +2163,10 @@ inline void sinsp_parser::infer_send_sen
  
  #ifndef _WIN32
  		SINSP_DEBUG(
@@ -148,7 +162,7 @@ Last-Update: 2026-12-20
  		if(i % 16 == 0xf) {
 --- a/userspace/libsinsp/thread_manager.cpp
 +++ b/userspace/libsinsp/thread_manager.cpp
-@@ -246,7 +246,7 @@ const std::shared_ptr<sinsp_threadinfo>&
+@@ -238,7 +238,7 @@ const std::shared_ptr<sinsp_threadinfo>&
  			if(m_sinsp_stats_v2->m_n_drops_full_threadtable % m_max_thread_table_size == 0) {
  				libsinsp_logger()->format(
  				        sinsp_logger::SEV_INFO,
@@ -159,15 +173,7 @@ Last-Update: 2026-12-20
  				        threadinfo->m_comm.c_str());
 --- a/userspace/libsinsp/threadinfo.cpp
 +++ b/userspace/libsinsp/threadinfo.cpp
-@@ -20,6 +20,7 @@ limitations under the License.
- #include <unistd.h>
- #include <limits.h>
- #endif
-+#include <cinttypes>
- #include <stdio.h>
- #include <libscap/strl.h>
- #include <libsinsp/sinsp_int.h>
-@@ -421,14 +422,14 @@ void sinsp_threadinfo::set_env(const cha
+@@ -441,14 +441,14 @@ void sinsp_threadinfo::set_env(const cha
  		// this may fail for short-lived processes
  		if(set_env_from_proc()) {
  			libsinsp_logger()->format(sinsp_logger::SEV_DEBUG,
@@ -186,7 +192,7 @@ Last-Update: 2026-12-20
  		                          m_comm.c_str(),
 --- a/userspace/libsinsp/utils.cpp
 +++ b/userspace/libsinsp/utils.cpp
-@@ -1749,7 +1749,7 @@ std::string buffer_to_multiline_hex(cons
+@@ -1778,7 +1778,7 @@ std::string buffer_to_multiline_hex(cons
  			if(i != 0) {
  				ss << "\n";
  			}

@@ -5,15 +5,15 @@ Spotted by Lintian (spelling-error-in-binary): "unknwon" and
 "defintions" end up in libsinsp.so.
 
 Forwarded: https://github.com/falcosecurity/libs/pull/3207
-Last-Update: 2026-12-17
+Last-Update: 2026-12-24
 ---
- userspace/libsinsp/plugin.cpp             |    4 ++--
- userspace/libsinsp/state/dynamic_struct.h |    2 +-
+ userspace/libsinsp/plugin.cpp                |    4 ++--
+ userspace/libsinsp/state/extensible_struct.h |    2 +-
  2 files changed, 3 insertions(+), 3 deletions(-)
 
 --- a/userspace/libsinsp/plugin.cpp
 +++ b/userspace/libsinsp/plugin.cpp
-@@ -1208,7 +1208,7 @@ ss_plugin_rc sinsp_plugin::handle_plugin
+@@ -1186,7 +1186,7 @@ ss_plugin_rc sinsp_plugin::handle_plugin
  		return SS_PLUGIN_FAILURE;
  	} catch(...) {
  		if(err) {
@@ -22,7 +22,7 @@ Last-Update: 2026-12-17
  		}
  		return SS_PLUGIN_FAILURE;
  	}
-@@ -1332,7 +1332,7 @@ bool sinsp_plugin::dump_state(sinsp_dump
+@@ -1310,7 +1310,7 @@ bool sinsp_plugin::dump_state(sinsp_dump
  			return SS_PLUGIN_FAILURE;
  		} catch(...) {
  			if(err) {
@@ -31,9 +31,9 @@ Last-Update: 2026-12-17
  			}
  			return SS_PLUGIN_FAILURE;
  		}
---- a/userspace/libsinsp/state/dynamic_struct.h
-+++ b/userspace/libsinsp/state/dynamic_struct.h
-@@ -293,7 +293,7 @@ public:
+--- a/userspace/libsinsp/state/extensible_struct.h
++++ b/userspace/libsinsp/state/extensible_struct.h
+@@ -59,7 +59,7 @@ public:
  			return;
  		}
  		if(m_dynamic_fields && m_dynamic_fields.use_count() > 1) {
