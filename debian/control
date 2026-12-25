@@ -21,9 +21,7 @@ Homepage: https://github.com/falcosecurity/libs
 Vcs-Git: https://salsa.debian.org/debian/falcosecurity-libs.git
 Vcs-Browser: https://salsa.debian.org/debian/falcosecurity-libs
 
-Package: libfalcosecurity0.23
-Replaces: libfalcosecurity0t64 (<< 0.23.2-6~)
-Breaks: libfalcosecurity0t64 (<< 0.23.2-6~)
+Package: libfalcosecurity0.26
 Section: libs
 Architecture: amd64 arm64 armel armhf i386 mips64el ppc64el riscv64 s390x
 Multi-Arch: same
@@ -41,7 +39,7 @@ Package: libfalcosecurity0-dev
 Architecture: amd64 arm64 armel armhf i386 mips64el ppc64el riscv64 s390x
 Multi-Arch: same
 Depends: libelf-dev,
-         libfalcosecurity0.23 (= ${binary:Version}),
+         libfalcosecurity0.26 (= ${binary:Version}),
          libjsoncpp-dev,
          libre2-dev,
          libtbb-dev,
