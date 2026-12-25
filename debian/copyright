@@ -4,7 +4,7 @@ Upstream-Contact: https://falco.org
 Source: https://github.com/falcosecurity/libs
 
 Files: *
-Copyright: 2021-2025 The Falco Authors
+Copyright: 2021-2026 The Falco Authors
 License: Apache-2.0
 
 Files: debian/*
@@ -12,7 +12,7 @@ Copyright: 2022-2026 Dima Kogan <dkogan@debian.org>
 License: Apache-2.0
 
 Files: driver/*
-Copyright: 2021-2025 The Falco Authors
+Copyright: 2021-2026 The Falco Authors
 License: GPL-2 or MIT
 Comment: See NOTICES, driver/GPL2.txt and driver/MIT.txt.
 
@@ -44,10 +44,6 @@ Copyright:
  2008-2009 Thomas Gleixner <tglx@linutronix.de>
  2008-2011 Red Hat, Inc., Ingo Molnar, Peter Zijlstra
 License: GPL-2 with Linux-syscall-note exception
-
-Files: userspace/libscap/engine/gvisor/proto/*
-Copyright: 2022 The gVisor Authors
-License: Apache-2.0
 
 Files: userspace/libsinsp/base64.h
 Copyright: 2019 Istio Authors
